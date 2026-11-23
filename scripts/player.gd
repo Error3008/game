@@ -65,6 +65,11 @@ func _ready() -> void:
 		fx.name = "CombatFX"
 		add_child(fx)
 
+	if get_tree().get_nodes_in_group(CameraShake.GROUP).is_empty():
+		var shake := CameraShake.new()
+		shake.name = "CameraShake"
+		add_child(shake)
+
 	if not has_node("SwordTrail"):
 		var trail := SwordTrail.new()
 		trail.name = "SwordTrail"
