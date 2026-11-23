@@ -65,4 +65,9 @@ func _ready() -> void:
 		fx.name = "CombatFX"
 		add_child(fx)
 
+	if not has_node("SwordTrail"):
+		var trail := SwordTrail.new()
+		trail.name = "SwordTrail"
+		add_child(trail)
+
 	super._ready()

@@ -206,6 +206,10 @@ func _ready() -> void:
 		var ctrl := EnemyAIController.new()
 		ctrl.name = "EnemyAIController"
 		add_child(ctrl)
+	if not has_node("SwordTrail"):
+		var trail := SwordTrail.new()
+		trail.name = "SwordTrail"
+		add_child(trail)
 
 	super._ready()
 	character_died.connect(_on_enemy_died)
