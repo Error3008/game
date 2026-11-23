@@ -2,15 +2,8 @@ class_name SwordTrail
 extends Node
 ## След меча: лента между основанием и остриём клинка, пока длится активная фаза удара.
 ## Точки пишутся по реальным часам (Time.get_ticks_msec), поэтому лента не рвётся и не мерцает
-## при замедлении времени (CombatFeedback). Цвет берётся из WeaponData.telegraph.
+## при замедлении времени (CombatFeedback). Цвет берётся из WeaponData.telegraph через TelegraphPalette.
 ## Вешается на актора (CombatCharacter3D) и сама слушает его attack_phase_changed.
-
-const COLORS: Dictionary = {
-	&"": Color(0.85, 0.9, 1.0, 0.55),  ## обычный удар: бледный след
-	&"unblockable": Color(1.0, 0.1, 0.08, 0.9),  ## красный: только уходить
-	&"uninterruptible": Color(1.0, 0.5, 0.1, 0.9),  ## оранжевый: не прерывается
-	&"blade_charge": Color(1.0, 0.35, 0.1, 0.9),
-}
 
 @export var enabled: bool = true
 @export var lifetime: float = 0.18  ## сколько секунд точка живёт после записи (реальные)
@@ -22,7 +15,7 @@ var _actor: CombatCharacter3D = null
 var _mesh: ImmediateMesh = ImmediateMesh.new()
 var _instance: MeshInstance3D = null
 var _recording: bool = false
-var _color: Color = COLORS[&""]
+var _color: Color = TelegraphPalette.get_default().color_for(&"")
 ## Точки: Array[Dictionary] {base: Vector3, tip: Vector3, msec: int}
 var _points: Array[Dictionary] = []
 
@@ -53,7 +46,7 @@ func _exit_tree() -> void:
 
 
 func color_for(telegraph: StringName) -> Color:
-	return COLORS.get(telegraph, COLORS[&""])
+	return TelegraphPalette.get_default().color_for(telegraph)
 
 
 func is_recording() -> bool:

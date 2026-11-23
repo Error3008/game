@@ -296,13 +296,13 @@ func _update_debug_visual() -> void:
 	match block_state:
 		BlockState.PASSIVE_BLOCK:
 			debug_indicator.visible = true
-			_set_indicator_color(Color(0.15, 0.5, 1.0, 1.0)) # Blue
+			_set_indicator_color(TelegraphPalette.get_default().color_for(&"block"))
 		BlockState.ACTIVE_PARRY:
 			debug_indicator.visible = true
-			_set_indicator_color(Color(1.0, 0.84, 0.0, 1.0)) # Gold
+			_set_indicator_color(TelegraphPalette.get_default().color_for(&"parry"))
 		BlockState.PARRY_PENALTY:
 			debug_indicator.visible = true
-			_set_indicator_color(Color(1.0, 0.15, 0.15, 1.0)) # Red
+			_set_indicator_color(TelegraphPalette.get_default().color_for(&"parry_penalty"))
 		BlockState.NONE:
 			debug_indicator.visible = false
 

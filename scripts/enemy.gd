@@ -211,6 +211,11 @@ func _ready() -> void:
 		trail.name = "SwordTrail"
 		add_child(trail)
 
+	if not has_node("TelegraphComponent"):
+		var telegraph := TelegraphComponent.new()
+		telegraph.name = "TelegraphComponent"
+		add_child(telegraph)
+
 	super._ready()
 	character_died.connect(_on_enemy_died)
 
