@@ -9,6 +9,7 @@ const GROUP: StringName = &"combat_audio"
 @export var enabled: bool = true
 @export var pool_size: int = 12
 @export var pitch_variation: float = 0.08  ## ± случайный сдвиг высоты, чтобы удары не звучали одинаково
+@export var swing_peak: float = 0.45  ## доля длины свиста до его пика; пик ставится на конец замаха
 @export var max_distance: float = 40.0
 @export var unit_size: float = 8.0
 @export var overrides: Dictionary = {}  ## StringName -> AudioStream (замена заглушки)
@@ -20,7 +21,6 @@ const GROUP: StringName = &"combat_audio"
 
 var _players: Array[AudioStreamPlayer3D] = []
 var _next: int = 0
-var _last_swing: Dictionary = {}  ## instance_id актёра -> id замаха (лёгкий/тяжёлый)
 
 
 func _ready() -> void:
@@ -48,7 +48,6 @@ func _watch(actor: CombatCharacter3D) -> void:
 	if not actor.hit_received.is_connected(_on_hit_received):
 		actor.hit_received.connect(_on_hit_received.bind(actor))
 		actor.action_started.connect(_on_action_started.bind(actor))
-		actor.attack_phase_changed.connect(_on_phase_changed.bind(actor))
 
 
 ## Исход удара -> id звука; &"" если звучать нечему.
@@ -87,19 +86,43 @@ func _on_hit_received(_info: DamageInfo, result: Dictionary, victim: CombatChara
 
 
 func _on_action_started(action: StringName, _data: Variant, actor: CombatCharacter3D) -> void:
+	var swing: StringName = &""
 	if action == &"attack_light":
-		_last_swing[actor.get_instance_id()] = SoundBank.SWING_LIGHT
+		swing = SoundBank.SWING_LIGHT
 	elif action == &"attack_heavy" or action == &"technique":
-		_last_swing[actor.get_instance_id()] = SoundBank.SWING_HEAVY
+		swing = SoundBank.SWING_HEAVY
+	if swing != &"":
+		var delay: float = swing_delay(actor, swing)
+		if delay <= 0.0:
+			_play_swing(actor, swing)
+		else:
+			get_tree().create_timer(delay).timeout.connect(_play_swing.bind(actor, swing))
+		return
 	var id: StringName = sound_for_action(action)
 	if id != &"":
 		play(id, actor.global_position + Vector3.UP * 1.0)
 
 
-func _on_phase_changed(phase: StringName, actor: CombatCharacter3D) -> void:
-	if phase == &"active":
-		var id: StringName = _last_swing.get(actor.get_instance_id(), SoundBank.SWING_HEAVY)
-		play(id, actor.global_position + Vector3.UP * 1.2)
+## Через сколько секунд (игрового времени) запускать свист, чтобы его пик пришёлся на конец замаха.
+func swing_delay(actor: CombatCharacter3D, swing: StringName) -> float:
+	var profile: WeaponData = actor.get_current_attack_profile()
+	if profile == null and actor.attack_component != null:
+		profile = actor.attack_component.weapon_data
+	if profile == null:
+		return 0.0
+	var scale: float = maxf(actor.attack_component.attack_speed_scale, 0.1) if actor.attack_component != null else 1.0
+	var windup: float = profile.windup_time / scale
+	var lead: float = stream_for(swing).get_length() * swing_peak
+	return maxf(windup - lead, 0.0)
+
+
+## Свист звучит, только если удар ещё идёт (не отменён hit-react, парированием, дэшем).
+func _play_swing(actor: CombatCharacter3D, swing: StringName) -> void:
+	if not is_instance_valid(actor) or not actor.is_alive():
+		return
+	if actor.attack_component == null or actor.attack_component.phase == MeleeAttackComponent.PHASE_IDLE:
+		return
+	play(swing, actor.global_position + Vector3.UP * 1.2)
 
 
 func stream_for(id: StringName) -> AudioStream:

@@ -58,11 +58,26 @@ func _run_tests() -> void:
 	dummy.restore_full()
 	dummy.take_hit(DamageInfo.make(10.0, Vector3.ZERO, player))
 	assert(audio._next != before, "hit signal plays a sound")
-	before = audio._next
-	player.attack_phase_changed.emit(&"active")
-	assert(audio._next != before, "swing plays on active phase")
-	audio.enabled = false
 	print(">> TEST 3 PASSED")
+
+	print("\n[TEST 4] swing sound is timed to the end of windup, only if the attack continues")
+	var light_delay: float = audio.swing_delay(player, SoundBank.SWING_LIGHT)
+	var windup: float = player.attack_component.weapon_data.windup_time
+	var len_s: float = SoundBank.get_stream(SoundBank.SWING_LIGHT).get_length()
+	assert(absf(light_delay - maxf(windup - len_s * audio.swing_peak, 0.0)) < 0.001, "delay = windup - lead: %f" % light_delay)
+	assert(light_delay < windup, "starts before the windup ends")
+	player.attack_component.phase = MeleeAttackComponent.PHASE_WINDUP
+	before = audio._next
+	player.action_started.emit(&"attack_heavy", null)
+	await create_timer(1.2).timeout
+	assert(audio._next != before, "heavy swing played after delay")
+	player.attack_component.phase = MeleeAttackComponent.PHASE_IDLE
+	before = audio._next
+	player.action_started.emit(&"attack_light", null)
+	await create_timer(1.0).timeout
+	assert(audio._next == before, "cancelled attack: no swing sound")
+	audio.enabled = false
+	print(">> TEST 4 PASSED")
 
 	print("\nALL AUDIO TESTS PASSED 100%!")
 	quit()

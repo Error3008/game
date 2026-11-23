@@ -36,9 +36,9 @@ static func _build(id: StringName) -> PackedFloat32Array:
 	rng.seed = hash(String(id))
 	match id:
 		SWING_LIGHT:
-			return _whoosh(0.22, 700.0, 3000.0, 0.7, rng)
+			return _whoosh(0.24, 350.0, 1500.0, 0.8, rng)
 		SWING_HEAVY:
-			var w: PackedFloat32Array = _whoosh(0.42, 300.0, 1600.0, 1.0, rng)
+			var w: PackedFloat32Array = _whoosh(0.44, 200.0, 850.0, 1.0, rng)
 			_mix(w, _thump(0.2, 90.0, 50.0, 0.25, 14.0), int(0.04 * RATE))
 			return w
 		HIT:
@@ -63,7 +63,7 @@ static func _build(id: StringName) -> PackedFloat32Array:
 			_mix(k, _noise_burst(0.35, 1200.0, 0.6, 9.0, rng), 0)
 			return k
 		DASH:
-			return _whoosh(0.2, 900.0, 3600.0, 0.5, rng)
+			return _whoosh(0.2, 450.0, 1800.0, 0.5, rng)
 		KICK:
 			var kk: PackedFloat32Array = _thump(0.16, 120.0, 60.0, 0.9, 20.0)
 			_mix(kk, _noise_burst(0.05, 1800.0, 0.6, 60.0, rng), 0)
@@ -75,23 +75,27 @@ static func _build(id: StringName) -> PackedFloat32Array:
 	return PackedFloat32Array([0.0])
 
 
-## Шум через фильтр, частота среза нарастает и спадает (свист клинка).
+## Шум через двойной фильтр низких частот (мягкий «воздух», без шипения); срез нарастает и спадает.
 static func _whoosh(dur: float, f_lo: float, f_hi: float, gain: float, rng: RandomNumberGenerator) -> PackedFloat32Array:
 	var n: int = int(dur * RATE)
 	var out := PackedFloat32Array()
 	out.resize(n)
-	var lp: float = 0.0
-	var lp_slow: float = 0.0
+	var l1: float = 0.0
+	var l2: float = 0.0
+	var s1: float = 0.0
+	var s2: float = 0.0
 	for i in n:
 		var t: float = float(i) / float(n)
-		var bell: float = sin(PI * t)
-		var fc: float = lerpf(f_lo, f_hi, bell)
+		var bell: float = pow(sin(PI * t), 1.5)
+		var fc: float = lerpf(f_lo, f_hi, sin(PI * t))
 		var a: float = 1.0 - exp(-TAU * fc / RATE)
-		var a_slow: float = 1.0 - exp(-TAU * (fc * 0.25) / RATE)
+		var a_slow: float = 1.0 - exp(-TAU * (fc * 0.3) / RATE)
 		var x: float = rng.randf_range(-1.0, 1.0)
-		lp += (x - lp) * a
-		lp_slow += (x - lp_slow) * a_slow
-		out[i] = (lp - lp_slow) * bell * bell * gain * 3.0
+		l1 += (x - l1) * a
+		l2 += (l1 - l2) * a
+		s1 += (x - s1) * a_slow
+		s2 += (s1 - s2) * a_slow
+		out[i] = (l2 - s2) * bell * gain * 4.0
 	return out
 
 
