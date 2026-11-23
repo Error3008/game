@@ -27,6 +27,7 @@ var palette: TelegraphPalette = null
 var _actor: CombatCharacter3D = null
 ## kind -> {start: int, duration: float, color: Color, node: Node}
 var _effects: Dictionary = {}
+var _clock_msec: int = 0  ## игровые мс (растёт на delta * time_scale), не реальное время
 var _glow_meshes: Array[MeshInstance3D] = []
 var _glow_mat: StandardMaterial3D = null
 var _line: MeshInstance3D = null
@@ -70,12 +71,12 @@ func _on_phase_changed(phase: StringName) -> void:
 		clear()
 
 
-## Запускает телеграф вида kind на duration секунд (реальных). Повторный вызов перезапускает.
+## Запускает телеграф вида kind на duration секунд игрового времени. Повторный вызов перезапускает.
 func show(kind: StringName, duration: float, color: Color = Color.WHITE, now_msec: int = -1) -> void:
 	if not enabled or _actor == null:
 		return
 	if now_msec < 0:
-		now_msec = Time.get_ticks_msec()
+		now_msec = _clock_msec
 	if not _prepare(kind, color):
 		return
 	_effects[kind] = {"start": now_msec, "duration": maxf(duration, 0.05), "color": color}
@@ -92,7 +93,7 @@ func tick(now_msec: int = -1) -> void:
 	if _effects.is_empty():
 		return
 	if now_msec < 0:
-		now_msec = Time.get_ticks_msec()
+		now_msec = _clock_msec
 	for kind: StringName in _effects.keys():
 		var e: Dictionary = _effects[kind]
 		var age: float = float(now_msec - int(e["start"])) / 1000.0
@@ -103,7 +104,8 @@ func tick(now_msec: int = -1) -> void:
 		_update(kind, age, float(e["duration"]), e["color"])
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_clock_msec += int(delta * 1000.0)  # delta уже учитывает Engine.time_scale: телеграф идёт в игровом времени
 	tick()
 
 
@@ -126,7 +128,7 @@ func _prepare(kind: StringName, color: Color) -> bool:
 				_glow_mat.grow = true
 				_glow_mat.grow_amount = 0.012
 			_glow_mat.albedo_color = color
-			for m in _glow_meshes:
+			for m: MeshInstance3D in _glow_meshes:
 				m.material_overlay = _glow_mat
 			return true
 		GROUND_LINE:
@@ -154,7 +156,7 @@ func _prepare(kind: StringName, color: Color) -> bool:
 func _collect_meshes(node: Node) -> void:
 	if node is MeshInstance3D:
 		_glow_meshes.append(node as MeshInstance3D)
-	for child in node.get_children():
+	for child: Node in node.get_children():
 		_collect_meshes(child)
 
 
@@ -186,7 +188,7 @@ func _place_line() -> void:
 func _hide(kind: StringName) -> void:
 	match kind:
 		GLOW_BLADE:
-			for m in _glow_meshes:
+			for m: MeshInstance3D in _glow_meshes:
 				if is_instance_valid(m):
 					m.material_overlay = null
 		GROUND_LINE:

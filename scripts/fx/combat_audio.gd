@@ -21,6 +21,7 @@ const GROUP: StringName = &"combat_audio"
 
 var _players: Array[AudioStreamPlayer3D] = []
 var _next: int = 0
+var _swing_serial: Dictionary = {}  ## актёр -> номер его последнего замаха
 
 
 func _ready() -> void:
@@ -92,11 +93,13 @@ func _on_action_started(action: StringName, _data: Variant, actor: CombatCharact
 	elif action == &"attack_heavy" or action == &"technique":
 		swing = SoundBank.SWING_HEAVY
 	if swing != &"":
+		var serial: int = int(_swing_serial.get(actor, 0)) + 1
+		_swing_serial[actor] = serial  # новый удар обесценивает таймер прежнего
 		var delay: float = swing_delay(actor, swing)
 		if delay <= 0.0:
-			_play_swing(actor, swing)
+			_play_swing(actor, swing, serial)
 		else:
-			get_tree().create_timer(delay).timeout.connect(_play_swing.bind(actor, swing))
+			get_tree().create_timer(delay).timeout.connect(_play_swing.bind(actor, swing, serial))
 		return
 	var id: StringName = sound_for_action(action)
 	if id != &"":
@@ -117,8 +120,10 @@ func swing_delay(actor: CombatCharacter3D, swing: StringName) -> float:
 
 
 ## Свист звучит, только если удар ещё идёт (не отменён hit-react, парированием, дэшем).
-func _play_swing(actor: CombatCharacter3D, swing: StringName) -> void:
+func _play_swing(actor: CombatCharacter3D, swing: StringName, serial: int) -> void:
 	if not is_instance_valid(actor) or not actor.is_alive():
+		return
+	if int(_swing_serial.get(actor, 0)) != serial:
 		return
 	if actor.attack_component == null or actor.attack_component.phase == MeleeAttackComponent.PHASE_IDLE:
 		return
