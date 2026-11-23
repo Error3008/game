@@ -70,6 +70,11 @@ func _ready() -> void:
 		shake.name = "CameraShake"
 		add_child(shake)
 
+	if get_tree().get_nodes_in_group(CombatAudio.GROUP).is_empty():
+		var audio := CombatAudio.new()
+		audio.name = "CombatAudio"
+		add_child(audio)
+
 	if not has_node("SwordTrail"):
 		var trail := SwordTrail.new()
 		trail.name = "SwordTrail"
