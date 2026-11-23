@@ -1,6 +1,6 @@
 class_name CameraShake
 extends Node
-## Тряска камеры по модели «травмы»: add_trauma(0..1) копится, смещение ~ trauma², затухает само.
+## Тряска камеры по модели «травмы»: add_trauma(0..1) копится, смещение ~ trauma^1.5, затухает само.
 ## Не трогает логику камеры (camera_spring_arm.gd, camera_follow.gd): двигает только h_offset/v_offset
 ## и локальный roll самого Camera3D, которые больше никто не пишет. Время реальное, как у остальных FX.
 
@@ -9,12 +9,12 @@ const GROUP: StringName = &"camera_shake"
 @export var enabled: bool = true
 @export var player_only: bool = true
 @export var decay: float = 1.6  ## сколько травмы уходит за секунду
-@export var max_offset: float = 0.12  ## м, при trauma = 1
-@export var max_roll_deg: float = 1.8
+@export var max_offset: float = 0.8  ## м, при trauma = 1
+@export var max_roll_deg: float = 6.0
 @export var frequency: float = 28.0
 
 @export_group("Травма за событие")
-@export var hit_taken: float = 0.28  ## игрок получил чистое попадание
+@export var hit_taken: float = 0.35  ## игрок получил чистое попадание
 @export var hit_dealt: float = 0.14
 @export var blocked: float = 0.18
 @export var parry: float = 0.35
@@ -101,7 +101,7 @@ func tick(now_msec: int = -1) -> void:
 	if _trauma <= 0.0:
 		_reset_camera()
 		return
-	var power: float = _trauma * _trauma
+	var power: float = pow(_trauma, 1.5)
 	var t: float = float(now_msec) / 1000.0 * frequency + _seed
 	_camera.h_offset = max_offset * power * sin(t * 1.0)
 	_camera.v_offset = max_offset * power * sin(t * 1.37 + 2.0)
