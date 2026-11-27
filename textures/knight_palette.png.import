@@ -2,10 +2,13 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://bcb71gflnexda"
+uid="uid://cpv6d41t63l45"
 path="res://.godot/imported/knight_palette.png-da1e3a1892d80cf870fdb08b004a4488.ctex"
 metadata={
 "vram_texture": false
+}
+generator_parameters={
+"md5": "3e8c458c4b7cc3bb56da5ff9ea10f4f8"
 }
 
 [deps]
@@ -23,7 +26,7 @@ compress/rdo_quality_loss=0.0
 compress/hdr_compression=1
 compress/normal_map=0
 compress/channel_pack=0
-mipmaps/generate=false
+mipmaps/generate=true
 mipmaps/limit=-1
 roughness/mode=0
 roughness/src_normal=""
