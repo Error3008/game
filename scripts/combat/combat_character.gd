@@ -881,7 +881,15 @@ func _update_animations(delta: float) -> void:
 	if "parameters/SpeedScale/scale" in animation_tree:
 		var speed_scale := 1.0
 		if horizontal_speed > 0.05:
-			# Делим на БАЗОВУЮ скорость ходьбы (клип рассчитан на неё): иначе штраф брони
-			# сокращает и делитель, и ноги анимируются в обычном темпе при замедленном движении.
-			speed_scale = maxf(0.8, (horizontal_speed / stat_block.get_base(StatKeys.MOVE_WALK)) * stats.anim_speed_multiplier)
+			# Делим на скорость, под которую сделан клип (не на текущую скорость персонажа):
+			# штраф брони замедляет движение и темп ног, а не только делитель.
+			# Ходьба → бег: делитель плавно идёт от скорости клипа Walk к скорости клипа Run
+			# (по тому же положению в блендспейсе, что и сама анимация); в боевом режиме берём
+			# скорость боевых клипов.
+			var loco_t := clampf((blend_val - 0.5) * 2.0, 0.0, 1.0)
+			var clip_speed := lerpf(stats.walk_clip_speed, stats.run_clip_speed, loco_t)
+			if "parameters/CombatMode/blend_amount" in animation_tree:
+				var cm: float = animation_tree.get("parameters/CombatMode/blend_amount")
+				clip_speed = lerpf(clip_speed, stats.combat_clip_speed, clampf(cm, 0.0, 1.0))
+			speed_scale = maxf(0.8, (horizontal_speed / clip_speed) * stats.anim_speed_multiplier)
 		animation_tree.set("parameters/SpeedScale/scale", speed_scale)

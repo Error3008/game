@@ -5,8 +5,8 @@ extends Resource
 @export var max_health: float = 100.0
 
 @export_group("Movement Speeds")
-@export var walk_speed: float = 2.5
-@export var run_speed: float = 5.0
+@export var walk_speed: float = 1.6
+@export var run_speed: float = 4.0
 @export var combat_walk_speed: float = 2.4
 @export var combat_strafe_speed: float = 2.0
 
@@ -23,6 +23,11 @@ extends Resource
 @export var combat_movement_blend_speed: float = 8.0
 @export var locomotion_blend_speed: float = 8.0
 @export var anim_speed_multiplier: float = 1.0
+## Скорость (м/с), под которую сделаны клипы: темп анимации = скорость / эта величина.
+@export var walk_clip_speed: float = 1.6
+@export var run_clip_speed: float = 4.0
+## Боевые клипы шага/стрейфа (Combat_Walk_*, Combat_Strafe_*) делались под 2.5 м/с.
+@export var combat_clip_speed: float = 2.5
 
 @export_group("Stamina")
 @export var enable_stamina: bool = true
