@@ -67,7 +67,7 @@ func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharac
 
 
 ## Сколько травмы даёт удар. Выбирается самое сильное из применимых событий.
-func trauma_for(info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) -> float:
+func trauma_for(_info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) -> float:
 	if not victim.is_alive():
 		return kill
 	if result.get("was_guard_broken", false):
