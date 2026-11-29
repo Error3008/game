@@ -49,6 +49,18 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 @export var knockback: float = 3.0
 @export var stagger_duration: float = 0.5
 
+@export_group("Buff")
+## BUFF (Заряд клинка): заряд на buff_hits ударов или buff_duration секунд (что раньше); +damage_bonus к урону;
+## горение цели burn_dps в секунду на burn_duration (на заблокированном ударе — burn_duration_blocked), тик burn_tick.
+## Момент выдачи заряда — effect_time, клип — action_anim_name.
+@export var buff_hits: int = 3
+@export var buff_duration: float = 8.0
+@export var damage_bonus: float = 0.25
+@export var burn_dps: float = 4.0
+@export var burn_duration: float = 4.0
+@export var burn_duration_blocked: float = 2.0
+@export var burn_tick: float = 0.5
+
 @export_group("Riposte")
 ## PARRY_FOLLOWUP (Контрудар): сколько секунд после удачного парирования приём доступен.
 @export var followup_window: float = 1.0

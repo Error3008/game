@@ -28,6 +28,7 @@ const ACTION_LIGHT_SLASH_2: StringName = &"light_slash_2"
 const ACTION_LIGHT_FINISHER: StringName = &"light_finisher"
 const ACTION_SHOVE: StringName = &"shove"
 const ACTION_RIPOSTE: StringName = &"riposte"
+const ACTION_BLADE_CHARGE: StringName = &"blade_charge"
 ## Слои коллизий (битовые маски; совпадают со слоями в .tscn): рельеф/пол, игрок и его союзники, враги.
 const LAYER_WORLD: int = 1
 const LAYER_PLAYER_SIDE: int = 2
@@ -55,6 +56,7 @@ var kick_component: KickComponent = null
 var heal_component: HealComponent = null
 var focus_component: FocusComponent = null
 var technique_component: TechniqueComponent = null
+var status_component: StatusComponent = null
 
 # Target & Combat State
 var current_target: Node3D = null
@@ -197,6 +199,13 @@ func _discover_and_setup_components() -> void:
 		add_child(technique_component)
 	technique_component.setup(self)
 
+	status_component = get_node_or_null("StatusComponent") as StatusComponent
+	if not is_instance_valid(status_component):
+		status_component = StatusComponent.new()
+		status_component.name = "StatusComponent"
+		add_child(status_component)
+	status_component.setup(self)
+
 	# Базы уже зарегистрированы компонентами — теперь накладываем билд.
 	apply_build()
 
@@ -268,6 +277,8 @@ func _physics_process(delta: float) -> void:
 		focus_component.update(delta)
 	if is_instance_valid(technique_component):
 		technique_component.update(delta)
+	if is_instance_valid(status_component):
+		status_component.update(delta)
 
 	# Always tick dash component (cooldown countdown + active dash movement)
 	if is_instance_valid(dash_component):
@@ -558,9 +569,14 @@ func take_damage(amount: float, knockback_impulse: Vector3, attacker_node: Node3
 func take_hit(info: DamageInfo) -> Dictionary:
 	if not is_alive():
 		return _new_hit_result()
-	var result := _resolve_hit(info)
-	hit_received.emit(info, result)
 	var attacker_actor := info.attacker as CombatCharacter3D
+	# Заряд клинка атакующего: бонус урона до расчёта, трата заряда и поджог после.
+	var charged: bool = is_instance_valid(attacker_actor) and is_instance_valid(attacker_actor.status_component) \
+			and attacker_actor.status_component.charge_info(info)
+	var result := _resolve_hit(info)
+	if charged:
+		attacker_actor.status_component.on_charged_hit(self, result)
+	hit_received.emit(info, result)
 	if is_instance_valid(attacker_actor):
 		attacker_actor.hit_dealt.emit(self, info, result)
 	return result
@@ -722,6 +738,7 @@ func restore_full() -> void:
 	stamina_component.restore(stamina_component.max_stamina)
 	focus_component.restore_full()
 	technique_component.reset()
+	status_component.reset()
 	heal_component.init_from_stats(stats)
 
 
@@ -735,6 +752,8 @@ func is_blocking() -> bool:
 
 func _on_died(attacker: Node3D) -> void:
 	print("[%s] has DIED!" % name)
+	if is_instance_valid(status_component):
+		status_component.reset()
 	is_staggered = false
 	_cancel_all_actions()
 

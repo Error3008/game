@@ -3,18 +3,24 @@ extends Node
 ## Телеграф: видимое предупреждение о ударе. Вешается на актора (CombatCharacter3D) и сама
 ## слушает его attack_phase_changed: с первого кадра замаха показывает вид телеграфа из
 ## WeaponData.telegraph, в активной фазе гасит (дальше читается след меча, SwordTrail).
-## Виды: glow_blade (свечение клинка), ground_line (линия удара по земле), ring_wave (кольцо-волна).
+## Виды: glow_blade (свечение клинка), ground_line (линия удара по земле), ring_wave (кольцо-волна),
+## ring_gather (кольцо стягивается к актору: «заряжает», Заряд клинка).
+## Свечение клинка у Заряда клинка нарастает от тёмно-красного к оранжевому синхронно с клипом.
 ## Время по реальным часам (как SwordTrail), чтобы не зависеть от замедления мира.
 
 const GLOW_BLADE: StringName = &"glow_blade"
 const GROUND_LINE: StringName = &"ground_line"
 const RING_WAVE: StringName = &"ring_wave"
+const RING_GATHER: StringName = &"ring_gather"
+const OVERLAY_KEY: StringName = &"telegraph"
+## Метки, у которых свечение клинка не пульсирует, а нарастает (подготовка баффа).
+const RAMP_TAGS: Array[StringName] = [&"blade_charge"]
 
 ## Какие виды показывать для метки телеграфа.
 const KINDS_BY_TELEGRAPH: Dictionary = {
 	&"unblockable": [GLOW_BLADE, GROUND_LINE],
 	&"uninterruptible": [GLOW_BLADE],
-	&"blade_charge": [GLOW_BLADE],
+	&"blade_charge": [GLOW_BLADE, RING_GATHER],
 	&"pushback": [RING_WAVE],
 	&"riposte": [GLOW_BLADE],
 }
@@ -23,6 +29,13 @@ const KINDS_BY_TELEGRAPH: Dictionary = {
 @export var line_length: float = 2.4
 @export var line_width: float = 0.35
 @export var ring_radius: float = 1.8
+## Заряд клинка: кольцо стягивается с gather_radius_from до gather_radius_to.
+@export var gather_radius_from: float = 1.7
+@export var gather_radius_to: float = 0.45
+## Начальный цвет нарастания (тёмно-красный) = цвет метки × этот множитель по каналам; к концу — цвет метки.
+@export var ramp_start_tint: Color = Color(0.45, 0.08, 0.1, 0.35)
+## Конечный цвет = цвет метки × этот множитель (больше зелёного = оранжевее).
+@export var ramp_end_tint: Color = Color(1.0, 1.5, 1.2, 1.1)
 
 var palette: TelegraphPalette = null
 var _actor: CombatCharacter3D = null
@@ -34,6 +47,8 @@ var _glow_mat: StandardMaterial3D = null
 var _line: MeshInstance3D = null
 var _line_len: float = 0.0
 var _ring: MeshInstance3D = null
+var _gather: MeshInstance3D = null
+var _tech_hooked: bool = false
 
 
 func _ready() -> void:
@@ -64,10 +79,24 @@ func _on_action_started(action: StringName, data: Variant) -> void:
 	if action != &"technique" or not (data is TechniqueData):
 		return
 	var tech: TechniqueData = data
+	_hook_technique()
 	if tech.kind == TechniqueData.Kind.ATTACK_VARIANT or tech.telegraph == &"":
 		return
 	for kind: StringName in KINDS_BY_TELEGRAPH.get(tech.telegraph, [GLOW_BLADE]):
-		show(kind, tech.duration, palette.color_for(tech.telegraph))
+		show(kind, tech.duration, palette.color_for(tech.telegraph), -1, tech.telegraph)
+
+
+## Прерванный приём (hit-react, stagger) гасит свой телеграф сразу.
+func _hook_technique() -> void:
+	if _tech_hooked or _actor == null or not is_instance_valid(_actor.technique_component):
+		return
+	_tech_hooked = true
+	_actor.technique_component.technique_finished.connect(_on_technique_finished)
+
+
+func _on_technique_finished(_data: TechniqueData, cancelled: bool) -> void:
+	if cancelled:
+		clear()
 
 
 func _on_phase_changed(phase: StringName) -> void:
@@ -86,14 +115,15 @@ func _on_phase_changed(phase: StringName) -> void:
 
 
 ## Запускает телеграф вида kind на duration секунд игрового времени. Повторный вызов перезапускает.
-func show(kind: StringName, duration: float, color: Color = Color.WHITE, now_msec: int = -1) -> void:
+## tag — метка телеграфа (для особой анимации, например нарастания у Заряда клинка).
+func show(kind: StringName, duration: float, color: Color = Color.WHITE, now_msec: int = -1, tag: StringName = &"") -> void:
 	if not enabled or _actor == null:
 		return
 	if now_msec < 0:
 		now_msec = _clock_msec
 	if not _prepare(kind, color):
 		return
-	_effects[kind] = {"start": now_msec, "duration": maxf(duration, 0.05), "color": color}
+	_effects[kind] = {"start": now_msec, "duration": maxf(duration, 0.05), "color": color, "tag": tag}
 	tick(now_msec)  # первый кадр виден сразу, без задержки на _process
 
 
@@ -115,7 +145,7 @@ func tick(now_msec: int = -1) -> void:
 			_hide(kind)
 			_effects.erase(kind)
 			continue
-		_update(kind, age, float(e["duration"]), e["color"])
+		_update(kind, age, float(e["duration"]), e["color"], e.get("tag", &""))
 
 
 func _process(delta: float) -> void:
@@ -142,8 +172,9 @@ func _prepare(kind: StringName, color: Color) -> bool:
 				_glow_mat.grow = true
 				_glow_mat.grow_amount = 0.012
 			_glow_mat.albedo_color = color
+			_glow_mat.grow_amount = 0.012
 			for m: MeshInstance3D in _glow_meshes:
-				m.material_overlay = _glow_mat
+				OverlayStack.push(m, OVERLAY_KEY, _glow_mat, OverlayStack.PRIORITY_TELEGRAPH)
 			return true
 		GROUND_LINE:
 			var profile: WeaponData = _actor.get_current_attack_profile()
@@ -165,6 +196,18 @@ func _prepare(kind: StringName, color: Color) -> bool:
 				_ring = _make_flat(torus, color)
 			_ring.global_position = _actor.global_position + Vector3(0.0, 0.1, 0.0)
 			_ring.visible = true
+			return true
+		RING_GATHER:
+			if _gather == null:
+				var t2 := TorusMesh.new()
+				t2.inner_radius = 0.92
+				t2.outer_radius = 1.0
+				t2.rings = 32
+				t2.ring_segments = 6
+				_gather = _make_flat(t2, color)
+				(_gather.material_override as StandardMaterial3D).blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			_gather.global_position = _actor.global_position + Vector3(0.0, 0.06, 0.0)
+			_gather.visible = true
 			return true
 	return false
 
@@ -205,21 +248,32 @@ func _hide(kind: StringName) -> void:
 	match kind:
 		GLOW_BLADE:
 			for m: MeshInstance3D in _glow_meshes:
-				if is_instance_valid(m):
-					m.material_overlay = null
+				OverlayStack.remove(m, OVERLAY_KEY)
 		GROUND_LINE:
 			if _line != null:
 				_line.visible = false
 		RING_WAVE:
 			if _ring != null:
 				_ring.visible = false
+		RING_GATHER:
+			if _gather != null:
+				_gather.visible = false
 
 
 # --- анимация -------------------------------------------------------------------------------
 
-func _update(kind: StringName, age: float, duration: float, color: Color) -> void:
+func _update(kind: StringName, age: float, duration: float, color: Color, tag: StringName = &"") -> void:
 	var t: float = clampf(age / duration, 0.0, 1.0)
 	match kind:
+		GLOW_BLADE when RAMP_TAGS.has(tag):
+			# Нарастает от тёмно-красного к цвету метки, к концу мерцает чаще и ярче.
+			var from := Color(color.r * ramp_start_tint.r, color.g * ramp_start_tint.g, color.b * ramp_start_tint.b, color.a * ramp_start_tint.a)
+			var k: float = t * t * (3.0 - 2.0 * t)
+			var to := Color(color.r * ramp_end_tint.r, color.g * ramp_end_tint.g, color.b * ramp_end_tint.b, color.a * ramp_end_tint.a)
+			var c: Color = from.lerp(to, k)
+			var flicker: float = 0.85 + 0.15 * sin(age * (10.0 + 26.0 * t))
+			_glow_mat.albedo_color = Color(c.r, c.g, c.b, minf(c.a * flicker * (1.0 + 0.1 * k), 1.0))
+			_glow_mat.grow_amount = lerpf(0.006, 0.02, k)
 		GLOW_BLADE:
 			# Вспыхивает сразу и пульсирует всё быстрее к концу замаха.
 			var pulse: float = 0.75 + 0.25 * sin(age * (18.0 + 30.0 * t))
@@ -233,3 +287,12 @@ func _update(kind: StringName, age: float, duration: float, color: Color) -> voi
 			_ring.scale = Vector3(s, 1.0, s)
 			var mat2 := _ring.material_override as StandardMaterial3D
 			mat2.albedo_color = Color(color.r, color.g, color.b, color.a * (1.0 - t))
+		RING_GATHER:
+			# Стягивается к ногам и разгорается: «копит силу».
+			_gather.global_position = _actor.global_position + Vector3(0.0, 0.06, 0.0)
+			var k2: float = 1.0 - pow(1.0 - t, 2.0)
+			var r: float = lerpf(gather_radius_from, gather_radius_to, k2)
+			_gather.scale = Vector3(r, 1.0, r)
+			var mat3 := _gather.material_override as StandardMaterial3D
+			var a: float = color.a * lerpf(0.2, 0.85, t) * (0.85 + 0.15 * sin(age * 20.0))
+			mat3.albedo_color = Color(color.r, color.g, color.b, a)

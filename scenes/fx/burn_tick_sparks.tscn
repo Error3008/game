@@ -1,0 +1,38 @@
+[gd_scene load_steps=6 format=3]
+
+[sub_resource type="Gradient" id="g"]
+colors = PackedColorArray(1, 0.8, 0.35, 1, 1, 0.25, 0.05, 0)
+
+[sub_resource type="GradientTexture1D" id="gt"]
+gradient = SubResource("g")
+
+[sub_resource type="ParticleProcessMaterial" id="pm"]
+emission_shape = 1
+emission_sphere_radius = 0.25
+direction = Vector3(0, 1, 0)
+spread = 35.0
+initial_velocity_min = 0.8
+initial_velocity_max = 2.0
+gravity = Vector3(0, 1.5, 0)
+damping_min = 1.0
+damping_max = 2.0
+color_ramp = SubResource("gt")
+
+[sub_resource type="StandardMaterial3D" id="mat"]
+shading_mode = 0
+blend_mode = 1
+vertex_color_use_as_albedo = true
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="q"]
+material = SubResource("mat")
+size = Vector2(0.06, 0.06)
+
+[node name="burn_tick_sparks" type="GPUParticles3D"]
+emitting = false
+amount = 8
+lifetime = 0.55
+one_shot = true
+explosiveness = 0.9
+process_material = SubResource("pm")
+draw_pass_1 = SubResource("q")

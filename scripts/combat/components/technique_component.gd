@@ -235,6 +235,8 @@ func _make_handler(kind: TechniqueData.Kind) -> TechniqueHandler:
 			return PushbackHandler.new()
 		TechniqueData.Kind.PARRY_FOLLOWUP:
 			return RiposteHandler.new()
+		TechniqueData.Kind.BUFF:
+			return BladeChargeHandler.new()
 		_:
-			# COMBO/FEINT/BUFF: свои обработчики появятся вместе с приёмами.
+			# COMBO/FEINT: свои обработчики появятся вместе с приёмами.
 			return TechniqueHandler.new()

@@ -81,8 +81,15 @@ input_18/name = "riposte"
 input_18/auto_advance = false
 input_18/break_loop_at_end = false
 input_18/reset = true
+input_19/name = "blade_charge"
+input_19/auto_advance = false
+input_19/break_loop_at_end = false
+input_19/reset = true
 
 [sub_resource type="AnimationNodeTimeScale" id="AnimationNodeTimeScale_action"]
+
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_blade_charge"]
+animation = &"Combat_Blade_Charge"
 
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_block_impact"]
 animation = &"Block_Impact"
@@ -264,4 +271,6 @@ nodes/ShoveAnim/node = SubResource("AnimationNodeAnimation_shove")
 nodes/ShoveAnim/position = Vector2(-60, 3120)
 nodes/RiposteAnim/node = SubResource("AnimationNodeAnimation_riposte")
 nodes/RiposteAnim/position = Vector2(-60, 3260)
-node_connections = [&"output", 0, &"ActionOneShot", &"SpeedScale", 0, &"CombatMode", &"BlockMode", 0, &"SpeedScale", &"BlockMode", 1, &"BlockLoop", &"CombatMode", 0, &"Locomotion", &"CombatMode", 1, &"CombatMovement", &"ActionSelect", 0, &"HeavyAttack", &"ActionSelect", 1, &"KickAnim", &"ActionSelect", 2, &"DashFwd", &"ActionSelect", 3, &"DashBwd", &"ActionSelect", 4, &"DashLeft", &"ActionSelect", 5, &"DashRight", &"ActionSelect", 6, &"ParryAnim", &"ActionSelect", 7, &"BlockImpactAnim", &"ActionSelect", 8, &"LightAttack", &"ActionSelect", 9, &"HitReact", &"ActionSelect", 10, &"StaggerAnim", &"ActionSelect", 11, &"DeathAnim", &"ActionSelect", 12, &"HealAnim", &"ActionSelect", 13, &"ThrustAnim", &"ActionSelect", 14, &"CrushAnim", &"ActionSelect", 15, &"Slash2Anim", &"ActionSelect", 16, &"FinisherAnim", &"ActionSelect", 17, &"ShoveAnim", &"ActionSelect", 18, &"RiposteAnim", &"ActionTimeScale", 0, &"ActionSelect", &"ActionOneShot", 0, &"BlockMode", &"ActionOneShot", 1, &"ActionTimeScale"]
+nodes/BladeChargeAnim/node = SubResource("AnimationNodeAnimation_blade_charge")
+nodes/BladeChargeAnim/position = Vector2(-60, 3380)
+node_connections = [&"output", 0, &"ActionOneShot", &"SpeedScale", 0, &"CombatMode", &"BlockMode", 0, &"SpeedScale", &"BlockMode", 1, &"BlockLoop", &"CombatMode", 0, &"Locomotion", &"CombatMode", 1, &"CombatMovement", &"ActionSelect", 0, &"HeavyAttack", &"ActionSelect", 1, &"KickAnim", &"ActionSelect", 2, &"DashFwd", &"ActionSelect", 3, &"DashBwd", &"ActionSelect", 4, &"DashLeft", &"ActionSelect", 5, &"DashRight", &"ActionSelect", 6, &"ParryAnim", &"ActionSelect", 7, &"BlockImpactAnim", &"ActionSelect", 8, &"LightAttack", &"ActionSelect", 9, &"HitReact", &"ActionSelect", 10, &"StaggerAnim", &"ActionSelect", 11, &"DeathAnim", &"ActionSelect", 12, &"HealAnim", &"ActionSelect", 13, &"ThrustAnim", &"ActionSelect", 14, &"CrushAnim", &"ActionSelect", 15, &"Slash2Anim", &"ActionSelect", 16, &"FinisherAnim", &"ActionSelect", 17, &"ShoveAnim", &"ActionSelect", 18, &"RiposteAnim", &"ActionSelect", 19, &"BladeChargeAnim", &"ActionTimeScale", 0, &"ActionSelect", &"ActionOneShot", 0, &"BlockMode", &"ActionOneShot", 1, &"ActionTimeScale"]

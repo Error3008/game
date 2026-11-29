@@ -2,10 +2,12 @@ class_name CombatFX
 extends Node
 ## Искры и вспышки контакта. Слушает hit_received всех актёров, по исходу удара берёт эффект из пула.
 ## Эффекты создаются заранее (scenes/fx/*.tscn), на удар ничего не инстанцируется.
+## Статусы (заряд клинка, горение): каждому актору с StatusComponent вешается StatusFX;
+## заряженный удар (StatusComponent.charged_hit) даёт яркие оранжевые искры в точке контакта.
 
 const GROUP: StringName = &"combat_fx"
 
-enum Kind { HIT, BLOCK, PARRY, GUARD_BREAK }
+enum Kind { HIT, BLOCK, PARRY, GUARD_BREAK, CHARGED_HIT, BURN_TICK }
 
 @export var enabled: bool = true
 @export var pool_size: int = 6  ## на каждый вид
@@ -15,17 +17,23 @@ enum Kind { HIT, BLOCK, PARRY, GUARD_BREAK }
 @export var riposte_flash_energy: float = 14.0
 @export var riposte_flash_time: float = 0.25
 @export var crossing_max_gap: float = 0.5  ## дальше этого клинки «не скрещены», искры на теле
+## Заряженный удар (Заряд клинка): оранжевые искры и вспышка ярче обычного удара.
+@export var charged_flash_energy: float = 12.0
+@export var charged_flash_time: float = 0.22
 
 var scenes: Dictionary = {
 	Kind.HIT: preload("res://scenes/fx/hit_sparks.tscn"),
 	Kind.BLOCK: preload("res://scenes/fx/block_sparks.tscn"),
 	Kind.PARRY: preload("res://scenes/fx/parry_sparks.tscn"),
 	Kind.GUARD_BREAK: preload("res://scenes/fx/guard_break_sparks.tscn"),
+	Kind.CHARGED_HIT: preload("res://scenes/fx/charged_hit_sparks.tscn"),
+	Kind.BURN_TICK: preload("res://scenes/fx/burn_tick_sparks.tscn"),
 }
 
 var _pools: Dictionary = {}  ## Kind -> Array[GPUParticles3D]
 var _tweens: Dictionary = {}  ## OmniLight3D -> Tween вспышки
 var _next: Dictionary = {}  ## Kind -> индекс следующего эффекта
+var _charged_victims: Dictionary = {}  ## instance_id цели -> true: следующий её hit_received заряжен
 
 
 func _ready() -> void:
@@ -57,6 +65,27 @@ func _on_node_added(node: Node) -> void:
 func _watch(actor: CombatCharacter3D) -> void:
 	if not actor.hit_received.is_connected(_on_hit_received):
 		actor.hit_received.connect(_on_hit_received.bind(actor))
+	# StatusComponent создаётся в _ready актора — подключаемся после него.
+	_attach_status.call_deferred(actor)
+
+
+func _attach_status(actor: CombatCharacter3D) -> void:
+	if not is_instance_valid(actor) or not is_instance_valid(actor.status_component):
+		return
+	var st: StatusComponent = actor.status_component
+	if not st.charged_hit.is_connected(_on_charged_hit):
+		st.charged_hit.connect(_on_charged_hit)
+	if enabled and not actor.has_node(NodePath(StatusFX.NODE_NAME)):
+		var sfx := StatusFX.new()
+		sfx.name = StatusFX.NODE_NAME
+		sfx.combat_fx = self
+		actor.add_child(sfx)
+
+
+## Идёт внутри take_hit цели, прямо перед её hit_received.
+func _on_charged_hit(target: Node3D, _blocked: bool) -> void:
+	if is_instance_valid(target):
+		_charged_victims[target.get_instance_id()] = true
 
 
 ## Исход удара -> вид эффекта; -1 если показывать нечего.
@@ -77,12 +106,17 @@ static func kind_for(result: Dictionary, info: DamageInfo = null) -> int:
 
 
 func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) -> void:
+	var charged: bool = _charged_victims.erase(victim.get_instance_id())
 	if not enabled:
 		return
 	var kind: int = kind_for(result, info)
 	if kind < 0:
 		return
 	var point: Vector3 = _contact_for(kind, info, victim)
+	if charged:
+		spawn(Kind.CHARGED_HIT, point, charged_flash_energy, charged_flash_time)
+		if kind == Kind.HIT and info.source != &"riposte":
+			return  # чистое попадание: огненные искры вместо обычных; блок/слом/Контрудар — поверх своих
 	if kind == Kind.HIT and info.source == &"riposte":
 		spawn(Kind.PARRY, point, riposte_flash_energy, riposte_flash_time)
 		return

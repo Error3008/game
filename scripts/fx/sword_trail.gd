@@ -10,6 +10,8 @@ extends Node
 @export var base_offset: float = 0.15  ## от рукояти вдоль клинка, м
 @export var tip_offset: float = 1.15
 @export var max_points: int = 40
+## Метка палитры для следа заряженного клинка (StatusComponent.has_charge()).
+@export var charged_tag: StringName = &"blade_charge"
 
 var _actor: CombatCharacter3D = null
 var _mesh: ImmediateMesh = ImmediateMesh.new()
@@ -66,6 +68,9 @@ func _on_phase_changed(phase: StringName) -> void:
 		# Приём без WeaponData (Контрудар): цвет по метке приёма.
 		if profile == null and is_instance_valid(_actor.technique_component) and _actor.technique_component.current() != null:
 			tag = _actor.technique_component.current().telegraph
+		# Заряженный клинок: все удары с хитбоксом (тяжёлая, лёгкая, Контрудар) тратят заряд — след огненный.
+		if is_instance_valid(_actor.status_component) and _actor.status_component.has_charge():
+			tag = charged_tag
 		_color = color_for(tag)
 	else:
 		_recording = false  # лента догорает сама

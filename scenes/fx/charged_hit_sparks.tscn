@@ -1,0 +1,46 @@
+[gd_scene load_steps=6 format=3]
+
+[sub_resource type="Gradient" id="g"]
+offsets = PackedFloat32Array(0, 0.35, 1)
+colors = PackedColorArray(1, 0.95, 0.6, 1, 1, 0.5, 0.1, 1, 0.8, 0.12, 0.02, 0)
+
+[sub_resource type="GradientTexture1D" id="gt"]
+gradient = SubResource("g")
+
+[sub_resource type="ParticleProcessMaterial" id="pm"]
+emission_shape = 1
+emission_sphere_radius = 0.08
+direction = Vector3(0, 1, 0)
+spread = 180.0
+initial_velocity_min = 3.5
+initial_velocity_max = 7.5
+gravity = Vector3(0, -6, 0)
+damping_min = 2.5
+damping_max = 5.0
+scale_min = 0.6
+scale_max = 1.4
+color_ramp = SubResource("gt")
+
+[sub_resource type="StandardMaterial3D" id="mat"]
+shading_mode = 0
+blend_mode = 1
+vertex_color_use_as_albedo = true
+billboard_mode = 1
+
+[sub_resource type="QuadMesh" id="q"]
+material = SubResource("mat")
+size = Vector2(0.09, 0.09)
+
+[node name="charged_hit_sparks" type="GPUParticles3D"]
+emitting = false
+amount = 30
+lifetime = 0.5
+one_shot = true
+explosiveness = 1.0
+process_material = SubResource("pm")
+draw_pass_1 = SubResource("q")
+
+[node name="Flash" type="OmniLight3D" parent="."]
+light_color = Color(1, 0.45, 0.12, 1)
+light_energy = 0.0
+omni_range = 4.5
