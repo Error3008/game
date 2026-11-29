@@ -27,6 +27,7 @@ const ACTION_CRUSH: StringName = &"crush"
 const ACTION_LIGHT_SLASH_2: StringName = &"light_slash_2"
 const ACTION_LIGHT_FINISHER: StringName = &"light_finisher"
 const ACTION_SHOVE: StringName = &"shove"
+const ACTION_RIPOSTE: StringName = &"riposte"
 ## Слои коллизий (битовые маски; совпадают со слоями в .tscn): рельеф/пол, игрок и его союзники, враги.
 const LAYER_WORLD: int = 1
 const LAYER_PLAYER_SIDE: int = 2
@@ -806,6 +807,8 @@ func get_right_basis() -> Vector3:
 
 func _on_parry_successful(_attacker: Node3D) -> void:
 	play_parry_success()
+	if is_instance_valid(technique_component):
+		technique_component.open_followup()
 
 
 func play_action(action_name: StringName, speed_scale: float = 1.0) -> void:

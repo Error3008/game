@@ -20,6 +20,11 @@ var _handler: TechniqueHandler = null
 var _chain_id: StringName = &""
 var _chain_step: int = 0
 var _chain_left: float = 0.0
+## Окно ответа после удачного парирования (Контрудар): оставшиеся секунды.
+var _followup_left: float = 0.0
+## Секунды с момента парирования; нажатие, запомненное до followup_delay.
+var _followup_since: float = 0.0
+var _followup_queued: bool = false
 
 
 func setup(parent_actor: CombatCharacter3D) -> void:
@@ -58,6 +63,33 @@ func find_by_trigger(trigger: StringName) -> TechniqueData:
 		if data.trigger == trigger:
 			return data
 	return null
+
+
+## Удачное парирование: открывает окно Контрудара, если он экипирован.
+func open_followup() -> void:
+	var data: TechniqueData = find_by_trigger(TechniqueData.TRIGGER_AFTER_PARRY)
+	if data != null:
+		_followup_left = data.followup_window
+		_followup_since = 0.0
+		_followup_queued = false
+
+
+func followup_open() -> bool:
+	return _followup_left > 0.0
+
+
+## Запрос Контрудара (кнопка атаки в окне). Стартует сразу или, если клип парирования
+## ещё доигрывает удар, когда пройдёт followup_delay. false — окна нет (вызывающий парирует).
+func request_followup() -> bool:
+	if not followup_open():
+		return false
+	var data: TechniqueData = find_by_trigger(TechniqueData.TRIGGER_AFTER_PARRY)
+	if data == null:
+		return false
+	if _followup_since >= data.followup_delay and actor.cmd_technique(data.id):
+		return true
+	_followup_queued = true
+	return true
 
 
 ## Ждёт ли цепочка следующего удара.
@@ -99,6 +131,9 @@ func can_use(id: StringName) -> bool:
 	if data.kind == TechniqueData.Kind.BLOCK_ACTION:
 		if not (is_instance_valid(actor.defense_component) and actor.defense_component.is_passive_blocking()):
 			return false
+	elif data.kind == TechniqueData.Kind.PARRY_FOLLOWUP:
+		if _followup_left <= 0.0 or _followup_since < data.followup_delay:
+			return false
 	elif actor.is_blocking():
 		return false
 	if data.stamina_cost > 0.0 and not (is_instance_valid(actor.stamina_component) and actor.stamina_component.can_afford(data.stamina_cost)):
@@ -123,6 +158,8 @@ func start(id: StringName) -> bool:
 	if data.cooldown > 0.0:
 		cooldowns[id] = data.cooldown
 	_clear_chain()
+	_followup_left = 0.0
+	_followup_queued = false
 	_handler = handler
 	technique_started.emit(data)
 	return true
@@ -130,6 +167,8 @@ func start(id: StringName) -> bool:
 
 func cancel() -> void:
 	_clear_chain()
+	_followup_left = 0.0
+	_followup_queued = false
 	if _handler == null:
 		return
 	var h := _handler
@@ -146,6 +185,19 @@ func update(delta: float) -> void:
 			cooldowns.erase(id)
 		else:
 			cooldowns[id] = left
+	if _followup_left > 0.0:
+		_followup_left = maxf(_followup_left - delta, 0.0)
+		_followup_since += delta
+		# Окно закрывает любое другое действие актора.
+		if is_instance_valid(actor) and (actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking):
+			_followup_left = 0.0
+		if _followup_left <= 0.0:
+			_followup_queued = false
+		elif _followup_queued and _handler == null:
+			var fd: TechniqueData = find_by_trigger(TechniqueData.TRIGGER_AFTER_PARRY)
+			if fd != null and _followup_since >= fd.followup_delay:
+				_followup_queued = false
+				actor.cmd_technique(fd.id)
 	if _chain_id != &"":
 		_chain_left -= delta
 		if _chain_left <= 0.0:
@@ -181,6 +233,8 @@ func _make_handler(kind: TechniqueData.Kind) -> TechniqueHandler:
 			return AttackVariantHandler.new()
 		TechniqueData.Kind.BLOCK_ACTION:
 			return PushbackHandler.new()
+		TechniqueData.Kind.PARRY_FOLLOWUP:
+			return RiposteHandler.new()
 		_:
-			# COMBO/BLOCK_ACTION/PARRY_FOLLOWUP/FEINT/BUFF: свои обработчики появятся вместе с приёмами.
+			# COMBO/FEINT/BUFF: свои обработчики появятся вместе с приёмами.
 			return TechniqueHandler.new()

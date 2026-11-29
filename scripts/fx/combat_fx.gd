@@ -11,6 +11,9 @@ enum Kind { HIT, BLOCK, PARRY, GUARD_BREAK }
 @export var pool_size: int = 6  ## на каждый вид
 @export var chest_height: float = 1.2  ## точка контакта, если у удара её нет
 @export var flash_time: float = 0.12
+## Попадание Контрудара: золотые искры парирования на теле и яркая длинная вспышка.
+@export var riposte_flash_energy: float = 14.0
+@export var riposte_flash_time: float = 0.25
 @export var crossing_max_gap: float = 0.5  ## дальше этого клинки «не скрещены», искры на теле
 
 var scenes: Dictionary = {
@@ -80,6 +83,9 @@ func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharac
 	if kind < 0:
 		return
 	var point: Vector3 = _contact_for(kind, info, victim)
+	if kind == Kind.HIT and info.source == &"riposte":
+		spawn(Kind.PARRY, point, riposte_flash_energy, riposte_flash_time)
+		return
 	spawn(kind, point)
 
 
@@ -131,7 +137,7 @@ func _blade(hitbox: Hitbox) -> Array[Vector3]:
 
 
 ## Берёт следующий эффект вида kind из пула (по кругу) и запускает в точке.
-func spawn(kind: int, point: Vector3) -> GPUParticles3D:
+func spawn(kind: int, point: Vector3, energy: float = -1.0, time: float = -1.0) -> GPUParticles3D:
 	var list: Array = _pools.get(kind, [])
 	if list.is_empty():
 		return null
@@ -145,9 +151,9 @@ func spawn(kind: int, point: Vector3) -> GPUParticles3D:
 		if _tweens.has(light) and (_tweens[light] as Tween).is_valid():
 			(_tweens[light] as Tween).kill()
 		light.visible = true
-		light.light_energy = 6.0 if kind == Kind.PARRY else 8.0
+		light.light_energy = energy if energy > 0.0 else (6.0 if kind == Kind.PARRY else 8.0)
 		var tw: Tween = create_tween()
-		tw.tween_property(light, "light_energy", 0.0, flash_time)
+		tw.tween_property(light, "light_energy", 0.0, time if time > 0.0 else flash_time)
 		tw.tween_callback(func() -> void: light.visible = false)
 		_tweens[light] = tw
 	return fx

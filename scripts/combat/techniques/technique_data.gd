@@ -42,9 +42,21 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 @export var telegraph: StringName = &""
 
 @export_group("Pushback")
-## BLOCK_ACTION (Отбив): клип действия; момент толчка от старта, с; дальность, м; нокбэк; оглушение цели, с.
+## BLOCK_ACTION (Отбив) и PARRY_FOLLOWUP (Контрудар): клип действия; момент эффекта (толчок/удар) от старта, с; дальность, м; нокбэк; оглушение цели, с (только Отбив).
 @export var action_anim_name: StringName = &""
 @export var effect_time: float = 0.17
 @export var reach: float = 1.8
 @export var knockback: float = 3.0
 @export var stagger_duration: float = 0.5
+
+@export_group("Riposte")
+## PARRY_FOLLOWUP (Контрудар): сколько секунд после удачного парирования приём доступен.
+@export var followup_window: float = 1.0
+## Не раньше стольких секунд после парирования (доигрывает удар клипа парирования); нажатие раньше запоминается.
+@export var followup_delay: float = 0.2
+@export var damage: float = 30.0
+## Взмах клинка (след меча) от старта приёма, с.
+@export var swing_start: float = 0.167
+@export var swing_end: float = 0.35
+## Множитель вклада в шкалу слома. Шкалы пока нет (этап 4 ROADMAP): поле только хранится.
+@export var break_multiplier: float = 1.0

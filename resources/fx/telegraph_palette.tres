@@ -10,6 +10,7 @@ colors = {
 &"uninterruptible": Color(1, 0.5, 0.1, 0.9),
 &"blade_charge": Color(1, 0.35, 0.1, 0.9),
 &"pushback": Color(0.65, 0.88, 1, 0.9),
+&"riposte": Color(1, 0.84, 0, 1),
 &"parry": Color(1, 0.84, 0, 1),
 &"block": Color(0.15, 0.5, 1, 1),
 &"parry_penalty": Color(1, 0.15, 0.15, 1)

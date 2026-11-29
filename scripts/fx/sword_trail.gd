@@ -62,7 +62,11 @@ func _on_phase_changed(phase: StringName) -> void:
 		_points.clear()
 		_recording = true
 		var profile: WeaponData = _actor.get_current_attack_profile() if _actor != null else null
-		_color = color_for(profile.telegraph if profile != null else &"")
+		var tag: StringName = profile.telegraph if profile != null else &""
+		# Приём без WeaponData (Контрудар): цвет по метке приёма.
+		if profile == null and is_instance_valid(_actor.technique_component) and _actor.technique_component.current() != null:
+			tag = _actor.technique_component.current().telegraph
+		_color = color_for(tag)
 	else:
 		_recording = false  # лента догорает сама
 

@@ -18,6 +18,7 @@ const GROUP: StringName = &"camera_shake"
 @export var hit_dealt: float = 0.14
 @export var blocked: float = 0.18
 @export var parry: float = 0.35
+@export var riposte: float = 0.5  ## чистое попадание Контрудара
 @export var guard_break: float = 0.55
 @export var kill: float = 0.6
 
@@ -67,7 +68,7 @@ func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharac
 
 
 ## Сколько травмы даёт удар. Выбирается самое сильное из применимых событий.
-func trauma_for(_info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) -> float:
+func trauma_for(info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) -> float:
 	if not victim.is_alive():
 		return kill
 	if result.get("was_guard_broken", false):
@@ -78,6 +79,8 @@ func trauma_for(_info: DamageInfo, result: Dictionary, victim: CombatCharacter3D
 		return blocked
 	if float(result.get("final_damage", 0.0)) <= 0.0:
 		return 0.0
+	if info != null and info.source == &"riposte":
+		return riposte
 	return hit_taken if victim is Player else hit_dealt
 
 

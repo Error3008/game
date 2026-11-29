@@ -7,7 +7,7 @@ extends Node
 
 const GROUP: StringName = &"combat_feedback"
 
-enum Moment { NONE, GUARD_BREAK, PARRY, KILL }
+enum Moment { NONE, GUARD_BREAK, PARRY, RIPOSTE, KILL }
 
 @export var enabled: bool = true
 ## Только когда в ударе участвует игрок (дуэли ботов не тормозят мир).
@@ -19,6 +19,17 @@ enum Moment { NONE, GUARD_BREAK, PARRY, KILL }
 @export var parry_in: float = 0.08
 @export var parry_hold: float = 0.25
 @export var parry_out: float = 0.35
+@export_group("Контрудар")
+## Замах: подхватывает замедление парирования и держит его до удара (hold — предел на случай промаха).
+@export var riposte_windup_scale: float = 0.5
+@export var riposte_windup_in: float = 0.06
+@export var riposte_windup_hold: float = 0.7
+@export var riposte_windup_out: float = 0.25
+## Попадание: короткий «удар» замедления, затем плавный выход.
+@export var riposte_scale: float = 0.2
+@export var riposte_in: float = 0.03
+@export var riposte_hold: float = 0.12
+@export var riposte_out: float = 0.35
 @export_group("Слом защиты")
 @export var guard_break_scale: float = 0.35
 @export var guard_break_in: float = 0.08
@@ -62,6 +73,26 @@ func _on_node_added(node: Node) -> void:
 func _watch(actor: CombatCharacter3D) -> void:
 	if not actor.hit_received.is_connected(_on_hit_received):
 		actor.hit_received.connect(_on_hit_received.bind(actor))
+		actor.action_started.connect(_on_action_started.bind(actor))
+
+
+## Старт Контрудара: замедление парирования не выходит в 1.0, а держится на замахе.
+func _on_action_started(action: StringName, data: Variant, actor: CombatCharacter3D) -> void:
+	if not enabled or action != &"technique" or not (data is TechniqueData):
+		return
+	var tech: TechniqueData = data
+	if tech.kind != TechniqueData.Kind.PARRY_FOLLOWUP:
+		return
+	if player_only and not (actor is Player or actor.current_target is Player):
+		return
+	begin_riposte_windup()
+
+
+func begin_riposte_windup(now_msec: int = -1) -> void:
+	if _moment == Moment.KILL:
+		return
+	_start(Moment.RIPOSTE, now_msec)
+	_set_params(riposte_windup_scale, riposte_windup_in, riposte_windup_hold, riposte_windup_out)
 
 
 func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) -> void:
@@ -72,6 +103,12 @@ func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharac
 	var kind: int = Moment.NONE
 	if not victim.is_alive():
 		kind = Moment.KILL
+	elif info.source == &"riposte" and not result.get("was_blocked", false) and not result.get("was_parried", false):
+		# Попадание: перезапуск поверх замаха Контрудара (тот же вид, поэтому мимо begin()).
+		if _moment != Moment.KILL:
+			_start(Moment.RIPOSTE)
+			_set_params(riposte_scale, riposte_in, riposte_hold, riposte_out)
+		return
 	elif result.get("was_parried", false):
 		kind = Moment.PARRY
 	elif result.get("was_guard_broken", false):
@@ -89,21 +126,28 @@ func begin(kind: int, now_msec: int = -1) -> bool:
 	if _moment != Moment.NONE:
 		if kind <= _moment:
 			return false
-	elif kind != Moment.KILL and now_msec - _last_end_msec < int(cooldown * 1000.0):
+	elif kind != Moment.KILL and kind != Moment.RIPOSTE and now_msec - _last_end_msec < int(cooldown * 1000.0):
 		return false
-	# Стартуем плавно с текущего масштаба: перебитый момент не даёт скачка.
-	var from_scale: float = Engine.time_scale
-	_moment = kind
-	_start_msec = now_msec
+	_start(kind, now_msec)
 	match kind:
+		Moment.RIPOSTE:
+			_set_params(riposte_scale, riposte_in, riposte_hold, riposte_out)
 		Moment.PARRY:
 			_set_params(parry_scale, parry_in, parry_hold, parry_out)
 		Moment.GUARD_BREAK:
 			_set_params(guard_break_scale, guard_break_in, guard_break_hold, guard_break_out)
 		_:
 			_set_params(kill_scale, kill_in, kill_hold, kill_out)
-	_from_scale = from_scale
 	return true
+
+
+## Стартует момент плавно с текущего масштаба (перебитый момент не даёт скачка).
+func _start(kind: int, now_msec: int = -1) -> void:
+	if now_msec < 0:
+		now_msec = Time.get_ticks_msec()
+	_from_scale = Engine.time_scale
+	_moment = kind
+	_start_msec = now_msec
 
 
 var _from_scale: float = 1.0

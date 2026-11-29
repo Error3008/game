@@ -16,6 +16,7 @@ const KINDS_BY_TELEGRAPH: Dictionary = {
 	&"uninterruptible": [GLOW_BLADE],
 	&"blade_charge": [GLOW_BLADE],
 	&"pushback": [RING_WAVE],
+	&"riposte": [GLOW_BLADE],
 }
 
 @export var enabled: bool = true

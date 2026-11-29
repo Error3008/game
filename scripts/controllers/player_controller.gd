@@ -54,7 +54,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not is_instance_valid(actor.current_target):
 			return
 		if actor.is_blocking():
-			actor.cmd_parry()
+			# После удачного парирования та же кнопка = Контрудар (если экипирован и окно открыто).
+			if not actor.technique_component.request_followup():
+				actor.cmd_parry()
 		else:
 			_attack_held = true
 			_attack_hold_time = 0.0
