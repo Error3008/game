@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="TechniqueData" format=3]
+
+[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Resource" path="res://resources/weapons/crush.tres" id="2_weapon"]
+
+[resource]
+script = ExtResource("1_tech")
+id = &"crush"
+display_name = "Напролом"
+school = &"onslaught"
+trigger = &"heavy_hold"
+attacks = Array[Object]([ExtResource("2_weapon")])
+telegraph = &"uninterruptible"

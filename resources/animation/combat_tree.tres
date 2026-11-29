@@ -61,6 +61,10 @@ input_13/name = "thrust"
 input_13/auto_advance = false
 input_13/break_loop_at_end = false
 input_13/reset = true
+input_14/name = "crush"
+input_14/auto_advance = false
+input_14/break_loop_at_end = false
+input_14/reset = true
 
 [sub_resource type="AnimationNodeTimeScale" id="AnimationNodeTimeScale_action"]
 
@@ -170,6 +174,9 @@ animation = &"Stagger"
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_thrust"]
 animation = &"Combat_Thrust"
 
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_crush"]
+animation = &"Combat_Crush"
+
 [resource]
 graph_offset = Vector2(-495.94406, 538.637)
 nodes/output/position = Vector2(820, 180)
@@ -219,4 +226,6 @@ nodes/HealAnim/node = SubResource("AnimationNodeAnimation_healanim")
 nodes/HealAnim/position = Vector2(-60, 2340)
 nodes/ThrustAnim/node = SubResource("AnimationNodeAnimation_thrust")
 nodes/ThrustAnim/position = Vector2(-60, 2480)
-node_connections = [&"output", 0, &"ActionOneShot", &"SpeedScale", 0, &"CombatMode", &"BlockMode", 0, &"SpeedScale", &"BlockMode", 1, &"BlockLoop", &"CombatMode", 0, &"Locomotion", &"CombatMode", 1, &"CombatMovement", &"ActionSelect", 0, &"HeavyAttack", &"ActionSelect", 1, &"KickAnim", &"ActionSelect", 2, &"DashFwd", &"ActionSelect", 3, &"DashBwd", &"ActionSelect", 4, &"DashLeft", &"ActionSelect", 5, &"DashRight", &"ActionSelect", 6, &"ParryAnim", &"ActionSelect", 7, &"BlockImpactAnim", &"ActionSelect", 8, &"LightAttack", &"ActionSelect", 9, &"HitReact", &"ActionSelect", 10, &"StaggerAnim", &"ActionSelect", 11, &"DeathAnim", &"ActionSelect", 12, &"HealAnim", &"ActionSelect", 13, &"ThrustAnim", &"ActionTimeScale", 0, &"ActionSelect", &"ActionOneShot", 0, &"BlockMode", &"ActionOneShot", 1, &"ActionTimeScale"]
+nodes/CrushAnim/node = SubResource("AnimationNodeAnimation_crush")
+nodes/CrushAnim/position = Vector2(-60, 2640)
+node_connections = [&"output", 0, &"ActionOneShot", &"SpeedScale", 0, &"CombatMode", &"BlockMode", 0, &"SpeedScale", &"BlockMode", 1, &"BlockLoop", &"CombatMode", 0, &"Locomotion", &"CombatMode", 1, &"CombatMovement", &"ActionSelect", 0, &"HeavyAttack", &"ActionSelect", 1, &"KickAnim", &"ActionSelect", 2, &"DashFwd", &"ActionSelect", 3, &"DashBwd", &"ActionSelect", 4, &"DashLeft", &"ActionSelect", 5, &"DashRight", &"ActionSelect", 6, &"ParryAnim", &"ActionSelect", 7, &"BlockImpactAnim", &"ActionSelect", 8, &"LightAttack", &"ActionSelect", 9, &"HitReact", &"ActionSelect", 10, &"StaggerAnim", &"ActionSelect", 11, &"DeathAnim", &"ActionSelect", 12, &"HealAnim", &"ActionSelect", 13, &"ThrustAnim", &"ActionSelect", 14, &"CrushAnim", &"ActionTimeScale", 0, &"ActionSelect", &"ActionOneShot", 0, &"BlockMode", &"ActionOneShot", 1, &"ActionTimeScale"]

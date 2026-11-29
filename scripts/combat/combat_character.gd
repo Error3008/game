@@ -23,6 +23,7 @@ const ACTION_STAGGER: StringName = &"stagger"
 const ACTION_DEATH: StringName = &"death"
 const ACTION_HEAL: StringName = &"heal"
 const ACTION_THRUST: StringName = &"thrust"
+const ACTION_CRUSH: StringName = &"crush"
 ## Слои коллизий (битовые маски; совпадают со слоями в .tscn): рельеф/пол, игрок и его союзники, враги.
 const LAYER_WORLD: int = 1
 const LAYER_PLAYER_SIDE: int = 2
