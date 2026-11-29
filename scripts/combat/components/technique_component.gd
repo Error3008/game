@@ -93,7 +93,13 @@ func can_use(id: StringName) -> bool:
 	if _handler != null or cooldown_left(id) > 0.0:
 		return false
 	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking \
-			or actor.is_healing or actor.is_blocking():
+			or actor.is_healing:
+		return false
+	# Действие из блока (Отбив) возможно только в обычном блоке; остальные приёмы — только вне блока.
+	if data.kind == TechniqueData.Kind.BLOCK_ACTION:
+		if not (is_instance_valid(actor.defense_component) and actor.defense_component.is_passive_blocking()):
+			return false
+	elif actor.is_blocking():
 		return false
 	if data.stamina_cost > 0.0 and not (is_instance_valid(actor.stamina_component) and actor.stamina_component.can_afford(data.stamina_cost)):
 		return false
@@ -173,6 +179,8 @@ func _make_handler(kind: TechniqueData.Kind) -> TechniqueHandler:
 	match kind:
 		TechniqueData.Kind.ATTACK_VARIANT:
 			return AttackVariantHandler.new()
+		TechniqueData.Kind.BLOCK_ACTION:
+			return PushbackHandler.new()
 		_:
 			# COMBO/BLOCK_ACTION/PARRY_FOLLOWUP/FEINT/BUFF: свои обработчики появятся вместе с приёмами.
 			return TechniqueHandler.new()

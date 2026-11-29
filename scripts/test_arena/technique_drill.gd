@@ -52,6 +52,11 @@ func _physics_process(delta: float) -> void:
 	var data := current()
 	if data == null or not is_instance_valid(actor) or not actor.is_alive():
 		return
+	# Цепочка (Серия): пока открыто окно, манекен сразу «тапает» следующий удар.
+	if data.attacks.size() > 1 and actor.technique_component.chain_pending():
+		if actor.cmd_technique(data.id):
+			_timer = interval
+		return
 	_timer -= delta
 	if _timer <= 0.0:
 		if actor.cmd_technique(data.id):

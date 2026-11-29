@@ -26,6 +26,7 @@ const ACTION_THRUST: StringName = &"thrust"
 const ACTION_CRUSH: StringName = &"crush"
 const ACTION_LIGHT_SLASH_2: StringName = &"light_slash_2"
 const ACTION_LIGHT_FINISHER: StringName = &"light_finisher"
+const ACTION_SHOVE: StringName = &"shove"
 ## Слои коллизий (битовые маски; совпадают со слоями в .tscn): рельеф/пол, игрок и его союзники, враги.
 const LAYER_WORLD: int = 1
 const LAYER_PLAYER_SIDE: int = 2
@@ -524,7 +525,7 @@ func cmd_block_release() -> void:
 
 
 func cmd_parry() -> bool:
-	if not is_instance_valid(defense_component):
+	if is_using_technique or not is_instance_valid(defense_component):
 		return false
 	var success := defense_component.trigger_parry()
 	if success:
@@ -820,6 +821,9 @@ func play_action(action_name: StringName, speed_scale: float = 1.0) -> void:
 
 
 func play_block_impact(speed_scale: float = -1.0) -> void:
+	# Идущий приём (Отбив) держит свой клип: реакция блока его не перебивает.
+	if is_using_technique:
+		return
 	var speed := 1.0
 	if speed_scale > 0.0:
 		speed = speed_scale

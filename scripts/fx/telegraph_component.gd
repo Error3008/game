@@ -43,6 +43,7 @@ func _ready() -> void:
 	if _actor == null:
 		return
 	_actor.attack_phase_changed.connect(_on_phase_changed)
+	_actor.action_started.connect(_on_action_started)
 
 
 func _exit_tree() -> void:
@@ -55,6 +56,17 @@ func is_showing(kind: StringName) -> bool:
 
 func color_of(kind: StringName) -> Color:
 	return _effects[kind]["color"] if _effects.has(kind) else Color(0.0, 0.0, 0.0, 0.0)
+
+
+## Приёмы без удара (Отбив): телеграф на всю длительность приёма.
+func _on_action_started(action: StringName, data: Variant) -> void:
+	if action != &"technique" or not (data is TechniqueData):
+		return
+	var tech: TechniqueData = data
+	if tech.kind == TechniqueData.Kind.ATTACK_VARIANT or tech.telegraph == &"":
+		return
+	for kind: StringName in KINDS_BY_TELEGRAPH.get(tech.telegraph, [GLOW_BLADE]):
+		show(kind, tech.duration, palette.color_for(tech.telegraph))
 
 
 func _on_phase_changed(phase: StringName) -> void:

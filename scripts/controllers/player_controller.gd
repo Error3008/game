@@ -91,7 +91,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("kick"):
 		if not is_instance_valid(actor.current_target):
 			return
-		if actor.is_blocking() or Input.is_action_pressed("block"):
+		if actor.is_blocking():
+			# Пинок в блоке = Отбив (если экипирован), иначе ничего.
+			_try_contextual(TechniqueData.TRIGGER_BLOCK_KICK)
+			return
+		if Input.is_action_pressed("block"):
 			return
 		if not actor.is_attacking and not actor.is_dashing and not actor.is_kicking:
 			actor.cmd_kick()

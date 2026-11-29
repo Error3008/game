@@ -40,3 +40,11 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 @export var duration: float = 0.5
 ## Метка телеграфа для FX и ИИ (этап 2).
 @export var telegraph: StringName = &""
+
+@export_group("Pushback")
+## BLOCK_ACTION (Отбив): клип действия; момент толчка от старта, с; дальность, м; нокбэк; оглушение цели, с.
+@export var action_anim_name: StringName = &""
+@export var effect_time: float = 0.17
+@export var reach: float = 1.8
+@export var knockback: float = 3.0
+@export var stagger_duration: float = 0.5
