@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="TechniqueData" format=3]
+
+[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Resource" path="res://resources/weapons/piercing_lunge.tres" id="2_weapon"]
+
+[resource]
+script = ExtResource("1_tech")
+id = &"piercing_lunge"
+display_name = "Колющий выпад"
+school = &"tricks"
+attacks = Array[Object]([ExtResource("2_weapon")])
+focus_cost = 30.0
+cooldown = 8.0
+telegraph = &"unblockable"

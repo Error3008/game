@@ -35,3 +35,6 @@ extends Resource
 @export var break_damage: float = 0.0
 ## Метка телеграфа для FX и ИИ (этап 2): &"" = обычный удар.
 @export var telegraph: StringName = &""
+## Длина красной линии на земле (м) от центра актора; 0 = стандартная `TelegraphComponent.line_length`.
+## Ставится по фактической дальности удара, чтобы линия не врала.
+@export var telegraph_length: float = 0.0

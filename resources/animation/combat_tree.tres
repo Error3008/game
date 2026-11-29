@@ -1,20 +1,10 @@
-[gd_resource type="AnimationNodeBlendTree" format=3]
-
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_dqkch"]
-animation = &"Combat_Dash_L"
+[gd_resource type="AnimationNodeBlendTree" format=3 uid="uid://ctuqwkn7jm016"]
 
 [sub_resource type="AnimationNodeOneShot" id="AnimationNodeOneShot_action"]
 fadein_time = 0.08
 fadeout_time = 0.15
 
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_kick"]
-animation = &"Combat_Kick"
-
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_block_impact"]
-animation = &"Block_Impact"
-
 [sub_resource type="AnimationNodeTransition" id="AnimationNodeTransition_actions"]
-input_count = 13
 input_0/name = "heavy_attack"
 input_0/auto_advance = false
 input_0/break_loop_at_end = false
@@ -67,15 +57,22 @@ input_12/name = "heal"
 input_12/auto_advance = false
 input_12/break_loop_at_end = false
 input_12/reset = true
+input_13/name = "thrust"
+input_13/auto_advance = false
+input_13/break_loop_at_end = false
+input_13/reset = true
+
+[sub_resource type="AnimationNodeTimeScale" id="AnimationNodeTimeScale_action"]
+
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_block_impact"]
+animation = &"Block_Impact"
 
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_block_loop"]
 animation = &"Block"
 
 [sub_resource type="AnimationNodeBlend2" id="AnimationNodeBlend2_block_mode"]
 
-
 [sub_resource type="AnimationNodeBlend2" id="AnimationNodeBlend2_combat_mode"]
-
 
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_combat_idle"]
 animation = &"Combat_Idle"
@@ -116,11 +113,29 @@ animation = &"Combat_Dash_Bwd"
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_dash_fwd"]
 animation = &"Combat_Dash_Fwd"
 
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_dqkch"]
+animation = &"Combat_Dash_L"
+
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_qlg0r"]
 animation = &"Combat_Dash_R"
 
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_deathanim"]
+animation = &"Death"
+
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_healanim"]
+animation = &"Heal"
+
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_heavy_slash"]
 animation = &"Combat_Heavy_Slash_v2"
+
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_hitreact"]
+animation = &"Hit_React"
+
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_kick"]
+animation = &"Combat_Kick"
+
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_lightattack"]
+animation = &"Combat_Light_Slash"
 
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_idle"]
 animation = &"Idle"
@@ -149,24 +164,11 @@ animation = &"Parry_Success"
 
 [sub_resource type="AnimationNodeTimeScale" id="AnimationNodeTimeScale_speed"]
 
-
-[sub_resource type="AnimationNodeTimeScale" id="AnimationNodeTimeScale_action"]
-
-
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_lightattack"]
-animation = &"Combat_Light_Slash"
-
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_hitreact"]
-animation = &"Hit_React"
-
 [sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_staggeranim"]
 animation = &"Stagger"
 
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_deathanim"]
-animation = &"Death"
-
-[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_healanim"]
-animation = &"Heal"
+[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_thrust"]
+animation = &"Combat_Thrust"
 
 [resource]
 graph_offset = Vector2(-495.94406, 538.637)
@@ -215,4 +217,6 @@ nodes/DeathAnim/node = SubResource("AnimationNodeAnimation_deathanim")
 nodes/DeathAnim/position = Vector2(-60, 2160)
 nodes/HealAnim/node = SubResource("AnimationNodeAnimation_healanim")
 nodes/HealAnim/position = Vector2(-60, 2340)
-node_connections = [&"output", 0, &"ActionOneShot", &"SpeedScale", 0, &"CombatMode", &"BlockMode", 0, &"SpeedScale", &"BlockMode", 1, &"BlockLoop", &"CombatMode", 0, &"Locomotion", &"CombatMode", 1, &"CombatMovement", &"ActionSelect", 0, &"HeavyAttack", &"ActionSelect", 1, &"KickAnim", &"ActionSelect", 2, &"DashFwd", &"ActionSelect", 3, &"DashBwd", &"ActionSelect", 4, &"DashLeft", &"ActionSelect", 5, &"DashRight", &"ActionSelect", 6, &"ParryAnim", &"ActionSelect", 7, &"BlockImpactAnim", &"ActionSelect", 8, &"LightAttack", &"ActionSelect", 9, &"HitReact", &"ActionSelect", 10, &"StaggerAnim", &"ActionSelect", 11, &"DeathAnim", &"ActionSelect", 12, &"HealAnim", &"ActionTimeScale", 0, &"ActionSelect", &"ActionOneShot", 0, &"BlockMode", &"ActionOneShot", 1, &"ActionTimeScale"]
+nodes/ThrustAnim/node = SubResource("AnimationNodeAnimation_thrust")
+nodes/ThrustAnim/position = Vector2(-60, 2480)
+node_connections = [&"output", 0, &"ActionOneShot", &"SpeedScale", 0, &"CombatMode", &"BlockMode", 0, &"SpeedScale", &"BlockMode", 1, &"BlockLoop", &"CombatMode", 0, &"Locomotion", &"CombatMode", 1, &"CombatMovement", &"ActionSelect", 0, &"HeavyAttack", &"ActionSelect", 1, &"KickAnim", &"ActionSelect", 2, &"DashFwd", &"ActionSelect", 3, &"DashBwd", &"ActionSelect", 4, &"DashLeft", &"ActionSelect", 5, &"DashRight", &"ActionSelect", 6, &"ParryAnim", &"ActionSelect", 7, &"BlockImpactAnim", &"ActionSelect", 8, &"LightAttack", &"ActionSelect", 9, &"HitReact", &"ActionSelect", 10, &"StaggerAnim", &"ActionSelect", 11, &"DeathAnim", &"ActionSelect", 12, &"HealAnim", &"ActionSelect", 13, &"ThrustAnim", &"ActionTimeScale", 0, &"ActionSelect", &"ActionOneShot", 0, &"BlockMode", &"ActionOneShot", 1, &"ActionTimeScale"]

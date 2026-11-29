@@ -31,6 +31,7 @@ var _clock_msec: int = 0  ## игровые мс (растёт на delta * time
 var _glow_meshes: Array[MeshInstance3D] = []
 var _glow_mat: StandardMaterial3D = null
 var _line: MeshInstance3D = null
+var _line_len: float = 0.0
 var _ring: MeshInstance3D = null
 
 
@@ -132,10 +133,12 @@ func _prepare(kind: StringName, color: Color) -> bool:
 				m.material_overlay = _glow_mat
 			return true
 		GROUND_LINE:
+			var profile: WeaponData = _actor.get_current_attack_profile()
+			_line_len = profile.telegraph_length if profile != null and profile.telegraph_length > 0.0 else line_length
 			if _line == null:
 				_line = _make_flat(QuadMesh.new(), color)
 				(_line.mesh as QuadMesh).orientation = PlaneMesh.FACE_Y
-				(_line.mesh as QuadMesh).size = Vector2(line_width, line_length)
+			(_line.mesh as QuadMesh).size = Vector2(line_width, _line_len)
 			_place_line()
 			_line.visible = true
 			return true
@@ -180,7 +183,7 @@ func _place_line() -> void:
 	var fwd: Vector3 = _actor.get_facing_direction()
 	fwd.y = 0.0
 	fwd = fwd.normalized() if fwd.length() > 0.001 else Vector3.FORWARD
-	var origin: Vector3 = _actor.global_position + fwd * (line_length * 0.5) + Vector3(0.0, 0.04, 0.0)
+	var origin: Vector3 = _actor.global_position + fwd * (_line_len * 0.5) + Vector3(0.0, 0.04, 0.0)
 	_line.global_transform = Transform3D(Basis.looking_at(fwd, Vector3.UP), origin)
 	# QuadMesh FACE_Y: длинная сторона (size.y) идёт по локальному Z, т.е. вдоль взгляда.
 

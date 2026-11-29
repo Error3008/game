@@ -48,6 +48,9 @@ static func give(actor: CombatCharacter3D, list: Array[TechniqueData]) -> void:
 	var tc: TechniqueComponent = actor.technique_component
 	if tc == null:
 		return
+	# Debug-лоадаут: без школы запала нет, а приёмам он нужен (настоящая выдача запала — этап 5).
+	if is_instance_valid(actor.focus_component) and actor.focus_component.max_focus <= 0.0:
+		actor.focus_component.configure(100.0)
 	for i in TechniqueComponent.SLOT_COUNT:
 		tc.bind_slot(i, &"")
 	var slot := 0
