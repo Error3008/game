@@ -141,14 +141,19 @@ func _physics_process(_delta: float) -> void:
 func _try_attack(light: bool) -> void:
 	if not is_instance_valid(actor.current_target):
 		return
-	if actor.is_attacking or actor.is_dashing:
+	if actor.is_attacking or actor.is_dashing or actor.technique_component.current() != null:
 		if light:
 			_buffer.push(&"attack_light", _now())
 		return
 	if light:
-		actor.cmd_attack_light()
+		_light_attack()
 	elif not _try_contextual(TechniqueData.TRIGGER_HEAVY_HOLD):
 		actor.cmd_attack()
+
+
+## Лёгкая: приём-цепочка (Серия), если экипирован, иначе обычная лёгкая.
+func _light_attack() -> bool:
+	return _try_contextual(TechniqueData.TRIGGER_LIGHT_CHAIN) or actor.cmd_attack_light()
 
 
 func _now() -> float:
@@ -166,9 +171,11 @@ func _try_contextual(trigger: StringName) -> bool:
 func _consume_buffered() -> void:
 	if actor.is_staggered or actor.is_attacking or actor.is_dashing or actor.is_kicking or actor.is_healing:
 		return
+	if actor.technique_component.current() != null:
+		return
 	var now := _now()
 	if is_instance_valid(actor.current_target) and not actor.is_blocking() and _buffer.consume(&"attack_light", now):
-		actor.cmd_attack_light()
+		_light_attack()
 		return
 	for i in TechniqueComponent.SLOT_COUNT:
 		var key := StringName("technique_%d" % (i + 1))

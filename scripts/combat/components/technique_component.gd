@@ -16,6 +16,10 @@ var cooldowns: Dictionary = {}
 const SLOT_COUNT: int = 4
 var slots: Array[StringName] = [&"", &"", &"", &""]
 var _handler: TechniqueHandler = null
+## Цепочка ударов (Серия): следующий удар можно начать тапом, пока не вышло окно.
+var _chain_id: StringName = &""
+var _chain_step: int = 0
+var _chain_left: float = 0.0
 
 
 func setup(parent_actor: CombatCharacter3D) -> void:
@@ -56,6 +60,15 @@ func find_by_trigger(trigger: StringName) -> TechniqueData:
 	return null
 
 
+## Ждёт ли цепочка следующего удара.
+func chain_pending() -> bool:
+	return _chain_id != &""
+
+
+func chain_step() -> int:
+	return _chain_step if _chain_id != &"" else 0
+
+
 func is_equipped(id: StringName) -> bool:
 	return equipped.has(id)
 
@@ -94,6 +107,7 @@ func start(id: StringName) -> bool:
 		return false
 	var data: TechniqueData = equipped[id]
 	var handler := _make_handler(data.kind)
+	handler.step = _chain_step if _chain_id == id else 0
 	if not handler.begin(actor, data):
 		return false
 	if data.stamina_cost > 0.0:
@@ -102,12 +116,14 @@ func start(id: StringName) -> bool:
 		actor.focus_component.consume(data.focus_cost)
 	if data.cooldown > 0.0:
 		cooldowns[id] = data.cooldown
+	_clear_chain()
 	_handler = handler
 	technique_started.emit(data)
 	return true
 
 
 func cancel() -> void:
+	_clear_chain()
 	if _handler == null:
 		return
 	var h := _handler
@@ -124,17 +140,32 @@ func update(delta: float) -> void:
 			cooldowns.erase(id)
 		else:
 			cooldowns[id] = left
+	if _chain_id != &"":
+		_chain_left -= delta
+		if _chain_left <= 0.0:
+			_clear_chain()
 	if _handler == null:
 		return
 	_handler.process(delta)
 	if _handler.is_finished():
 		var h := _handler
 		_handler = null
+		if h.step + 1 < h.data.attacks.size():
+			_chain_id = h.data.id
+			_chain_step = h.step + 1
+			_chain_left = h.data.chain_window
 		technique_finished.emit(h.data, false)
+
+
+func _clear_chain() -> void:
+	_chain_id = &""
+	_chain_step = 0
+	_chain_left = 0.0
 
 
 func reset() -> void:
 	cancel()
+	_clear_chain()
 	cooldowns.clear()
 
 

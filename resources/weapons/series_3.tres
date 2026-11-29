@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="WeaponData" format=3]
+
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+weapon_name = "Series 3"
+damage = 16.0
+knockback_force = 3.0
+action_anim_name = &"light_finisher"
+windup_time = 0.21
+active_end_time = 0.4
+total_duration = 0.83
+lunge_speed = 1.2
+speed_scale = 1.2
+stamina_cost = 10.0
+block_stamina_damage = 15.0

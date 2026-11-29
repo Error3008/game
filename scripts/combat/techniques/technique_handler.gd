@@ -6,6 +6,8 @@ extends RefCounted
 var data: TechniqueData = null
 var actor: CombatCharacter3D = null
 var elapsed: float = 0.0
+## Номер удара цепочки (0 — первый).
+var step: int = 0
 
 
 ## Начинает приём. false — не удалось (ничего не списывается).

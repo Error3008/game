@@ -27,8 +27,10 @@ const TRIGGER_BLOCK_FEINT: StringName = &"block_feint" # блок в замах�
 const TRIGGER_AFTER_PARRY: StringName = &"after_parry" # атака после парирования (Контрудар)
 const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блоке (Отбив)
 @export var trigger: StringName = TRIGGER_SLOT
-## Удары приёма. Для ATTACK_VARIANT берётся первый; стамину за него списывает сам удар (WeaponData.stamina_cost).
+## Удары приёма. Для ATTACK_VARIANT берётся удар по номеру шага (цепочка: шаг растёт от тапа к тапу); стамину за него списывает сам удар (WeaponData.stamina_cost).
 @export var attacks: Array[WeaponData] = []
+## Для цепочки (несколько attacks): сколько секунд после удара можно нажать следующий.
+@export var chain_window: float = 0.35
 ## Стамина приёма. Для ATTACK_VARIANT не используется (цена в WeaponData).
 @export var stamina_cost: float = 0.0
 @export var focus_cost: float = 0.0

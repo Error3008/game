@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="TechniqueData" format=3]
+
+[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Resource" path="res://resources/weapons/series_1.tres" id="2_w1"]
+[ext_resource type="Resource" path="res://resources/weapons/series_2.tres" id="3_w2"]
+[ext_resource type="Resource" path="res://resources/weapons/series_3.tres" id="4_w3"]
+
+[resource]
+script = ExtResource("1_tech")
+id = &"series"
+display_name = "Серия"
+school = &"onslaught"
+trigger = &"light_chain"
+attacks = Array[Object]([ExtResource("2_w1"), ExtResource("3_w2"), ExtResource("4_w3")])

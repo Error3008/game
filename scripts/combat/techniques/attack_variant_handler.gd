@@ -6,10 +6,10 @@ var _started: bool = false
 
 
 func begin(a: CombatCharacter3D, d: TechniqueData) -> bool:
-	if d.attacks.is_empty() or d.attacks[0] == null or not is_instance_valid(a.attack_component):
+	if step >= d.attacks.size() or d.attacks[step] == null or not is_instance_valid(a.attack_component):
 		return false
 	super.begin(a, d)
-	_started = a.attack_component.start_attack(false, d.attacks[0])
+	_started = a.attack_component.start_attack(false, d.attacks[step])
 	return _started
 
 

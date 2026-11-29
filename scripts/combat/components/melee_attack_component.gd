@@ -93,6 +93,7 @@ func start_attack(light: bool = false, override: WeaponData = null) -> bool:
 	is_exhausted_attack = false
 	var sb: StatBlock = actor.get("stat_block") if is_instance_valid(actor) else null
 	var build_speed: float = sb.get_value(StatKeys.ATTACK_SPEED) if sb != null else 1.0
+	build_speed *= weapon_data.speed_scale if is_instance_valid(weapon_data) else 1.0
 	attack_speed_scale = build_speed
 
 	if is_instance_valid(actor) and "stamina_component" in actor and is_instance_valid(actor.stamina_component):
