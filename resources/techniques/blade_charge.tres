@@ -1,6 +1,7 @@
-[gd_resource type="Resource" script_class="TechniqueData" format=3]
+[gd_resource type="Resource" script_class="TechniqueData" format=3 uid="uid://b5ev4mo7wr3dh"]
 
-[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_rjslf"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
 
 [resource]
 script = ExtResource("1_tech")
@@ -8,17 +9,9 @@ id = &"blade_charge"
 display_name = "Заряд клинка"
 school = &"tricks"
 kind = 5
-trigger = &"slot"
 stamina_cost = 10.0
 focus_cost = 25.0
 duration = 1.25
 telegraph = &"blade_charge"
 action_anim_name = &"blade_charge"
 effect_time = 0.875
-buff_hits = 3
-buff_duration = 8.0
-damage_bonus = 0.25
-burn_dps = 4.0
-burn_duration = 4.0
-burn_duration_blocked = 2.0
-burn_tick = 0.5

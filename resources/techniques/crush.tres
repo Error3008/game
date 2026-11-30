@@ -1,7 +1,8 @@
-[gd_resource type="Resource" script_class="TechniqueData" format=3]
+[gd_resource type="Resource" script_class="TechniqueData" format=3 uid="uid://b6jxcqlgsil0y"]
 
-[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
-[ext_resource type="Resource" path="res://resources/weapons/crush.tres" id="2_weapon"]
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_4dqin"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Resource" uid="uid://df26gvhnq4ee7" path="res://resources/weapons/crush.tres" id="2_weapon"]
 
 [resource]
 script = ExtResource("1_tech")
@@ -9,5 +10,5 @@ id = &"crush"
 display_name = "Напролом"
 school = &"onslaught"
 trigger = &"heavy_hold"
-attacks = Array[Object]([ExtResource("2_weapon")])
+attacks = Array[ExtResource("1_4dqin")]([ExtResource("2_weapon")])
 telegraph = &"uninterruptible"

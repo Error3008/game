@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" uid="uid://dijswvpa0wwve" path="res://scripts/enemy.gd" id="1_enemy"]
 [ext_resource type="PackedScene" uid="uid://dwdbweflauce0" path="res://models/knight.glb" id="2_knight"]
-[ext_resource type="AnimationNodeBlendTree" path="res://resources/animation/combat_tree.tres" id="9_combat_tree"]
+[ext_resource type="AnimationNodeBlendTree" uid="uid://ctuqwkn7jm016" path="res://resources/animation/combat_tree.tres" id="9_combat_tree"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_enemy"]
 radius = 0.35
@@ -11,36 +11,38 @@ height = 1.85
 [sub_resource type="SphereShape3D" id="SphereShape3D_detection"]
 radius = 12.0
 
-[node name="Enemy" type="CharacterBody3D" groups=["enemy"]]
+[node name="Enemy" type="CharacterBody3D" unique_id=1245452451 groups=["enemy"]]
 collision_layer = 4
 collision_mask = 3
 script = ExtResource("1_enemy")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1909804398]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.925, 0)
 shape = SubResource("CapsuleShape3D_enemy")
 
-[node name="pawn" parent="." instance=ExtResource("2_knight")]
+[node name="pawn" parent="." unique_id=1963314758 instance=ExtResource("2_knight")]
 
-[node name="AnimationTree" type="AnimationTree" parent="pawn"]
+[node name="AnimationTree" type="AnimationTree" parent="pawn" unique_id=1327745799]
 tree_root = ExtResource("9_combat_tree")
 anim_player = NodePath("../AnimationPlayer")
+parameters/SpeedScale/scale = 1.0
 parameters/BlockMode/blend_amount = 0.0
 parameters/CombatMode/blend_amount = 0.0
-parameters/CombatMovement/blend_position = Vector2(0, 0)
 parameters/Locomotion/blend_position = 0.0
-parameters/SpeedScale/scale = 1.0
-parameters/ActionTimeScale/scale = 1.0
-parameters/ActionOneShot/active = false
-parameters/ActionOneShot/request = 0
+parameters/CombatMovement/blend_position = Vector2(0, 0)
 parameters/ActionSelect/current_state = "heavy_attack"
 parameters/ActionSelect/transition_request = ""
+parameters/ActionSelect/current_index = -1
+parameters/ActionTimeScale/scale = 1.0
+parameters/ActionOneShot/active = false
+parameters/ActionOneShot/internal_active = false
+parameters/ActionOneShot/request = 0
 
-[node name="DetectionArea" type="Area3D" parent="."]
+[node name="DetectionArea" type="Area3D" parent="." unique_id=1862723355]
 collision_layer = 0
 collision_mask = 2
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="DetectionArea"]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="DetectionArea" unique_id=1595652093]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.925, 0)
 shape = SubResource("SphereShape3D_detection")
 

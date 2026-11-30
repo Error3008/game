@@ -1,7 +1,7 @@
-[gd_resource type="Resource" script_class="TraitProfile" format=3]
+[gd_resource type="Resource" script_class="TraitProfile" format=3 uid="uid://bk4iyj0be423q"]
 
-[ext_resource type="Script" path="res://scripts/combat/ai/trait_effect.gd" id="1_6l6bx"]
-[ext_resource type="Script" path="res://scripts/combat/ai/trait_profile.gd" id="2_lfcwj"]
+[ext_resource type="Script" uid="uid://8c141uvif4n3" path="res://scripts/combat/ai/trait_effect.gd" id="1_6l6bx"]
+[ext_resource type="Script" uid="uid://dajr76hqrvm33" path="res://scripts/combat/ai/trait_profile.gd" id="2_lfcwj"]
 
 [sub_resource type="Resource" id="Resource_dtat5"]
 script = ExtResource("1_6l6bx")
