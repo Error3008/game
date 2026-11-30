@@ -61,6 +61,23 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 @export var burn_duration_blocked: float = 2.0
 @export var burn_tick: float = 0.5
 
+@export_group("Feint")
+## FEINT: в feint_time (время оружия, меньше windup_time) замах замирает в верхней точке.
+## Атака срабатывает не раньше feint_hold_min реальных секунд паузы (враг успевает промахнуться парированием),
+## без выбора за feint_hold_max пауза кончается блефом. Блок срабатывает сразу.
+@export var feint_time: float = 0.3
+@export var feint_hold_min: float = 0.35
+@export var feint_hold_max: float = 0.5
+## Живость паузы: амплитуда покачивания клипа (масштаб времени). Качает всё тело, включая ноги,
+## поэтому выключено (0) до своих клипов финта (ROADMAP 8.1).
+@export var feint_hold_tremor: float = 0.0
+## Блеф: замах откатывается назад (клип играет в обратную сторону) с этой скоростью, затем гаснет.
+@export var feint_rewind_speed: float = 3.0
+## Атака из финта: тот же замах продолжается ускоренным ударом с этим профилем (урон/цена как у лёгкой),
+## скорость удара ×feint_strike_speed. Клип не сменяется, поэтому стыка нет.
+@export var feint_strike: WeaponData = null
+@export var feint_strike_speed: float = 2.0
+
 @export_group("Riposte")
 ## PARRY_FOLLOWUP (Контрудар): сколько секунд после удачного парирования приём доступен.
 @export var followup_window: float = 1.0

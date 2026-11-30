@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="WeaponData" format=3 uid="uid://cfpdgv5sst2tn"]
+
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+weapon_name = "Feint Strike"
+damage = 14.0
+knockback_force = 2.5
+stamina_cost = 10.0
+block_stamina_damage = 15.0

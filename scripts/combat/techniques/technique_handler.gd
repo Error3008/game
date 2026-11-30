@@ -8,6 +8,8 @@ var actor: CombatCharacter3D = null
 var elapsed: float = 0.0
 ## Номер удара цепочки (0 — первый).
 var step: int = 0
+## Действие, которое компонент запускает сразу после завершения приёма (&"attack"/&"block"), иначе пусто.
+var followup: StringName = &""
 
 
 ## Начинает приём. false — не удалось (ничего не списывается).

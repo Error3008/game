@@ -213,6 +213,25 @@ func update(delta: float) -> void:
 			_chain_step = h.step + 1
 			_chain_left = h.data.chain_window
 		technique_finished.emit(h.data, false)
+		_run_followup(h.followup)
+
+
+## Действие, выбранное обработчиком при завершении (Финт: блок).
+func _run_followup(action: StringName) -> void:
+	if not is_instance_valid(actor) or not actor.is_alive():
+		return
+	if action == FeintHandler.CHOICE_BLOCK:
+		actor.cmd_block_start()
+
+
+## Идёт ли Финт, ждущий выбора (кнопки атаки/блока идут ему, а не обычным действиям).
+func feint_active() -> bool:
+	return _handler is FeintHandler and (_handler as FeintHandler).awaiting_choice()
+
+
+## Выбор после Финта: &"attack" или &"block". true — ввод принят приёмом.
+func feint_input(choice: StringName) -> bool:
+	return feint_active() and (_handler as FeintHandler).decide(choice)
 
 
 func _clear_chain() -> void:
@@ -237,6 +256,8 @@ func _make_handler(kind: TechniqueData.Kind) -> TechniqueHandler:
 			return RiposteHandler.new()
 		TechniqueData.Kind.BUFF:
 			return BladeChargeHandler.new()
+		TechniqueData.Kind.FEINT:
+			return FeintHandler.new()
 		_:
-			# COMBO/FEINT: свои обработчики появятся вместе с приёмами.
+			# COMBO: свой обработчик появится вместе с приёмом.
 			return TechniqueHandler.new()

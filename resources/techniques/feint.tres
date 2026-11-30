@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="TechniqueData" format=3 uid="uid://byhemv5vieff4"]
+
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_836vd"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Resource" uid="uid://qo5ymjkv2m0o" path="res://resources/weapons/feint.tres" id="2_weapon"]
+[ext_resource type="Resource" uid="uid://cfpdgv5sst2tn" path="res://resources/weapons/feint_strike.tres" id="3_strike"]
+
+[resource]
+script = ExtResource("1_tech")
+id = &"feint"
+display_name = "Финт"
+school = &"tricks"
+kind = 4
+attacks = Array[ExtResource("1_836vd")]([ExtResource("2_weapon")])
+focus_cost = 20.0
+cooldown = 3.0
+feint_time = 0.45
+feint_rewind_speed = 2.0
+feint_strike = ExtResource("3_strike")

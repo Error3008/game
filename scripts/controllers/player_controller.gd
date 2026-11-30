@@ -53,6 +53,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("attack"):
 		if not is_instance_valid(actor.current_target):
 			return
+		# Идёт Финт: атака = тот же замах ускоренным ударом.
+		if actor.technique_component.feint_input(FeintHandler.CHOICE_ATTACK):
+			return
 		if actor.is_blocking():
 			# После удачного парирования та же кнопка = Контрудар (если экипирован и окно открыто).
 			if not actor.technique_component.request_followup():
@@ -77,6 +80,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	# Block input (strictly in combat mode with target)
 	if event.is_action_pressed("block"):
 		if is_instance_valid(actor.current_target):
+			# Идёт Финт: блок = вернуться в защиту после отмены.
+			if actor.technique_component.feint_input(FeintHandler.CHOICE_BLOCK):
+				return
 			actor.cmd_block_start()
 
 	if event.is_action_released("block"):

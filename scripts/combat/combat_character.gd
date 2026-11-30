@@ -863,6 +863,19 @@ func play_parry_success(speed_scale: float = -1.0) -> void:
 	play_action(&"parry", speed)
 
 
+## Плавно гасит текущий клип действия (fadeout ActionOneShot), без резкого обрыва.
+func fade_out_action() -> void:
+	if not is_instance_valid(animation_tree):
+		return
+	animation_tree.set("parameters/ActionOneShot/request", AnimationNodeOneShot.ONE_SHOT_REQUEST_FADE_OUT)
+
+
+## Скорость клипа действия; отрицательная — играет назад (Финт: откат замаха).
+func set_action_time_scale(anim_scale: float) -> void:
+	if is_instance_valid(animation_tree) and "parameters/ActionTimeScale/scale" in animation_tree:
+		animation_tree.set("parameters/ActionTimeScale/scale", anim_scale)
+
+
 func abort_action() -> void:
 	if not is_instance_valid(animation_tree):
 		return
