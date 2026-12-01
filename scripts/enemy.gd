@@ -26,6 +26,7 @@ var _parry_chance: float = 0.25
 var _tactical_block_chance: float = 0.35
 var _can_kick: bool = true
 var _kick_chance_on_blocking_player: float = 0.70
+var _professionalism: float = 0.75
 
 @export_group("Dummy Training")
 @export var is_dummy: bool = false:
@@ -51,6 +52,16 @@ var _kick_chance_on_blocking_player: float = 0.70
 		_dummy_always_block = val
 		if is_instance_valid(ai_controller):
 			ai_controller.dummy_always_block = val
+
+@export_group("Skill")
+## Профессионализм ИИ (0–1): шанс идеального ответа, скорость реакции, точность парирования.
+@export_range(0.0, 1.0, 0.05) var professionalism: float = 0.75:
+	get:
+		return ai_controller.professionalism if is_instance_valid(ai_controller) else _professionalism
+	set(val):
+		_professionalism = val
+		if is_instance_valid(ai_controller):
+			ai_controller.professionalism = val
 
 @export_group("Combat Dodge")
 @export var can_dodge: bool = true:
@@ -237,6 +248,7 @@ func _ready() -> void:
 		ai_controller.tactical_block_chance = _tactical_block_chance
 		ai_controller.can_kick = _can_kick
 		ai_controller.kick_chance_on_blocking_player = _kick_chance_on_blocking_player
+		ai_controller.professionalism = _professionalism
 
 
 # --- Corpse dissolve ---

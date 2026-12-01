@@ -8,6 +8,17 @@ enum State {
 	ATTACK_APPROACH
 }
 
+## Тип угрозы в замахе цели (4.1): от него зависит идеальный ответ.
+## NORMAL — неизвестный удар (без оружия/профиля): реакция по старым шансам без броска профессионализма.
+enum Threat { NORMAL, UNBLOCKABLE, HYPER_ARMOR, SERIES, HEAVY, LIGHT }
+
+## Реакция на замах выбрана: угроза, идеальный ли ответ (бросок профессионализма) и действие
+## (pending_defense_action: 0 = ничего, 1 = уклон, 2 = блок, 3 = парирование, 4 = уклон вбок).
+## Для тестов и отладочного оверлея.
+signal defense_reaction(threat: int, ideal: bool, action: int)
+## Начат удар-наказание по цели, оглушённой своим парированием.
+signal punish_started
+
 # --- Targeting ---
 ## Группы, в которые должен входить вошедший в DetectionArea узел, чтобы стать целью.
 ## Обычный враг видит игрока и ботов-союзников; бот-союзник (Enemy.Team.ALLY) видит только "enemy".
@@ -56,6 +67,12 @@ var _mult_cache: Dictionary = {}
 ## Пауза после сдачи, прежде чем снова пытаться отступить и выпить.
 @export var heal_retry_delay: float = 5.0
 
+# --- Skill ---
+@export_group("Skill")
+## Профессионализм (умение, не характер): шанс выбрать идеальный ответ на угрозу (4.1),
+## скорость реакции и точность окна парирования. 0 — новобранец, 1 — ветеран.
+@export_range(0.0, 1.0, 0.05) var professionalism: float = 0.75
+
 # --- Combat Dodge / Reactions ---
 @export_group("Combat Dodge / Reactions")
 @export var can_dodge: bool = true
@@ -95,6 +112,19 @@ var _mult_cache: Dictionary = {}
 const PARRY_IMPACT_OFFSET: float = 0.05
 ## Доля окна парирования, которая приходится ДО момента удара (остаток — после).
 const PARRY_LEAD_FRACTION: float = 0.6
+## Множитель времени реакции у новобранца (профессионализм 0) и ветерана (1), между ними — линейно.
+const REACTION_MULT_NOVICE: float = 1.3
+const REACTION_MULT_EXPERT: float = 0.8
+## Разброс (±с) начала окна парирования у новобранца и ветерана.
+const PARRY_JITTER_NOVICE: float = 0.08
+const PARRY_JITTER_EXPERT: float = 0.02
+## Сколько ещё держать блок после последнего удара Серии (с).
+const SERIES_GUARD_TAIL: float = 0.3
+## Пауза перед наказанием после парирования (с): осознать успех и снять блок.
+const PUNISH_DELAY_MIN: float = 0.08
+const PUNISH_DELAY_MAX: float = 0.15
+## Сколько после парирования ещё пытаться наказать (оглушение от парирования 0.8 с).
+const PUNISH_WINDOW: float = 0.7
 
 var actor: CombatCharacter3D = null
 var current_state: State = State.IDLE
@@ -117,8 +147,16 @@ var is_dodge_pending: bool = false
 var pending_dodge_timer: float = 0.0
 var is_defense_pending: bool = false
 var pending_defense_timer: float = 0.0
-var pending_defense_action: int = 0 # 1 = dodge, 2 = block, 3 = parry
+var pending_defense_action: int = 0 # 1 = dodge, 2 = block, 3 = parry, 4 = side dodge
 var _has_reacted_to_attack: bool = false
+## Угроза и идеальность ответа на текущий замах цели.
+var _current_threat: Threat = Threat.NORMAL
+var _ideal_this_swing: bool = false
+## Держим блок, пока цель продолжает Серию (идеальный ответ на серию).
+var _series_guard: bool = false
+## Наказание после своего парирования: пауза до удара и остаток окна (≤0 — нет наказания).
+var _punish_delay: float = 0.0
+var _punish_left: float = 0.0
 var current_orbit_movement: Vector2 = Vector2.ZERO
 
 
@@ -131,6 +169,7 @@ func _ready() -> void:
 	attack_cooldown_timer = randf_range(1.5, 3.5)
 	_plan_next_attack()
 	_setup_detection_area()
+	actor.hit_received.connect(_on_actor_hit_received)
 
 
 ## Базовое значение параметра с учётом личности. Базы (@export) читаются вживую, кэшируются лишь множители.
@@ -145,6 +184,17 @@ func _p(key: StringName, base: float) -> float:
 ## Случайное значение в [lo, hi], где обе границы масштабируются личностью (паузы, время реакции).
 func _roll_scaled(key: StringName, lo: float, hi: float) -> float:
 	return randf_range(_p(key, lo), _p(key, hi))
+
+
+## Итоговый профессионализм (0–1) с учётом личности.
+func _skill() -> float:
+	return _p(AIParams.PROFESSIONALISM, professionalism)
+
+
+## Задержка реакции на замах цели: база (с личностью) × множитель профессионализма.
+func _roll_reaction_delay() -> float:
+	var mult: float = lerpf(REACTION_MULT_NOVICE, REACTION_MULT_EXPERT, _skill())
+	return _roll_scaled(AIParams.REACTION_TIME, reaction_time_min, reaction_time_max) * mult
 
 
 ## Бросает кубик: лёгкая или тяжёлая атака в следующий раз.
@@ -242,6 +292,18 @@ func _physics_process(delta: float) -> void:
 
 	if kick_cooldown_timer > 0.0:
 		kick_cooldown_timer -= delta
+
+	# Наказание после своего парирования важнее остального
+	if _process_punish(delta):
+		return
+
+	# Серия: держим блок, пока цель продолжает цепочку
+	# (пока блок ещё ждёт задержки реакции, флаг не сбрасываем)
+	if _series_guard and not is_defense_pending:
+		if actor.is_blocking() and is_instance_valid(target) and (_target_in_series() or target.is_attacking):
+			block_hold_timer = maxf(block_hold_timer, SERIES_GUARD_TAIL)
+		else:
+			_series_guard = false
 
 	# Process block hold countdown
 	if block_hold_timer > 0.0:
@@ -365,7 +427,7 @@ func _process_combat(delta: float) -> void:
 
 	# Attack decision
 	attack_cooldown_timer -= delta
-	if attack_cooldown_timer <= 0.0:
+	if attack_cooldown_timer <= 0.0 and not _holding_attack():
 		if is_dummy:
 			if dummy_can_attack and not actor.is_attacking:
 				actor.cmd_attack()
@@ -453,7 +515,7 @@ func _process_attack_approach(delta: float) -> void:
 
 	approach_time_elapsed += delta
 
-	if dist <= _planned_strike_reach():
+	if dist <= _planned_strike_reach() and not _holding_attack():
 		_execute_planned_attack()
 		current_state = State.COMBAT
 		_start_attack_cooldown()
@@ -479,42 +541,127 @@ func _check_dodge_reaction(dist: float) -> bool:
 	var target_attacking: bool = target.is_attacking
 	if not target_attacking:
 		_has_reacted_to_attack = false
+		_ideal_this_swing = false
 		return false
+
+	# Серия: уже стоим в блоке до её конца — на следующие удары не дёргаемся
+	if _series_guard and actor.is_blocking():
+		_has_reacted_to_attack = true
+		return true
 
 	if _has_reacted_to_attack:
 		return false
 
 	# Target is attacking: check threat range
-	if dist <= dodge_trigger_distance:
-		_has_reacted_to_attack = true
-		var delay := _roll_scaled(AIParams.REACTION_TIME, reaction_time_min, reaction_time_max)
-		var eff_dodge_chance: float = _p(AIParams.DODGE_CHANCE, dodge_chance)
-		var wants_dodge: bool = can_dodge and (randf() <= eff_dodge_chance)
-		var effective_cooldown := 0.0 if eff_dodge_chance >= 0.99 else dodge_cooldown_timer
+	if dist > dodge_trigger_distance:
+		return false
 
-		var can_dash_now: bool = is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
-		if wants_dodge and effective_cooldown <= 0.0 and can_dash_now:
-			pending_defense_action = 1 # Dodge
-			if delay <= 0.001:
-				_execute_random_dodge()
-			else:
-				is_defense_pending = true
-				pending_defense_timer = delay
-			return true
-		elif can_block and (randf() <= _p(AIParams.BLOCK_CHANCE, block_chance)):
-			if randf() <= _p(AIParams.PARRY_CHANCE, parry_chance):
-				pending_defense_action = 3 # Parry (block + deflect)
-				delay = maxf(delay, _parry_start_delay())
-			else:
-				pending_defense_action = 2 # Block (passive guard)
-			if delay <= 0.001:
-				_execute_pending_defense()
-			else:
-				is_defense_pending = true
-				pending_defense_timer = delay
-			return true
+	_has_reacted_to_attack = true
+	_current_threat = _classify_threat()
+	_ideal_this_swing = _current_threat != Threat.NORMAL and randf() < _skill()
+	var delay := _roll_reaction_delay()
+	var action: int = _ideal_action(_current_threat) if _ideal_this_swing else _habit_action()
+	defense_reaction.emit(_current_threat, _ideal_this_swing, action)
+	if action == 0:
+		return false
+	if action == 3:
+		delay = maxf(delay, _parry_start_delay())
+	if action == 2 and _current_threat == Threat.SERIES and _ideal_this_swing:
+		_series_guard = true
+	pending_defense_action = action
+	if delay <= 0.001:
+		_execute_pending_defense()
+	else:
+		is_defense_pending = true
+		pending_defense_timer = delay
+	return true
 
-	return false
+
+## Что за удар летит: по флагам оружия текущего замаха и по приёму цели.
+func _classify_threat() -> Threat:
+	if target.has_method("get_current_attack_profile"):
+		var w: WeaponData = target.get_current_attack_profile()
+		if w != null and w.unblockable:
+			return Threat.UNBLOCKABLE
+		if w != null and w.hyper_armor:
+			return Threat.HYPER_ARMOR
+	if _target_in_series():
+		return Threat.SERIES
+	if "attack_component" in target and target.has_method("get_current_attack_profile"):
+		var atk: MeleeAttackComponent = target.attack_component
+		var profile: WeaponData = target.get_current_attack_profile()
+		if is_instance_valid(atk) and profile != null:
+			return Threat.LIGHT if profile == atk.light_weapon_data else Threat.HEAVY
+	return Threat.NORMAL
+
+
+## Цель исполняет многоударный приём (Серия) или ждёт следующего удара цепочки.
+func _target_in_series() -> bool:
+	if not ("technique_component" in target):
+		return false
+	var tc: TechniqueComponent = target.technique_component
+	if not is_instance_valid(tc):
+		return false
+	if tc.chain_pending():
+		return true
+	var cur: TechniqueData = tc.current()
+	return cur != null and cur.attacks.size() > 1
+
+
+func _can_dash_now() -> bool:
+	return can_dodge and is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
+
+
+## Идеальный ответ по таблице 4.1 (0 = ничего: правильнее не делать ничего, чем сделать неверно).
+func _ideal_action(threat: Threat) -> int:
+	match threat:
+		Threat.UNBLOCKABLE:
+			# Только уйти, вбок: выпад прямой и длинный. Дэша нет — блок всё равно бесполезен.
+			return 4 if _can_dash_now() else 0
+		Threat.HYPER_ARMOR:
+			# Парирование сбивает Напролом, уклон уводит; простой блок — нет.
+			return _parry_or_dodge()
+		Threat.HEAVY:
+			# Длинный замах легко поймать: парирование (с наказанием) или уклон.
+			return _parry_or_dodge()
+		Threat.LIGHT:
+			# Блок лёгкого стоит 15 стамины, уклон 25 и откат: блок выгоднее.
+			if can_block:
+				return 2
+			return 1 if _can_dash_now() else 0
+		Threat.SERIES:
+			return 2 if can_block else 0
+	return _habit_action()
+
+
+## Парирование или уклон 50/50; что-то одно, если второе недоступно (0 — ничего).
+func _parry_or_dodge() -> int:
+	var can_parry: bool = can_block
+	var can_evade: bool = _can_dash_now()
+	if can_parry and can_evade:
+		return 3 if randf() < 0.5 else 1
+	if can_parry:
+		return 3
+	return 1 if can_evade else 0
+
+
+## Привычная реакция по шансам (старая логика): на обычный удар — норма, на особую угрозу — ошибка.
+func _habit_action() -> int:
+	var eff_dodge_chance: float = _p(AIParams.DODGE_CHANCE, dodge_chance)
+	var wants_dodge: bool = can_dodge and (randf() <= eff_dodge_chance)
+	var effective_cooldown := 0.0 if eff_dodge_chance >= 0.99 else dodge_cooldown_timer
+	var can_dash_now: bool = is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
+	if wants_dodge and effective_cooldown <= 0.0 and can_dash_now:
+		return 1
+	if can_block and (randf() <= _p(AIParams.BLOCK_CHANCE, block_chance)):
+		return 3 if randf() <= _p(AIParams.PARRY_CHANCE, parry_chance) else 2
+	return 0
+
+
+## Не начинать свою атаку: профи не бьёт в замах Напролома (его не перебить, только обменяться).
+func _holding_attack() -> bool:
+	return _ideal_this_swing and _current_threat == Threat.HYPER_ARMOR \
+		and is_instance_valid(target) and target.is_attacking
 
 
 ## Через сколько секунд открывать окно парирования, чтобы удар цели пришёлся в его начало-середину.
@@ -530,7 +677,8 @@ func _parry_start_delay() -> float:
 	var impact_weapon_time: float = atk.weapon_data.windup_time + PARRY_IMPACT_OFFSET
 	var remaining: float = (impact_weapon_time - atk.attack_time_elapsed) / scale
 	var window: float = actor.stat(StatKeys.PARRY_WINDOW)
-	return maxf(0.0, remaining - window * PARRY_LEAD_FRACTION + randf_range(-0.03, 0.03))
+	var jitter: float = lerpf(PARRY_JITTER_NOVICE, PARRY_JITTER_EXPERT, _skill())
+	return maxf(0.0, remaining - window * PARRY_LEAD_FRACTION + randf_range(-jitter, jitter))
 
 
 func _execute_pending_defense() -> void:
@@ -542,6 +690,8 @@ func _execute_pending_defense() -> void:
 	match pending_defense_action:
 		1:
 			_execute_random_dodge()
+		4:
+			_execute_side_dodge()
 		2:
 			# Passive block (hold guard)
 			actor.cmd_block_start()
@@ -566,6 +716,62 @@ func _execute_random_dodge() -> void:
 	# Кулдаун уклонов запускаем только если дэш реально начался (cmd_dash мог отказать: блок, stagger и т.п.).
 	if actor.cmd_dash(dir):
 		# Паузу между уклонами масштабируем так же, как кулдаун дэша билда (ловкий враг уклоняется чаще).
+		var cd_scale: float = actor.stat(StatKeys.DASH_COOLDOWN) / maxf(actor.stat_block.get_base(StatKeys.DASH_COOLDOWN), 0.001)
+		dodge_cooldown_timer = randf_range(dodge_cooldown_min, dodge_cooldown_max) * cd_scale
+
+
+## Своё удачное парирование цели: с шансом профессионализма планируем удар по оглушённой цели.
+## Новичок иногда упускает момент (остаётся в блоке).
+func _on_actor_hit_received(info: DamageInfo, result: Dictionary) -> void:
+	if is_dummy or not result.get("was_parried", false):
+		return
+	if info == null or info.attacker != target:
+		return
+	if randf() >= _skill():
+		return
+	_punish_delay = randf_range(PUNISH_DELAY_MIN, PUNISH_DELAY_MAX)
+	_punish_left = PUNISH_WINDOW + _punish_delay
+
+
+## Ведёт наказание: пауза → снять блок → подойти на дальность → удар. true — кадр занят наказанием.
+func _process_punish(delta: float) -> bool:
+	if _punish_left <= 0.0:
+		return false
+	_punish_left -= delta
+	var stunned: bool = is_instance_valid(target) and "is_staggered" in target and target.is_staggered
+	if not stunned or _punish_left <= 0.0:
+		_punish_left = 0.0
+		return false
+	is_defense_pending = false
+	is_dodge_pending = false
+	_series_guard = false
+	if _punish_delay > 0.0:
+		_punish_delay -= delta
+		return true
+	if actor.is_blocking():
+		actor.cmd_block_release()
+	block_hold_timer = 0.0
+	actor.cmd_set_target(target)
+	var to_target := target.global_position - actor.global_position
+	to_target.y = 0.0
+	var light: bool = can_light_attack and _has_light_weapon()
+	var reach: float = light_strike_reach if light else strike_effective_reach
+	if to_target.length() > reach:
+		actor.cmd_combat_move(0.0, 1.0, attack_approach_speed)
+		return true
+	var started: bool = actor.cmd_attack_light() if light else actor.cmd_attack()
+	if started:
+		_punish_left = 0.0
+		current_state = State.COMBAT
+		_start_attack_cooldown()
+		punish_started.emit()
+	return true
+
+
+## Уклон вбок (против прямого неблокируемого выпада), сторона случайна.
+func _execute_side_dodge() -> void:
+	var dir := DashComponent.DashDirection.LEFT if randf() < 0.5 else DashComponent.DashDirection.RIGHT
+	if actor.cmd_dash(dir):
 		var cd_scale: float = actor.stat(StatKeys.DASH_COOLDOWN) / maxf(actor.stat_block.get_base(StatKeys.DASH_COOLDOWN), 0.001)
 		dodge_cooldown_timer = randf_range(dodge_cooldown_min, dodge_cooldown_max) * cd_scale
 

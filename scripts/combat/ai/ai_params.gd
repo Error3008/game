@@ -17,6 +17,7 @@ const REACTION_TIME: StringName = &"reaction_time"                # с, масш
 const ENGAGE_DIST: StringName = &"engage_dist"                    # м, дистанция вступления в бой
 const HEAL_HP_THRESHOLD: StringName = &"heal_hp_threshold"        # доля HP, ниже которой пьёт
 const HEAL_SAFE_DISTANCE: StringName = &"heal_safe_distance"      # м, насколько далеко должна быть цель
+const PROFESSIONALISM: StringName = &"professionalism"            # 0–1, умение: шанс идеального ответа и точность исполнения
 
 ## key -> Vector2(min, max). Clamp применяется к ИТОГУ в AIPersonality.resolve().
 const BOUNDS: Dictionary = {
@@ -32,6 +33,7 @@ const BOUNDS: Dictionary = {
 	ENGAGE_DIST: Vector2(2.5, 8.0),
 	HEAL_HP_THRESHOLD: Vector2(0.0, 0.9),
 	HEAL_SAFE_DISTANCE: Vector2(2.0, 12.0),
+	PROFESSIONALISM: Vector2(0.0, 1.0),
 }
 
 
