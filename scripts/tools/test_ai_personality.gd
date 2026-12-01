@@ -91,7 +91,7 @@ func _run_tests() -> void:
 	print(">> TEST 3 PASSED")
 
 	# --- Scene for controller tests ---
-	var scene: Node = (load("res://scenes/test_player.tscn") as PackedScene).instantiate()
+	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame
 	await process_frame

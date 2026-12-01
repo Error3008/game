@@ -55,7 +55,7 @@ func _charge() -> void:
 
 func _run_tests() -> void:
 	print("--- STARTING BLADE CHARGE TESTS ---")
-	var scene: Node = (load("res://scenes/test_player.tscn") as PackedScene).instantiate()
+	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame
 	await process_frame

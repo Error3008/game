@@ -42,7 +42,7 @@ func setup(drill_actor: CombatCharacter3D, list: Array[TechniqueData]) -> void:
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_label.no_depth_test = true
 	add_child(_label)
-	_label.position = Vector3(0.0, 3.0, -5.0)
+	_label.position = drill_actor.position + Vector3(0.0, 3.0, 0.0)
 	_update_label()
 
 

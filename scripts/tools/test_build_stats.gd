@@ -84,7 +84,7 @@ func _run_tests() -> void:
 	print(">> TEST 2 PASSED")
 
 	# ---------- сцена ----------
-	var scene: Node = (load("res://scenes/test_player.tscn") as PackedScene).instantiate()
+	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await physics_frame
 

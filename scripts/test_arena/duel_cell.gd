@@ -1,56 +1,82 @@
 class_name DuelCell
 extends Node3D
-## Клетка дуэли тестовой лаборатории: платформа в воздухе + один враг с заданным билдом/характером.
-## respawn() удаляет прошлого врага (живого или труп) и создаёт свежего. Вызывается порталом.
-## Локальные координаты: игрок прибывает в (0, 0, ARRIVAL_Z), враг стоит в (0, 0, ENEMY_Z).
+## Площадка тренировочной сцены (test_player.tscn) с одним ботом.
+## Бот — обычный узел Enemy в сцене (потомок площадки): его настраивают в инспекторе
+## (professionalism, personality, stats, шансы, is_dummy...). При старте площадка запоминает
+## его настройки как образец; respawn() (вызывает портал) удаляет прошлого бота, живого или труп,
+## и создаёт свежего с теми же настройками на том же месте.
 
-const ARRIVAL_Z: float = 5.5
-const ENEMY_Z: float = -5.0
-const BACK_PORTAL_Z: float = 9.0
-
-@export var cell_name: String = "Клетка"
-@export var enemy_scene: PackedScene = preload("res://scenes/enemy.tscn")
-@export var enemy_stats: CharacterStats = null
-@export var personality: AIPersonality = null
-## Манекен: стоит, не уклоняется, не бьёт (для разглядывания анимаций и ударов).
-@export var is_dummy: bool = false
-## Тренажёр приёмов: враг-манекен в цикле исполняет выбранный приём, игроку выдаётся debug-лоадаут.
+## Бот площадки (потомок в сцене). Пусто — первый найденный потомок Enemy.
+@export var enemy: Enemy = null
+## Тренажёр приёмов: бот (поставь ему is_dummy) в цикле исполняет выбранный приём.
 @export var technique_drill: bool = false
+## При входе через портал выдать игроку все приёмы (слоты 1–4 и контекстные).
+@export var arm_player_techniques: bool = true
 
-## Точка прибытия игрока (создаётся в _ready).
-var arrival: Marker3D = null
 var drill: TechniqueDrill = null
-var _enemy: Node3D = null
+## Образец бота: сцена, свойства из инспектора, место.
+var _enemy_scene_path: String = ""
+var _enemy_props: Dictionary = {}
+var _enemy_transform: Transform3D = Transform3D.IDENTITY
+var _enemy_name: StringName = &"Enemy"
 
 
 func _ready() -> void:
-	arrival = Marker3D.new()
-	arrival.name = "Arrival"
-	arrival.position = Vector3(0.0, 0.05, ARRIVAL_Z)
-	add_child(arrival)
+	if enemy == null:
+		for child in get_children():
+			if child is Enemy:
+				enemy = child as Enemy
+				break
+	if enemy == null:
+		push_error("DuelCell %s: нет бота (потомка Enemy)" % name)
+		return
+	_remember(enemy)
+	_start_drill()
+
+
+## Снимок настроек бота: все сохраняемые свойства его скрипта (то, что видно в инспекторе).
+func _remember(e: Enemy) -> void:
+	_enemy_scene_path = e.scene_file_path
+	_enemy_transform = e.transform
+	_enemy_name = e.name
+	_enemy_props.clear()
+	for prop: Dictionary in e.get_property_list():
+		var usage: int = prop["usage"]
+		if usage & PROPERTY_USAGE_SCRIPT_VARIABLE and usage & PROPERTY_USAGE_STORAGE:
+			_enemy_props[prop["name"]] = e.get(prop["name"])
 
 
 func respawn() -> void:
-	if is_instance_valid(_enemy):
-		_enemy.queue_free()
+	if _enemy_scene_path == "":
+		return
+	if is_instance_valid(enemy):
+		remove_child(enemy)
+		enemy.queue_free()
 	if is_instance_valid(drill):
 		drill.queue_free()
 		drill = null
-	_enemy = enemy_scene.instantiate() as Node3D
-	_enemy.name = "Enemy_%s" % cell_name
-	_enemy.set("stats", enemy_stats)
-	_enemy.set("personality", personality)
-	_enemy.set("is_dummy", is_dummy)
-	add_child(_enemy)
-	_enemy.position = Vector3(0.0, 0.05, ENEMY_Z)
-	if technique_drill:
-		drill = TechniqueDrill.new()
-		drill.name = "TechniqueDrill"
-		add_child(drill)
-		drill.setup(_enemy as CombatCharacter3D, TechniqueLoadout.load_all())
+	var fresh := (load(_enemy_scene_path) as PackedScene).instantiate() as Enemy
+	for key: String in _enemy_props:
+		fresh.set(key, _enemy_props[key])
+	fresh.name = _enemy_name
+	fresh.transform = _enemy_transform
+	add_child(fresh)
+	enemy = fresh
+	_start_drill()
 
 
-## Вызывается порталом при входе игрока: в клетке приёмов выдаёт полный набор.
+func _start_drill() -> void:
+	if not technique_drill or not is_instance_valid(enemy):
+		return
+	drill = TechniqueDrill.new()
+	drill.name = "TechniqueDrill"
+	add_child(drill)
+	drill.setup(enemy, TechniqueLoadout.load_all())
+
+
+## Вызывается порталом при входе игрока.
 func arm_player(player: CombatCharacter3D) -> void:
-	if technique_drill and is_instance_valid(drill):
-		TechniqueLoadout.give(player, drill.techniques)
+	if not arm_player_techniques:
+		return
+	var list: Array[TechniqueData] = drill.techniques if is_instance_valid(drill) else TechniqueLoadout.load_all()
+	TechniqueLoadout.give(player, list)

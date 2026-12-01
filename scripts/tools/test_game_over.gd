@@ -15,7 +15,7 @@ func _wait_physics(frames: int) -> void:
 
 func _run() -> void:
 	print("--- STARTING GAME OVER / CORPSE DISSOLVE TESTS ---")
-	var scene: Node = (load("res://scenes/test_player.tscn") as PackedScene).instantiate()
+	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame
 	await process_frame
