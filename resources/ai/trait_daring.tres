@@ -1,0 +1,49 @@
+[gd_resource type="Resource" script_class="TraitProfile" format=3]
+
+[ext_resource type="Script" uid="uid://8c141uvif4n3" path="res://scripts/combat/ai/trait_effect.gd" id="1_eff"]
+[ext_resource type="Script" uid="uid://dajr76hqrvm33" path="res://scripts/combat/ai/trait_profile.gd" id="2_prof"]
+
+[sub_resource type="Resource" id="Resource_aadqy"]
+script = ExtResource("1_eff")
+param = &"preferred_distance"
+multiplier = 0.85
+
+[sub_resource type="Resource" id="Resource_fso37"]
+script = ExtResource("1_eff")
+param = &"parry_over_dodge"
+multiplier = 1.8
+
+[sub_resource type="Resource" id="Resource_i95fr"]
+script = ExtResource("1_eff")
+param = &"dodge_back_bias"
+multiplier = 0.5
+
+[sub_resource type="Resource" id="Resource_na2n2"]
+script = ExtResource("1_eff")
+param = &"light_attack_chance"
+multiplier = 0.8
+
+[sub_resource type="Resource" id="Resource_uw02w"]
+script = ExtResource("1_eff")
+param = &"tactical_block_chance"
+multiplier = 0.6
+
+[sub_resource type="Resource" id="Resource_cy527"]
+script = ExtResource("1_eff")
+param = &"kick_chance"
+multiplier = 1.3
+
+[sub_resource type="Resource" id="Resource_hnwv2"]
+script = ExtResource("1_eff")
+param = &"heal_hp_threshold"
+multiplier = 0.5
+
+[sub_resource type="Resource" id="Resource_dcd09"]
+script = ExtResource("1_eff")
+param = &"attack_cooldown"
+multiplier = 0.9
+
+[resource]
+script = ExtResource("2_prof")
+display_name = "Daring"
+effects = Array[ExtResource("1_eff")]([SubResource("Resource_aadqy"), SubResource("Resource_fso37"), SubResource("Resource_i95fr"), SubResource("Resource_na2n2"), SubResource("Resource_uw02w"), SubResource("Resource_cy527"), SubResource("Resource_hnwv2"), SubResource("Resource_dcd09")])

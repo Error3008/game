@@ -74,6 +74,16 @@ var _mult_cache: Dictionary = {}
 @export_range(0.0, 1.0, 0.05) var professionalism: float = 0.75
 
 # --- Combat Dodge / Reactions ---
+@export_group("Style")
+## Доля парирования в ответе «парирование или уклон» (тяжёлый удар, Напролом). Стиль, не умение.
+@export_range(0.0, 1.0, 0.05) var parry_over_dodge: float = 0.5
+## Доля уклонов назад (остальные — влево/вправо поровну).
+@export_range(0.0, 1.0, 0.05) var dodge_back_bias: float = 0.6
+## Шанс начать атаку первым. Иначе после перезарядки ждёт окна у цели (восстановление удара/пинка, оглушение, питьё).
+@export_range(0.0, 1.0, 0.05) var initiative: float = 1.0
+## Сколько секунд ждать окна, прежде чем всё-таки ударить (чтобы два терпеливых не стояли вечно).
+@export var initiative_patience: float = 3.0
+
 @export_group("Combat Dodge / Reactions")
 @export var can_dodge: bool = true
 @export var dodge_chance: float = 0.50
@@ -139,6 +149,9 @@ var block_hold_timer: float = 0.0
 var approach_time_elapsed: float = 0.0
 ## Выбор типа ближайшей атаки: бросается один раз за цикл перезарядки (чтобы дальность не «мигала» по кадрам).
 var _planned_light: bool = false
+## Терпеливый: в этом цикле не начинает первым, а ждёт окна у цели (не дольше _patience_left).
+var _wait_for_opening: bool = false
+var _patience_left: float = 0.0
 var _heal_retreat_elapsed: float = 0.0
 var _heal_retry_timer: float = 0.0
 
@@ -200,6 +213,35 @@ func _roll_reaction_delay() -> float:
 ## Бросает кубик: лёгкая или тяжёлая атака в следующий раз.
 func _plan_next_attack() -> void:
 	_planned_light = can_light_attack and randf() <= _p(AIParams.LIGHT_ATTACK_CHANCE, light_attack_chance)
+	# Без характера initiative = 1: кубик не бросаем, чтобы не сдвигать поток случайных чисел.
+	var ini: float = _p(AIParams.INITIATIVE, initiative)
+	_wait_for_opening = ini < 1.0 and randf() >= ini
+	_patience_left = initiative_patience
+
+
+## Можно ли начинать атаку сейчас: инициативный — всегда, терпеливый — в окно цели или когда кончилось терпение.
+func _ready_to_initiate(delta: float) -> bool:
+	if not _wait_for_opening or _target_open():
+		return true
+	_patience_left -= delta
+	return _patience_left <= 0.0
+
+
+## С какой дистанции идти на удар: attack_range, но не ближе края своей полосы (дальний стиль иначе не бил бы).
+func _approach_start_dist() -> float:
+	return maxf(attack_range, _p(AIParams.PREFERRED_DISTANCE, ideal_combat_dist_max) + 0.3)
+
+
+## Цель открыта: восстановление удара/пинка, оглушение или питьё.
+func _target_open() -> bool:
+	var t := target as CombatCharacter3D
+	if t == null:
+		return false
+	if t.is_staggered or t.is_healing:
+		return true
+	if t.is_attacking and is_instance_valid(t.attack_component) and t.attack_component.is_in_recovery():
+		return true
+	return t.is_kicking and is_instance_valid(t.kick_component) and t.kick_component.is_in_recovery()
 
 
 ## Запускает паузу до следующей атаки и планирует её тип.
@@ -427,7 +469,7 @@ func _process_combat(delta: float) -> void:
 
 	# Attack decision
 	attack_cooldown_timer -= delta
-	if attack_cooldown_timer <= 0.0 and not _holding_attack():
+	if attack_cooldown_timer <= 0.0 and not _holding_attack() and (is_dummy or _ready_to_initiate(delta)):
 		if is_dummy:
 			if dummy_can_attack and not actor.is_attacking:
 				actor.cmd_attack()
@@ -440,7 +482,7 @@ func _process_combat(delta: float) -> void:
 					_start_attack_cooldown()
 					combat_action_timer = randf_range(0.8, 1.8)
 				return
-			elif dist <= attack_range:
+			elif dist <= _approach_start_dist():
 				current_state = State.ATTACK_APPROACH
 				approach_time_elapsed = 0.0
 				return
@@ -449,10 +491,10 @@ func _process_combat(delta: float) -> void:
 		actor.cmd_combat_move(0.0, 0.0)
 		return
 
-	# Tactical distance management
-	if dist < ideal_combat_dist_min:
+	# Tactical distance management (полоса дистанции масштабируется характером)
+	if dist < _p(AIParams.PREFERRED_DISTANCE, ideal_combat_dist_min):
 		actor.cmd_combat_move(0.0, -1.0)
-	elif dist > ideal_combat_dist_max:
+	elif dist > _p(AIParams.PREFERRED_DISTANCE, ideal_combat_dist_max):
 		actor.cmd_combat_move(0.0, 1.0)
 	else:
 		combat_action_timer -= delta
@@ -634,12 +676,12 @@ func _ideal_action(threat: Threat) -> int:
 	return _habit_action()
 
 
-## Парирование или уклон 50/50; что-то одно, если второе недоступно (0 — ничего).
+## Парирование или уклон (доля — parry_over_dodge, база 50/50); что-то одно, если второе недоступно (0 — ничего).
 func _parry_or_dodge() -> int:
 	var can_parry: bool = can_block
 	var can_evade: bool = _can_dash_now()
 	if can_parry and can_evade:
-		return 3 if randf() < 0.5 else 1
+		return 3 if randf() < _p(AIParams.PARRY_OVER_DODGE, parry_over_dodge) else 1
 	if can_parry:
 		return 3
 	return 1 if can_evade else 0
@@ -705,10 +747,11 @@ func _execute_pending_defense() -> void:
 
 func _execute_random_dodge() -> void:
 	var roll := randf()
+	var back: float = _p(AIParams.DODGE_BACK_BIAS, dodge_back_bias)
 	var dir := DashComponent.DashDirection.BACKWARD
-	if roll < 0.60:
+	if roll < back:
 		dir = DashComponent.DashDirection.BACKWARD
-	elif roll < 0.80:
+	elif roll < back + (1.0 - back) * 0.5:
 		dir = DashComponent.DashDirection.LEFT
 	else:
 		dir = DashComponent.DashDirection.RIGHT

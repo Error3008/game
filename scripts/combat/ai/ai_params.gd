@@ -18,6 +18,11 @@ const ENGAGE_DIST: StringName = &"engage_dist"                    # м, дист
 const HEAL_HP_THRESHOLD: StringName = &"heal_hp_threshold"        # доля HP, ниже которой пьёт
 const HEAL_SAFE_DISTANCE: StringName = &"heal_safe_distance"      # м, насколько далеко должна быть цель
 const PROFESSIONALISM: StringName = &"professionalism"            # 0–1, умение: шанс идеального ответа и точность исполнения
+# Стиль (4.1б): выбор между одинаково хорошими вариантами, умение не меняют.
+const PREFERRED_DISTANCE: StringName = &"preferred_distance"      # м, масштабирует ideal_combat_dist_min/max
+const PARRY_OVER_DODGE: StringName = &"parry_over_dodge"          # 0–1, доля парирования в ответе «парирование или уклон»
+const DODGE_BACK_BIAS: StringName = &"dodge_back_bias"            # 0–1, доля уклонов назад (остальное — вбок поровну)
+const INITIATIVE: StringName = &"initiative"                      # 0–1, шанс начать атаку первым, а не ждать окна у цели
 
 ## key -> Vector2(min, max). Clamp применяется к ИТОГУ в AIPersonality.resolve().
 const BOUNDS: Dictionary = {
@@ -34,6 +39,10 @@ const BOUNDS: Dictionary = {
 	HEAL_HP_THRESHOLD: Vector2(0.0, 0.9),
 	HEAL_SAFE_DISTANCE: Vector2(2.0, 12.0),
 	PROFESSIONALISM: Vector2(0.0, 1.0),
+	PREFERRED_DISTANCE: Vector2(1.4, 5.0),
+	PARRY_OVER_DODGE: Vector2(0.0, 1.0),
+	DODGE_BACK_BIAS: Vector2(0.0, 1.0),
+	INITIATIVE: Vector2(0.0, 1.0),
 }
 
 

@@ -116,11 +116,17 @@ func _run_tests() -> void:
 	assert(ai._p(AIParams.DODGE_CHANCE, 0.5) == 0.5, "No personality: base unchanged")
 	assert(ai._p(AIParams.DODGE_CHANCE, 5.0) == 5.0, "No personality: base is not even clamped")
 	ai.personality = turtle_p
-	var turtle_dodge: float = ai._p(AIParams.DODGE_CHANCE, 0.5)
-	assert(turtle_dodge > 0.55, "Turtle dodges more than base, got %f" % turtle_dodge)
+	var turtle_back: float = ai._p(AIParams.DODGE_BACK_BIAS, 0.6)
+	assert(turtle_back > 0.65, "Turtle dodges backwards more than base, got %f" % turtle_back)
 	ai.personality = bully_p
-	var bully_dodge: float = ai._p(AIParams.DODGE_CHANCE, 0.5)
-	assert(bully_dodge < 0.45, "Bully dodges less than base (cache must be invalidated), got %f" % bully_dodge)
+	var bully_back: float = ai._p(AIParams.DODGE_BACK_BIAS, 0.6)
+	assert(bully_back < 0.55, "Bully dodges backwards less than base (cache must be invalidated), got %f" % bully_back)
+	# 4.1б: умение (шансы защиты, реакция) — профессионализм, характер его не трогает.
+	for pers: AIPersonality in [bully_p, turtle_p, load("res://resources/ai/personality_duelist.tres") as AIPersonality]:
+		ai.personality = pers
+		for key: StringName in [AIParams.DODGE_CHANCE, AIParams.BLOCK_CHANCE, AIParams.PARRY_CHANCE, AIParams.REACTION_TIME, AIParams.PROFESSIONALISM]:
+			assert(is_equal_approx(ai._p(key, 0.4), 0.4), "%s does not change skill param %s" % [pers.display_name, key])
+	ai.personality = bully_p
 	print(">> TEST 4 PASSED")
 
 	# --- TEST 5: Bully vs Turtle ---
@@ -130,11 +136,9 @@ func _run_tests() -> void:
 	ai.personality = bully_p
 	ai_turtle.personality = turtle_p
 	# Одинаковые базы, различается только личность
-	ai_turtle.dodge_chance = ai.dodge_chance
-	ai_turtle.block_chance = ai.block_chance
 	for pair in [
-		[AIParams.DODGE_CHANCE, ai.dodge_chance],
-		[AIParams.BLOCK_CHANCE, ai.block_chance],
+		[AIParams.DODGE_BACK_BIAS, ai.dodge_back_bias],
+		[AIParams.PREFERRED_DISTANCE, ai.ideal_combat_dist_max],
 		[AIParams.TACTICAL_BLOCK_CHANCE, ai.tactical_block_chance],
 		[AIParams.HEAL_HP_THRESHOLD, ai.heal_hp_threshold],
 		[AIParams.HEAL_SAFE_DISTANCE, ai.heal_safe_distance],

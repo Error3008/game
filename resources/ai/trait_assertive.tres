@@ -1,0 +1,64 @@
+[gd_resource type="Resource" script_class="TraitProfile" format=3]
+
+[ext_resource type="Script" uid="uid://8c141uvif4n3" path="res://scripts/combat/ai/trait_effect.gd" id="1_eff"]
+[ext_resource type="Script" uid="uid://dajr76hqrvm33" path="res://scripts/combat/ai/trait_profile.gd" id="2_prof"]
+
+[sub_resource type="Resource" id="Resource_rqhd6"]
+script = ExtResource("1_eff")
+param = &"preferred_distance"
+multiplier = 0.75
+
+[sub_resource type="Resource" id="Resource_no39g"]
+script = ExtResource("1_eff")
+param = &"attack_cooldown"
+multiplier = 0.65
+
+[sub_resource type="Resource" id="Resource_qm96d"]
+script = ExtResource("1_eff")
+param = &"light_attack_chance"
+multiplier = 1.3
+
+[sub_resource type="Resource" id="Resource_6ny3b"]
+script = ExtResource("1_eff")
+param = &"parry_over_dodge"
+multiplier = 1.6
+
+[sub_resource type="Resource" id="Resource_1ei3y"]
+script = ExtResource("1_eff")
+param = &"dodge_back_bias"
+multiplier = 0.7
+
+[sub_resource type="Resource" id="Resource_nugqd"]
+script = ExtResource("1_eff")
+param = &"tactical_block_chance"
+multiplier = 0.5
+
+[sub_resource type="Resource" id="Resource_o1nx7"]
+script = ExtResource("1_eff")
+param = &"kick_chance"
+multiplier = 1.2
+
+[sub_resource type="Resource" id="Resource_ltkde"]
+script = ExtResource("1_eff")
+param = &"kick_cooldown"
+multiplier = 0.8
+
+[sub_resource type="Resource" id="Resource_hquf0"]
+script = ExtResource("1_eff")
+param = &"engage_dist"
+multiplier = 1.2
+
+[sub_resource type="Resource" id="Resource_6vvwl"]
+script = ExtResource("1_eff")
+param = &"heal_hp_threshold"
+multiplier = 0.6
+
+[sub_resource type="Resource" id="Resource_qbr7a"]
+script = ExtResource("1_eff")
+param = &"heal_safe_distance"
+multiplier = 0.7
+
+[resource]
+script = ExtResource("2_prof")
+display_name = "Assertive"
+effects = Array[ExtResource("1_eff")]([SubResource("Resource_rqhd6"), SubResource("Resource_no39g"), SubResource("Resource_qm96d"), SubResource("Resource_6ny3b"), SubResource("Resource_1ei3y"), SubResource("Resource_nugqd"), SubResource("Resource_o1nx7"), SubResource("Resource_ltkde"), SubResource("Resource_hquf0"), SubResource("Resource_6vvwl"), SubResource("Resource_qbr7a")])
