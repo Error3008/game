@@ -299,11 +299,12 @@ func _bot_text(slot: int, bot: Enemy) -> String:
 		if bot.is_staggered: tags.append("stagger")
 	var state: String = EnemyAIController.State.keys()[ai.current_state] if is_instance_valid(ai) else "-"
 	var flasks: int = bot.heal_component.charges if is_instance_valid(bot.heal_component) else 0
-	return "%s\nHP %s %d\nST %s %d  flasks %d\n%s %s" % [
+	var reads: String = ai.reads_text() if is_instance_valid(ai) else ""
+	return "%s\nHP %s %d\nST %s %d  flasks %d\n%s %s\n%s" % [
 		_slot_title(slot).get_slice(" [", 0),
 		_bar(bot.current_health / maxf(bot.max_health, 1.0)), int(bot.current_health),
 		_bar(bot.current_stamina / maxf(bot.max_stamina, 1.0)), int(bot.current_stamina), flasks,
-		state, " ".join(tags)]
+		state, " ".join(tags), reads]
 
 
 func _bar(fraction: float) -> String:

@@ -16,6 +16,11 @@ enum Team {
 ## Школа приёмов (4.2): что враг умеет сверх базы. null = воин без школы (только базовые действия).
 @export var school: SchoolData = null
 
+## Отладка ИИ (4.3): подпись над врагом — что он прочитал о привычках цели (доля × профессионализм).
+@export var show_ai_debug: bool = false
+var _debug_label: Label3D = null
+var _debug_refresh: float = 0.0
+
 var _is_dummy: bool = false
 var _dummy_can_attack: bool = false
 var _dummy_always_block: bool = false
@@ -331,3 +336,25 @@ func _make_dissolve_material(source: Material, height_span: Vector2) -> ShaderMa
 func _set_dissolve_progress(value: float) -> void:
 	for mat: ShaderMaterial in _dissolve_materials:
 		mat.set_shader_parameter("progress", value)
+
+
+func _process(delta: float) -> void:
+	if not show_ai_debug or not is_instance_valid(ai_controller):
+		if is_instance_valid(_debug_label):
+			_debug_label.visible = false
+		return
+	if not is_instance_valid(_debug_label):
+		_debug_label = Label3D.new()
+		_debug_label.font_size = 40
+		_debug_label.pixel_size = 0.005
+		_debug_label.outline_size = 10
+		_debug_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_debug_label.no_depth_test = true
+		_debug_label.position = Vector3(0.0, 2.5, 0.0)
+		add_child(_debug_label)
+	_debug_label.visible = is_alive()
+	_debug_refresh -= delta
+	if _debug_refresh > 0.0:
+		return
+	_debug_refresh = 0.2
+	_debug_label.text = ai_controller.reads_text()

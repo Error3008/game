@@ -168,6 +168,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, 5.5)
 [node name="Enemy" parent="DuelArena" instance=ExtResource("3_enemy")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, -5)
 professionalism = 0.75
+show_ai_debug = true
 stats = ExtResource("5_balanced")
 
 [node name="Portal_Back" type="Area3D" parent="DuelArena" node_paths=PackedStringArray("destination")]

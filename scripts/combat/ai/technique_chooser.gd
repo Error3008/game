@@ -26,6 +26,10 @@ class Situation:
 	var target_parrying: bool = false     ## цель в окне парирования или в штрафе за промах
 	var target_dashing: bool = false
 	var own_charged: bool = false         ## на клинке уже есть Заряд
+	# Привычки цели (4.3, OpponentModel): доля в её действиях × профессионализм — то, что ИИ успел заметить.
+	var foe_blocks: float = 0.0
+	var foe_dodges_back: float = 0.0
+	var foe_parries: float = 0.0
 
 
 ## Правило приёма.
@@ -125,6 +129,11 @@ const FEINT_RISK: float = 0.3
 const CHARGE_REACH: float = 4.0       ## заряжается с места, подходить не нужно
 const CHARGE_RISK: float = 0.4        ## подготовка уязвима
 const CHARGE_SAFE_DIST: float = 2.5   ## ближе — подготовку перебьют
+## Привычки цели (4.3): прибавка к оценке за прочитанную привычку.
+const LUNGE_VS_BACK: float = 0.6      ## дэш назад: выпад бьёт дальше обычного удара
+const LUNGE_VS_BLOCK: float = 0.4     ## вечный блок: неблокируемое
+const FEINT_VS_PARRY: float = 0.6     ## любитель парировать ловится на паузе Финта
+const FEINT_VS_BLOCK: float = 0.3
 
 
 func _register_rules() -> void:
@@ -189,22 +198,25 @@ func _series(_d: TechniqueData, s: Situation) -> float:
 
 
 ## Колющий выпад (неблокируемый): главный ответ на постоянный блок; иначе просто сильный удар издали.
+## Привычки: дэшит назад или вечно блокирует — выпад чаще.
 func _lunge(_d: TechniqueData, s: Situation) -> float:
 	if s.target_blocking:
 		return 1.0
+	var habit: float = LUNGE_VS_BACK * s.foe_dodges_back + LUNGE_VS_BLOCK * s.foe_blocks
 	if s.target_open or s.target_staggered:
-		return 0.5
-	return 0.3
+		return minf(1.0, 0.5 + habit)
+	return minf(1.0, 0.3 + habit)
 
 
 ## Финт: против защитника, который ждёт удар (в блоке, будет парировать или уходить); в нейтрали — изредка.
-## Против уставшего блока лучше давить (Серия), а не обманывать.
+## Против уставшего блока лучше давить (Серия), а не обманывать. Привычка парировать или блокировать — чаще.
 func _feint(_d: TechniqueData, s: Situation) -> float:
 	if s.target_open or s.target_staggered:
 		return 0.0
+	var habit: float = FEINT_VS_PARRY * s.foe_parries + FEINT_VS_BLOCK * s.foe_blocks
 	if fresh_guard(s):
-		return 0.7
-	return 0.25
+		return minf(1.0, 0.7 + habit)
+	return minf(1.0, 0.25 + habit)
 
 
 ## Заряд клинка: на дистанции, пока цель не давит; второй раз поверх заряда — нет.

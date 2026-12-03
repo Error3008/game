@@ -22,6 +22,8 @@ signal punish_started
 signal technique_chosen(id: StringName, ideal: bool)
 ## Ветеран оборвал цепочку приёма (цель подняла свежий блок).
 signal chain_stopped(id: StringName)
+## Погоня за дэшем цели: удар в откат её дэша (4.3). id — приём или &"" для обычной лёгкой.
+signal dash_punish_started(id: StringName)
 
 # --- Targeting ---
 ## Группы, в которые должен входить вошедший в DetectionArea узел, чтобы стать целью.
@@ -196,6 +198,20 @@ var _punish_delay: float = 0.0
 var _punish_left: float = 0.0
 var current_orbit_movement: Vector2 = Vector2.ZERO
 
+# --- Модель противника (4.3, «читаемый ИИ») ---
+## Привычки цели в текущем бою. Насколько ИИ их замечает — от профессионализма (_read).
+var opponent: OpponentModel = OpponentModel.new()
+var _target_was_dashing: bool = false
+var _target_was_winded: bool = false
+var _dash_punish_delay: float = 0.0
+var _dash_punish_left: float = 0.0
+## С начала дэша цели: дэш 0.42 + откат 0.55 — после этого цель снова может уклониться.
+const DASH_PUNISH_WINDOW: float = 1.0
+const DASH_PUNISH_GAIN: float = 2.0     ## шанс погони = прочитанная тяга к дэшам × это
+const DASH_PUNISH_SPEED: float = 5.0    ## м/с, как бег
+const DODGER_LIGHT_BIAS: float = 0.6    ## против любителя дэшей доля лёгких тянется к 1 на это × чтение
+const DODGER_CLOSE_IN: float = 0.25     ## против дэшей назад полоса дистанции короче на это × чтение
+
 
 func _ready() -> void:
 	actor = get_parent() as CombatCharacter3D
@@ -236,7 +252,12 @@ func _roll_reaction_delay() -> float:
 
 ## Бросает кубик: лёгкая или тяжёлая атака в следующий раз.
 func _plan_next_attack() -> void:
-	_planned_light = can_light_attack and randf() <= _p(AIParams.LIGHT_ATTACK_CHANCE, light_attack_chance)
+	var light_p: float = _p(AIParams.LIGHT_ATTACK_CHANCE, light_attack_chance)
+	var dodges: float = _dodge_read()
+	if dodges > 0.0:
+		# Против любителя дэшей — короткий замах (под него труднее уклониться, промах дешевле).
+		light_p = lerpf(light_p, 1.0, dodges * DODGER_LIGHT_BIAS)
+	_planned_light = can_light_attack and randf() <= light_p
 	# Без характера initiative = 1: кубик не бросаем, чтобы не сдвигать поток случайных чисел.
 	var ini: float = _p(AIParams.INITIATIVE, initiative)
 	_wait_for_opening = ini < 1.0 and randf() >= ini
@@ -247,7 +268,7 @@ func _plan_next_attack() -> void:
 
 ## Можно ли начинать атаку сейчас: инициативный — всегда, терпеливый — в окно цели или когда кончилось терпение.
 func _ready_to_initiate(delta: float) -> bool:
-	if not _wait_for_opening or _target_open():
+	if not _wait_for_opening or _target_open() or _target_winded():
 		return true
 	_patience_left -= delta
 	return _patience_left <= 0.0
@@ -255,7 +276,12 @@ func _ready_to_initiate(delta: float) -> bool:
 
 ## С какой дистанции идти на удар: attack_range, но не ближе края своей полосы (дальний стиль иначе не бил бы).
 func _approach_start_dist() -> float:
-	return maxf(attack_range, _p(AIParams.PREFERRED_DISTANCE, ideal_combat_dist_max) + 0.3)
+	return maxf(attack_range, _band(ideal_combat_dist_max) + 0.3)
+
+
+## Край полосы дистанции: стиль (личность), против привычки дэшить назад — ближе (не даёт отдышаться).
+func _band(base: float) -> float:
+	return _p(AIParams.PREFERRED_DISTANCE, base) * (1.0 - DODGER_CLOSE_IN * _read(OpponentModel.Habit.DODGE_BACK))
 
 
 ## Цель открыта: восстановление удара/пинка, оглушение или питьё.
@@ -376,6 +402,9 @@ func _situation(dist: float) -> AITechniqueChooser.Situation:
 		s.own_charged = actor.status_component.has_charge()
 	var tc: TechniqueComponent = actor.technique_component
 	s.after_parry = is_instance_valid(tc) and tc.followup_open()
+	s.foe_blocks = _read(OpponentModel.Habit.BLOCK)
+	s.foe_dodges_back = _read(OpponentModel.Habit.DODGE_BACK)
+	s.foe_parries = _read(OpponentModel.Habit.PARRY)
 	return s
 
 
@@ -566,6 +595,7 @@ func _physics_process(delta: float) -> void:
 	if not is_instance_valid(actor) or not actor.is_alive():
 		return
 
+	_observe_target(delta)
 	_process_feint()
 
 	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking or actor.is_healing \
@@ -588,6 +618,10 @@ func _physics_process(delta: float) -> void:
 
 	# Наказание после своего парирования важнее остального
 	if _process_punish(delta):
+		return
+
+	# Погоня за дэшем цели: удар в её откат
+	if _process_dash_punish():
 		return
 
 	# Серия: держим блок, пока цель продолжает цепочку
@@ -747,9 +781,9 @@ func _process_combat(delta: float) -> void:
 		return
 
 	# Tactical distance management (полоса дистанции масштабируется характером)
-	if dist < _p(AIParams.PREFERRED_DISTANCE, ideal_combat_dist_min):
+	if dist < _band(ideal_combat_dist_min):
 		actor.cmd_combat_move(0.0, -1.0)
-	elif dist > _p(AIParams.PREFERRED_DISTANCE, ideal_combat_dist_max):
+	elif dist > _band(ideal_combat_dist_max):
 		actor.cmd_combat_move(0.0, 1.0)
 	else:
 		combat_action_timer -= delta
@@ -1020,6 +1054,107 @@ func _execute_random_dodge() -> void:
 
 ## Своё удачное парирование цели: с шансом профессионализма планируем удар по оглушённой цели.
 ## Новичок иногда упускает момент (остаётся в блоке).
+# --- Модель противника (4.3) ---
+
+## Прочитанная привычка цели 0–1: доля в её действиях × профессионализм (новичок привычек почти не видит).
+func _read(habit: OpponentModel.Habit) -> float:
+	return opponent.tendency(habit) * _skill()
+
+
+## Отладочная строка: что ИИ прочитал о привычках цели (подпись над врагом, оверлей bot_duel).
+func reads_text() -> String:
+	var H := OpponentModel.Habit
+	return "читает (умение %.2f): блок %.2f  парир %.2f\nдэш назад %.2f  вбок %.2f  лёгк %.2f  тяж %.2f" % [
+		_skill(), _read(H.BLOCK), _read(H.PARRY), _read(H.DODGE_BACK), _read(H.DODGE_SIDE),
+		_read(H.LIGHT), _read(H.HEAVY)]
+
+
+## Прочитанная тяга к дэшам (назад и вбок).
+func _dodge_read() -> float:
+	return minf(1.0, _read(OpponentModel.Habit.DODGE_BACK) + _read(OpponentModel.Habit.DODGE_SIDE))
+
+
+## Цели не хватает стамины на дэш: уклониться она сейчас не может.
+func _target_winded() -> bool:
+	var t := target as CombatCharacter3D
+	if t == null or not is_instance_valid(t.dash_component) or not is_instance_valid(t.stamina_component):
+		return false
+	return t.stamina_component.current_stamina < t.stat(StatKeys.DASH_STAMINA_COST)
+
+
+## Каждый тик (даже когда сам занят): память привычек, начало дэша цели, цель выдохлась.
+func _observe_target(delta: float) -> void:
+	var t := target as CombatCharacter3D
+	opponent.watch(t)
+	opponent.tick(delta)
+	if _dash_punish_delay > 0.0:
+		_dash_punish_delay -= delta
+	if _dash_punish_left > 0.0:
+		_dash_punish_left -= delta
+	if is_dummy:
+		return
+	var dashing: bool = t != null and t.is_dashing
+	if dashing and not _target_was_dashing:
+		_on_target_dash()
+	_target_was_dashing = dashing
+	# Цель выдохлась (стамины меньше цены дэша): с шансом профессионализма — бить, не дожидаясь перезарядки.
+	var winded: bool = _target_winded()
+	if winded and not _target_was_winded and randf() < _skill():
+		attack_cooldown_timer = minf(attack_cooldown_timer, 0.0)
+	_target_was_winded = winded
+
+
+## Цель начала дэш: чем привычнее ей дэш (и чем внимательнее ИИ), тем вероятнее погоня за ударом в откат.
+func _on_target_dash() -> void:
+	var chance: float = clampf(_dodge_read() * DASH_PUNISH_GAIN, 0.0, 1.0)
+	if chance <= 0.0 or randf() >= chance:
+		return
+	_dash_punish_delay = _roll_reaction_delay()
+	_dash_punish_left = DASH_PUNISH_WINDOW
+
+
+## Удар в откат дэша: догнать, дождаться конца неуязвимости, ударить коротким (лёгкая) или Колющим выпадом,
+## если он есть и цель дальше лёгкой. true — кадр занят погоней.
+func _process_dash_punish() -> bool:
+	if _dash_punish_left <= 0.0 or _dash_punish_delay > 0.0:
+		return false
+	var t := target as CombatCharacter3D
+	if t == null or not t.is_alive() or t.is_staggered:
+		_dash_punish_left = 0.0
+		return false
+	is_defense_pending = false
+	is_dodge_pending = false
+	if actor.is_blocking():
+		actor.cmd_block_release()
+	block_hold_timer = 0.0
+	actor.cmd_set_target(t)
+	var dist: float = _flat_dist_to_target()
+	var lunge: StringName = &"piercing_lunge"
+	var tc: TechniqueComponent = actor.technique_component
+	var use_lunge: bool = is_instance_valid(tc) and tc.equipped.has(lunge) and tc.can_use(lunge) \
+			and dist > light_strike_reach
+	var light: bool = can_light_attack and _has_light_weapon()
+	var reach: float = technique_chooser.reach_of(lunge, strike_effective_reach) if use_lunge \
+			else (light_strike_reach if light else strike_effective_reach)
+	if dist > reach:
+		actor.cmd_combat_move(0.0, 1.0, DASH_PUNISH_SPEED)
+		return true
+	if is_instance_valid(t.dash_component) and t.dash_component.is_in_iframe():
+		actor.cmd_combat_move(0.0, 0.0)
+		return true
+	var started: bool
+	if use_lunge:
+		started = actor.cmd_technique(lunge)
+	else:
+		started = actor.cmd_attack_light() if light else actor.cmd_attack()
+	if started:
+		_dash_punish_left = 0.0
+		current_state = State.COMBAT
+		_start_attack_cooldown()
+		dash_punish_started.emit(lunge if use_lunge else &"")
+	return true
+
+
 func _on_actor_hit_received(info: DamageInfo, result: Dictionary) -> void:
 	if is_dummy or not result.get("was_parried", false):
 		return
