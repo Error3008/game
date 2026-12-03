@@ -23,6 +23,9 @@ const PREFERRED_DISTANCE: StringName = &"preferred_distance"      # м, масш
 const PARRY_OVER_DODGE: StringName = &"parry_over_dodge"          # 0–1, доля парирования в ответе «парирование или уклон»
 const DODGE_BACK_BIAS: StringName = &"dodge_back_bias"            # 0–1, доля уклонов назад (остальное — вбок поровну)
 const INITIATIVE: StringName = &"initiative"                      # 0–1, шанс начать атаку первым, а не ждать окна у цели
+# Приёмы школы (4.2): как охотно берётся за приёмы и насколько любит рискованные. Правильность выбора — профессионализм.
+const TECHNIQUE_CHANCE: StringName = &"technique_chance"          # 0–1, шанс заменить обычное действие приёмом, если он уместен
+const RISK_TAKING: StringName = &"risk_taking"                    # 0–1, тяга к рискованным приёмам (Напролом в упор, Финт, Заряд рядом)
 
 ## key -> Vector2(min, max). Clamp применяется к ИТОГУ в AIPersonality.resolve().
 const BOUNDS: Dictionary = {
@@ -43,6 +46,8 @@ const BOUNDS: Dictionary = {
 	PARRY_OVER_DODGE: Vector2(0.0, 1.0),
 	DODGE_BACK_BIAS: Vector2(0.0, 1.0),
 	INITIATIVE: Vector2(0.0, 1.0),
+	TECHNIQUE_CHANCE: Vector2(0.0, 1.0),
+	RISK_TAKING: Vector2(0.0, 1.0),
 }
 
 

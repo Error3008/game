@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="SchoolData" format=3]
+
+[ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
+[ext_resource type="Resource" path="res://resources/techniques/piercing_lunge.tres" id="2_piercing_lunge"]
+[ext_resource type="Resource" path="res://resources/techniques/feint.tres" id="3_feint"]
+[ext_resource type="Resource" path="res://resources/techniques/blade_charge.tres" id="4_blade_charge"]
+
+[resource]
+script = ExtResource("1_school")
+id = &"tricks"
+display_name = "Уловки"
+native_stats = Array[StringName]([&"dexterity", &"agility"])
+techniques = Array[Object]([ExtResource("2_piercing_lunge"), ExtResource("3_feint"), ExtResource("4_blade_charge")])

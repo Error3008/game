@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="SchoolData" format=3]
+
+[ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
+[ext_resource type="Resource" path="res://resources/techniques/pushback.tres" id="2_pushback"]
+[ext_resource type="Resource" path="res://resources/techniques/riposte.tres" id="3_riposte"]
+
+[resource]
+script = ExtResource("1_school")
+id = &"stance"
+display_name = "Стойка"
+native_stats = Array[StringName]([&"armor", &"strength"])
+techniques = Array[Object]([ExtResource("2_pushback"), ExtResource("3_riposte")])

@@ -210,6 +210,29 @@ func _discover_and_setup_components() -> void:
 	apply_build()
 
 
+## Школа приёмов (4.2): запал школы, все её приёмы экипированы, самостоятельные (TRIGGER_SLOT) — в слоты 1–4.
+## null = воин без школы: приёмов и запала нет. Безопасно вызывать повторно (прежний набор снимается).
+func apply_school(school: SchoolData) -> void:
+	if not is_instance_valid(technique_component):
+		return
+	technique_component.reset()
+	for id: StringName in technique_component.equipped.keys():
+		technique_component.unequip(id)
+	if is_instance_valid(focus_component):
+		focus_component.configure(school.focus_max if school != null else 0.0,
+				school.focus_regen if school != null else -1.0)
+	if school == null:
+		return
+	var slot := 0
+	for data: TechniqueData in school.techniques:
+		if data == null:
+			continue
+		technique_component.equip(data)
+		if data.trigger == TechniqueData.TRIGGER_SLOT and slot < TechniqueComponent.SLOT_COUNT:
+			technique_component.bind_slot(slot, data.id)
+			slot += 1
+
+
 ## Пересчитывает модификаторы билда (armor/agility) из stats. Безопасно вызывать повторно.
 func apply_build() -> void:
 	var rules: AttributeRules = stats.attribute_rules if stats.attribute_rules != null else AttributeRules.new()

@@ -53,6 +53,11 @@ func awaiting_choice() -> bool:
 	return not _decided
 
 
+## Сколько реальных секунд замах уже висит в верхней точке; −1 — ещё не завис (или выбор сделан).
+func hold_time() -> float:
+	return _hold_since if _holding and not _decided else -1.0
+
+
 ## Идёт откат замаха после блефа.
 func is_rewinding() -> bool:
 	return _decided and not _done and _rewind_left > 0.0

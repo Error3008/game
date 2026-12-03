@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="SchoolData" format=3]
+
+[ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
+[ext_resource type="Resource" path="res://resources/techniques/crush.tres" id="2_crush"]
+[ext_resource type="Resource" path="res://resources/techniques/series.tres" id="3_series"]
+
+[resource]
+script = ExtResource("1_school")
+id = &"onslaught"
+display_name = "Натиск"
+native_stats = Array[StringName]([&"strength", &"agility"])
+techniques = Array[Object]([ExtResource("2_crush"), ExtResource("3_series")])

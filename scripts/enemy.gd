@@ -13,6 +13,9 @@ enum Team {
 ## Характер ИИ этого врага (передаётся контроллеру в _ready). null = базовые параметры контроллера.
 @export var personality: AIPersonality = null
 
+## Школа приёмов (4.2): что враг умеет сверх базы. null = воин без школы (только базовые действия).
+@export var school: SchoolData = null
+
 var _is_dummy: bool = false
 var _dummy_can_attack: bool = false
 var _dummy_always_block: bool = false
@@ -229,6 +232,8 @@ func _ready() -> void:
 
 	super._ready()
 	character_died.connect(_on_enemy_died)
+	if school != null:
+		apply_school(school)
 
 	ai_controller = get_node_or_null("EnemyAIController") as EnemyAIController
 	if is_instance_valid(ai_controller):

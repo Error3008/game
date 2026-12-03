@@ -18,6 +18,10 @@ enum Threat { NORMAL, UNBLOCKABLE, HYPER_ARMOR, SERIES, HEAVY, LIGHT }
 signal defense_reaction(threat: int, ideal: bool, action: int)
 ## Начат удар-наказание по цели, оглушённой своим парированием.
 signal punish_started
+## Выбран приём школы (4.2): ideal — по правилам ситуации (профессионализм), иначе ошибка (случайный доступный).
+signal technique_chosen(id: StringName, ideal: bool)
+## Ветеран оборвал цепочку приёма (цель подняла свежий блок).
+signal chain_stopped(id: StringName)
 
 # --- Targeting ---
 ## Группы, в которые должен входить вошедший в DetectionArea узел, чтобы стать целью.
@@ -83,6 +87,10 @@ var _mult_cache: Dictionary = {}
 @export_range(0.0, 1.0, 0.05) var initiative: float = 1.0
 ## Сколько секунд ждать окна, прежде чем всё-таки ударить (чтобы два терпеливых не стояли вечно).
 @export var initiative_patience: float = 3.0
+## Шанс взять приём школы вместо обычного действия, когда приём уместен (4.2). Без школы не используется.
+@export_range(0.0, 1.0, 0.05) var technique_chance: float = 0.5
+## Тяга к рискованным приёмам: Напролом в упор, Финт, Заряд клинка рядом с целью. Стиль, не умение.
+@export_range(0.0, 1.0, 0.05) var risk_taking: float = 0.5
 
 @export_group("Combat Dodge / Reactions")
 @export var can_dodge: bool = true
@@ -149,6 +157,22 @@ var block_hold_timer: float = 0.0
 var approach_time_elapsed: float = 0.0
 ## Выбор типа ближайшей атаки: бросается один раз за цикл перезарядки (чтобы дальность не «мигала» по кадрам).
 var _planned_light: bool = false
+## Приём школы на ближайшую атаку (&"" — обычный удар) и бросали ли уже кубик в этом цикле.
+var _planned_technique: StringName = &""
+var _technique_rolled: bool = false
+## Цепочка (Серия), которую ИИ ведёт: пока окно открыто, жмёт следующий удар.
+var _chain_technique: StringName = &""
+var _planned_ideal: bool = false       ## выбранный приём совпал с лучшим (без ошибки оценки)
+var _chain_misread: float = 0.0        ## ошибка оценки на эту цепочку (когда обрывать Серию)
+## Ошибка оценки вариантов продолжения Финта (attack/block/bluff), бросается при старте Финта.
+var _feint_misread: Dictionary = {}
+var _feint_bluff: bool = false         ## решил блефовать: больше ничего не жмёт
+var technique_chooser: AITechniqueChooser = AITechniqueChooser.new()
+## Действие из блока (Отбив): решение одно на эпизод блока. 0 — не решено, 1 — ждём момента
+## (с ошибкой оценки _block_misread), 3 — не будет (или уже было).
+var _block_action_plan: int = 0
+var _block_misread: float = 0.0
+var _was_blocking: bool = false
 ## Терпеливый: в этом цикле не начинает первым, а ждёт окна у цели (не дольше _patience_left).
 var _wait_for_opening: bool = false
 var _patience_left: float = 0.0
@@ -217,6 +241,8 @@ func _plan_next_attack() -> void:
 	var ini: float = _p(AIParams.INITIATIVE, initiative)
 	_wait_for_opening = ini < 1.0 and randf() >= ini
 	_patience_left = initiative_patience
+	_planned_technique = &""
+	_technique_rolled = false
 
 
 ## Можно ли начинать атаку сейчас: инициативный — всегда, терпеливый — в окно цели или когда кончилось терпение.
@@ -267,13 +293,232 @@ func _has_light_weapon() -> bool:
 
 
 func _planned_strike_reach() -> float:
+	_roll_technique(_flat_dist_to_target())
+	if _planned_technique != &"":
+		return technique_chooser.reach_of(_planned_technique, strike_effective_reach)
 	return light_strike_reach if _use_light_attack() else strike_effective_reach
 
 
 func _execute_planned_attack() -> bool:
+	if _planned_technique != &"":
+		var id := _planned_technique
+		_planned_technique = &""
+		if actor.cmd_technique(id):
+			var data: TechniqueData = actor.technique_component.equipped.get(id)
+			_chain_technique = id if data != null and data.attacks.size() > 1 else &""
+			_chain_misread = AITechniqueChooser.misread(_skill())
+			if data != null and data.kind == TechniqueData.Kind.FEINT:
+				_feint_bluff = false
+				_feint_misread = {}
+				for c: StringName in FEINT_CHOICES:
+					_feint_misread[c] = AITechniqueChooser.misread(_skill())
+			return true
+		# Приём стал недоступен (откат, запал) — обычный удар.
 	if _use_light_attack():
 		return actor.cmd_attack_light()
 	return actor.cmd_attack()
+
+
+func _flat_dist_to_target() -> float:
+	if not is_instance_valid(target):
+		return INF
+	var d := target.global_position - actor.global_position
+	d.y = 0.0
+	return d.length()
+
+
+# --- Приёмы школы (4.2) ---
+
+## Приёмы, которые ИИ может начать сам как атаку (действия из блока и после парирования — отдельно).
+func _technique_candidates() -> Array[TechniqueData]:
+	var out: Array[TechniqueData] = []
+	var tc: TechniqueComponent = actor.technique_component
+	if not is_instance_valid(tc):
+		return out
+	for data: TechniqueData in tc.equipped.values():
+		if data.kind == TechniqueData.Kind.BLOCK_ACTION or data.kind == TechniqueData.Kind.PARRY_FOLLOWUP:
+			continue
+		if tc.can_use(data.id):
+			out.append(data)
+	return out
+
+
+## Срез ситуации для правил выбора приёма.
+func _situation(dist: float) -> AITechniqueChooser.Situation:
+	var s := AITechniqueChooser.Situation.new()
+	s.dist = dist
+	s.risk_taking = _p(AIParams.RISK_TAKING, risk_taking)
+	if is_instance_valid(actor.stamina_component):
+		s.own_stamina = actor.stamina_component.current_stamina
+	if actor.max_health > 0.0:
+		s.own_hp = actor.current_health / actor.max_health
+	var t := target as CombatCharacter3D
+	if t != null:
+		s.target_blocking = t.is_blocking()
+		s.target_attacking = t.is_attacking
+		s.target_staggered = t.is_staggered
+		s.target_open = _target_open()
+		if is_instance_valid(t.stamina_component) and t.stamina_component.max_stamina > 0.0:
+			s.target_stamina = t.stamina_component.current_stamina / t.stamina_component.max_stamina
+		s.target_in_series = _target_in_series()
+		var atk: MeleeAttackComponent = t.attack_component
+		s.target_windup = t.is_attacking and is_instance_valid(atk) and is_instance_valid(atk.weapon_data) \
+				and atk.attack_time_elapsed < atk.weapon_data.windup_time
+		var profile: WeaponData = t.get_current_attack_profile()
+		s.target_unstoppable = t.has_hyper_armor() or (profile != null and profile.unblockable)
+	s.self_blocking = is_instance_valid(actor.defense_component) and actor.defense_component.is_passive_blocking()
+	if t != null and is_instance_valid(t.defense_component):
+		var bs: int = t.defense_component.block_state
+		s.target_parrying = bs == DefenseComponent.BlockState.ACTIVE_PARRY or bs == DefenseComponent.BlockState.PARRY_PENALTY
+	if t != null:
+		s.target_dashing = t.is_dashing
+	if is_instance_valid(actor.status_component):
+		s.own_charged = actor.status_component.has_charge()
+	var tc: TechniqueComponent = actor.technique_component
+	s.after_parry = is_instance_valid(tc) and tc.followup_open()
+	return s
+
+
+## Ответ после своего парирования (Контрудар), если он есть и уместен; иначе null.
+func _parry_followup() -> TechniqueData:
+	var tc: TechniqueComponent = actor.technique_component
+	if not is_instance_valid(tc) or not tc.followup_open():
+		return null
+	var data: TechniqueData = tc.find_by_trigger(TechniqueData.TRIGGER_AFTER_PARRY)
+	if data == null or technique_chooser.utility(data, _situation(_flat_dist_to_target())) <= 0.0:
+		return null
+	return data
+
+
+## Действие из блока (Отбив). Решение одно на эпизод блока: с шансом technique_chance (стиль) — будет;
+## ветеран (профессионализм) ждёт уместного момента по правилу, новичок жмёт сразу (ошибка). true — начато.
+func _process_block_action() -> bool:
+	var blocking: bool = actor.is_blocking()
+	if blocking and not _was_blocking:
+		_block_action_plan = 0
+	_was_blocking = blocking
+	if not blocking or is_dummy or not is_instance_valid(target):
+		return false
+	var tc: TechniqueComponent = actor.technique_component
+	if not is_instance_valid(tc):
+		return false
+	var data: TechniqueData = null
+	for d: TechniqueData in tc.equipped.values():
+		if d.kind == TechniqueData.Kind.BLOCK_ACTION:
+			data = d
+			break
+	if data == null or not tc.can_use(data.id):
+		return false
+	if _block_action_plan == 0:
+		if randf() >= _p(AIParams.TECHNIQUE_CHANCE, technique_chance):
+			_block_action_plan = 3
+		else:
+			_block_action_plan = 1
+			_block_misread = AITechniqueChooser.misread(_skill())
+	if _block_action_plan == 3:
+		return false
+	var s := _situation(_flat_dist_to_target())
+	if s.dist > data.reach:
+		return false
+	var u: float = technique_chooser.utility(data, s)
+	if u + _block_misread <= AITechniqueChooser.ACT_THRESHOLD:
+		return false
+	if actor.cmd_technique(data.id):
+		technique_chosen.emit(data.id, u > AITechniqueChooser.ACT_THRESHOLD)
+		_block_action_plan = 3
+		return true
+	return false
+
+
+## Один раз за цикл атаки решает, будет ли вместо обычного удара приём школы.
+## С шансом technique_chance (стиль) берётся за приём; какой — по правилам с ошибкой оценки, которая
+## растёт с падением профессионализма (ветеран — лучший, средний путает близкие, новичок ошибается чаще).
+## Без школы кубик не бросается (поток случайных чисел старых тестов не меняется).
+func _roll_technique(dist: float) -> void:
+	if _technique_rolled:
+		return
+	_technique_rolled = true
+	_planned_technique = &""
+	_planned_ideal = false
+	var candidates := _technique_candidates()
+	if candidates.is_empty():
+		return
+	if randf() >= _p(AIParams.TECHNIQUE_CHANCE, technique_chance):
+		return
+	var s := _situation(dist)
+	_planned_technique = technique_chooser.pick(candidates, s, _skill())
+	_planned_ideal = _planned_technique == technique_chooser.best(candidates, s)
+	if _planned_technique != &"":
+		technique_chosen.emit(_planned_technique, _planned_ideal)
+
+
+## Цепочка приёма (Серия): пока окно открыто, жмёт следующий удар. true — кадр занят.
+## Обрывает цепочку, если цель подняла свежий блок (дальше — парирование или Отбив). Ошибка оценки
+## (_chain_misread, одна на цепочку): новичок может добить в блок или бросить Серию без повода.
+func _process_chain() -> bool:
+	if _chain_technique == &"":
+		return false
+	var tc: TechniqueComponent = actor.technique_component
+	if not is_instance_valid(tc):
+		_chain_technique = &""
+		return false
+	# Удар уже кончился, а приём ещё не закрыт (окно цепочки откроется в следующем тике актора) — ждём.
+	if tc.current() != null and tc.current().id == _chain_technique:
+		return true
+	if not tc.chain_pending():
+		_chain_technique = &""
+		return false
+	var stop: float = AITechniqueChooser.chain_stop_score(_situation(_flat_dist_to_target()))
+	if stop + _chain_misread > AITechniqueChooser.ACT_THRESHOLD:
+		chain_stopped.emit(_chain_technique)
+		_chain_technique = &""
+		return false
+	if actor.cmd_technique(_chain_technique):
+		return true
+	_chain_technique = &""
+	return false
+
+
+const FEINT_BLUFF: StringName = &"bluff"
+const FEINT_CHOICES: Array[StringName] = [FeintHandler.CHOICE_ATTACK, FeintHandler.CHOICE_BLOCK, FEINT_BLUFF]
+
+
+## Продолжение своего Финта (идёт и пока актор занят замахом). Оценка вариантов по цели:
+## бьёт в того, кто купился (парирует, уходит дэшем) или открыт; от встречного удара закрывается блоком;
+## в спокойный блок — блеф (откат, стамина цела). К оценке — ошибка, брошенная при старте Финта:
+## новичок может ударить вслепую до реакции цели, закрыться без повода или блефовать в открытую цель.
+func _process_feint() -> void:
+	var tc: TechniqueComponent = actor.technique_component
+	if not is_instance_valid(tc) or not tc.feint_active() or _feint_bluff:
+		return
+	var scores := _feint_scores(tc)
+	var choice: StringName = &""
+	var top: float = AITechniqueChooser.ACT_THRESHOLD
+	for c: StringName in FEINT_CHOICES:
+		var v: float = scores.get(c, 0.0) + float(_feint_misread.get(c, 0.0))
+		if v > top:
+			top = v
+			choice = c
+	if choice == FEINT_BLUFF:
+		_feint_bluff = true  # молчим — пауза кончится блефом
+	elif choice != &"":
+		tc.feint_input(choice)
+
+
+## Уместность вариантов Финта сейчас (без ошибки): 1 — правильный, остальные 0; пусто — ждём реакции цели.
+func _feint_scores(tc: TechniqueComponent) -> Dictionary:
+	if not (target is CombatCharacter3D):
+		return {}
+	var s := _situation(_flat_dist_to_target())
+	if s.target_attacking and not s.target_open:
+		return {FeintHandler.CHOICE_BLOCK: 1.0}
+	if s.target_parrying or s.target_dashing:
+		return {FeintHandler.CHOICE_ATTACK: 1.0}
+	var data: TechniqueData = tc.current()
+	var hold: float = tc.feint_hold_time()
+	if data == null or hold < 0.0 or hold < data.feint_hold_min:
+		return {}
+	return {FEINT_BLUFF: 1.0} if s.target_blocking else {FeintHandler.CHOICE_ATTACK: 1.0}
 
 
 ## Хочет ли ИИ сейчас лечиться: HP ниже порога, есть заряд, нет паузы после неудачного отступления.
@@ -321,9 +566,15 @@ func _physics_process(delta: float) -> void:
 	if not is_instance_valid(actor) or not actor.is_alive():
 		return
 
-	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking or actor.is_healing:
+	_process_feint()
+
+	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking or actor.is_healing \
+			or actor.is_using_technique:
 		is_dodge_pending = false
 		is_defense_pending = false
+		return
+
+	if _process_chain():
 		return
 
 	if _heal_retry_timer > 0.0:
@@ -346,6 +597,10 @@ func _physics_process(delta: float) -> void:
 			block_hold_timer = maxf(block_hold_timer, SERIES_GUARD_TAIL)
 		else:
 			_series_guard = false
+
+	# Действие из блока (Отбив): против Серии, замаха, когда прижали
+	if _process_block_action():
+		return
 
 	# Process block hold countdown
 	if block_hold_timer > 0.0:
@@ -797,12 +1052,20 @@ func _process_punish(delta: float) -> bool:
 	actor.cmd_set_target(target)
 	var to_target := target.global_position - actor.global_position
 	to_target.y = 0.0
+	# Контрудар школы вместо обычного удара: окно после парирования, своя дальность.
+	var followup: TechniqueData = _parry_followup()
 	var light: bool = can_light_attack and _has_light_weapon()
-	var reach: float = light_strike_reach if light else strike_effective_reach
+	var reach: float = followup.reach if followup != null else (light_strike_reach if light else strike_effective_reach)
 	if to_target.length() > reach:
 		actor.cmd_combat_move(0.0, 1.0, attack_approach_speed)
 		return true
-	var started: bool = actor.cmd_attack_light() if light else actor.cmd_attack()
+	var started: bool
+	if followup != null:
+		started = actor.technique_component.request_followup()
+		if started:
+			technique_chosen.emit(followup.id, true)
+	else:
+		started = actor.cmd_attack_light() if light else actor.cmd_attack()
 	if started:
 		_punish_left = 0.0
 		current_state = State.COMBAT

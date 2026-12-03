@@ -229,6 +229,11 @@ func feint_active() -> bool:
 	return _handler is FeintHandler and (_handler as FeintHandler).awaiting_choice()
 
 
+## Сколько Финт уже висит в паузе-ожидании, с; −1 — финта нет или замах ещё не дошёл до паузы.
+func feint_hold_time() -> float:
+	return (_handler as FeintHandler).hold_time() if feint_active() else -1.0
+
+
 ## Выбор после Финта: &"attack" или &"block". true — ввод принят приёмом.
 func feint_input(choice: StringName) -> bool:
 	return feint_active() and (_handler as FeintHandler).decide(choice)

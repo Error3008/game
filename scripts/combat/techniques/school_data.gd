@@ -7,3 +7,6 @@ extends Resource
 ## Ключи родных статов (силa, ловкость и т.д.): дают синергии, не ограничения.
 @export var native_stats: Array[StringName] = []
 @export var techniques: Array[TechniqueData] = []
+## Запал школы: максимум и реген в секунду (воин без школы запала не имеет).
+@export var focus_max: float = 100.0
+@export var focus_regen: float = 8.0
