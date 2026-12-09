@@ -59,5 +59,25 @@ func _run_tests() -> void:
 	assert(duel._wins[0] == 0 and duel._wins[1] == 0 and duel._draws == 0, "Score reset on selection change")
 	print(">> TEST 4 PASSED")
 
+	print("\n[TEST 5] Archetypes: 9 loaded, slot A picks one (school + build), 'none' returns to personality x build")
+	assert(duel.archetypes.size() == 9, "9 archetypes by default (%d)" % duel.archetypes.size())
+	for arch: EnemyArchetype in duel.archetypes:
+		assert(arch != null and arch.stats != null and arch.school != null and arch.personality != null, "archetype complete")
+	duel._change_archetype(0, 1) # «нет» -> 0
+	duel._change_archetype(0, 1) # -> 1
+	await physics_frame
+	var arch_a: EnemyArchetype = duel.archetypes[1]
+	var bot_a: Enemy = duel._bots[0]
+	assert(bot_a.archetype == arch_a and bot_a.school == arch_a.school, "bot A spawned from the archetype")
+	assert(bot_a.stats == arch_a.stats, "build from the archetype")
+	assert(bot_a.ai_controller.personality == arch_a.personality, "no variation in bot_duel by default")
+	assert(duel._slot_title(0).contains(arch_a.display_name), "title shows the archetype")
+	assert(duel._bots[1].archetype == null, "slot B untouched")
+	duel._change_archetype(0, -1)
+	duel._change_archetype(0, -1) # -> «нет»
+	await physics_frame
+	assert(duel._bots[0].archetype == null and duel._bots[0].school == null, "back to personality x build")
+	print(">> TEST 5 PASSED")
+
 	print("\nALL BOT DUEL TESTS PASSED 100%!")
 	quit()

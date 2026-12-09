@@ -16,6 +16,14 @@ enum Team {
 ## Школа приёмов (4.2): что враг умеет сверх базы. null = воин без школы (только базовые действия).
 @export var school: SchoolData = null
 
+## Архетип (4.4): билд + школа + характер + профессионализм одним полем. Если задан, в _ready
+## заменяет stats/school/personality/professionalism (ручные значения этих полей игнорируются).
+@export var archetype: EnemyArchetype = null
+## Разброс при спавне архетипа: веса черт ±ARCHETYPE_TRAIT_SPREAD, профессионализм ±ARCHETYPE_SKILL_SPREAD.
+@export var archetype_variation: bool = true
+const ARCHETYPE_TRAIT_SPREAD: float = 0.3
+const ARCHETYPE_SKILL_SPREAD: float = 0.1
+
 ## Отладка ИИ (4.3): подпись над врагом — что он прочитал о привычках цели (доля × профессионализм).
 @export var show_ai_debug: bool = false
 var _debug_label: Label3D = null
@@ -183,6 +191,8 @@ var player: Node3D:
 
 
 func _ready() -> void:
+	if archetype != null:
+		_apply_archetype(archetype)
 	if team == Team.ALLY:
 		hitbox_target_mask = LAYER_ENEMY_SIDE
 		collision_layer = LAYER_PLAYER_SIDE
@@ -259,6 +269,22 @@ func _ready() -> void:
 		ai_controller.can_kick = _can_kick
 		ai_controller.kick_chance_on_blocking_player = _kick_chance_on_blocking_player
 		ai_controller.professionalism = _professionalism
+
+
+## До super._ready: stats нужен apply_build(), school — apply_school(), остальное уходит контроллеру.
+func _apply_archetype(a: EnemyArchetype) -> void:
+	if a.stats != null:
+		stats = a.stats
+	school = a.school
+	personality = a.personality
+	var skill: float = a.professionalism
+	if archetype_variation:
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		if personality != null:
+			personality = personality.randomized(ARCHETYPE_TRAIT_SPREAD, rng)
+		skill += rng.randf_range(-ARCHETYPE_SKILL_SPREAD, ARCHETYPE_SKILL_SPREAD)
+	_professionalism = clampf(skill, 0.0, 1.0)
 
 
 # --- Corpse dissolve ---

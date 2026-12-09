@@ -4,6 +4,7 @@ extends Node3D
 ## Бот A — обычный враг (слой 4), бот B — Enemy.Team.ALLY (слой 2, бьёт по врагам).
 ## Оба используют один и тот же EnemyAIController; различаются личностью и билдом.
 ## Управление: Q/W — личность A, A/S — билд A, O/P — личность B, K/L — билд B,
+## Z/X — архетип A, N/M — архетип B (4.4; «нет» = личность × билд, архетип задаёт ещё и школу),
 ## R — рестарт, Backspace — сбросить счёт, T — скорость ×1/×2/×4.
 
 const ENEMY_SCENE: PackedScene = preload("res://scenes/enemy.tscn")
@@ -11,6 +12,17 @@ const DEFAULT_PERSONALITIES: Array[String] = [
 	"res://resources/ai/personality_duelist.tres",
 	"res://resources/ai/personality_bully.tres",
 	"res://resources/ai/personality_turtle.tres",
+]
+const DEFAULT_ARCHETYPES: Array[String] = [
+	"res://resources/enemies/onslaught_bully.tres",
+	"res://resources/enemies/onslaught_turtle.tres",
+	"res://resources/enemies/onslaught_duelist.tres",
+	"res://resources/enemies/stance_bully.tres",
+	"res://resources/enemies/stance_turtle.tres",
+	"res://resources/enemies/stance_duelist.tres",
+	"res://resources/enemies/tricks_bully.tres",
+	"res://resources/enemies/tricks_turtle.tres",
+	"res://resources/enemies/tricks_duelist.tres",
 ]
 const DEFAULT_BUILDS: Array[String] = [
 	"res://resources/stats/enemy_balanced.tres",
@@ -36,6 +48,13 @@ const DEFAULT_BUILDS: Array[String] = [
 @export var start_personality_b: int = 2
 @export var start_build_a: int = 2
 @export var start_build_b: int = 1
+## Архетипы (4.4): если у слота выбран архетип, он заменяет личность и билд и добавляет школу.
+@export var archetypes: Array[EnemyArchetype] = []
+## -1 = без архетипа (личность × билд).
+@export var start_archetype_a: int = -1
+@export var start_archetype_b: int = -1
+## Разброс архетипа при спавне (черты ±30%, профессионализм ±0.1). Выключен: шумит счёт.
+@export var archetype_variation: bool = false
 
 @export_group("Bot Rules")
 ## Включают/выключают механики у ОБОИХ ботов (чтобы изолировать, что влияет на исход).
@@ -59,6 +78,7 @@ const DEFAULT_BUILDS: Array[String] = [
 ## Выбор для слотов: [0] = A, [1] = B
 var _sel_personality: Array[int] = [1, 2]
 var _sel_build: Array[int] = [2, 1]
+var _sel_archetype: Array[int] = [-1, -1]
 var _bots: Array[Enemy] = [null, null]
 var _wins: Array[int] = [0, 0]
 var _draws: int = 0
@@ -86,10 +106,14 @@ func _ready() -> void:
 	if builds.is_empty():
 		for path in DEFAULT_BUILDS:
 			builds.append(load(path) as CharacterStats)
+	if archetypes.is_empty():
+		for path in DEFAULT_ARCHETYPES:
+			archetypes.append(load(path) as EnemyArchetype)
 	if time_scales.is_empty():
 		time_scales = [1.0]
 	_sel_personality = [clampi(start_personality_a, 0, personalities.size() - 1), clampi(start_personality_b, 0, personalities.size() - 1)]
 	_sel_build = [clampi(start_build_a, 0, builds.size() - 1), clampi(start_build_b, 0, builds.size() - 1)]
+	_sel_archetype = [clampi(start_archetype_a, -1, archetypes.size() - 1), clampi(start_archetype_b, -1, archetypes.size() - 1)]
 	Engine.time_scale = start_time_scale
 	_time_scale_idx = _nearest_time_scale_index(start_time_scale)
 	_build_camera_and_ui()
@@ -115,11 +139,16 @@ func _start_round() -> void:
 
 func _spawn_bot(slot: int) -> Enemy:
 	var bot: Enemy = ENEMY_SCENE.instantiate() as Enemy
+	var arch: EnemyArchetype = _slot_archetype(slot)
 	var p: AIPersonality = personalities[_sel_personality[slot]]
-	bot.name = "Bot%s_%s" % ["AB"[slot], p.display_name]
+	bot.name = "Bot%s_%s" % ["AB"[slot], arch.display_name if arch != null else p.display_name]
 	bot.team = Enemy.Team.HOSTILE if slot == 0 else Enemy.Team.ALLY
-	bot.stats = builds[_sel_build[slot]]
-	bot.personality = p
+	if arch != null:
+		bot.archetype = arch
+		bot.archetype_variation = archetype_variation
+	else:
+		bot.stats = builds[_sel_build[slot]]
+		bot.personality = p
 	bot.can_dodge = bots_can_dodge
 	bot.can_block = bots_can_block
 	bot.can_kick = bots_can_kick
@@ -147,7 +176,17 @@ func _on_bot_died(_attacker: Node3D, slot: int) -> void:
 	_winner_text = "WINNER: %s" % _slot_title(1 - slot)
 
 
+func _slot_archetype(slot: int) -> EnemyArchetype:
+	var i: int = _sel_archetype[slot]
+	return archetypes[i] if i >= 0 and i < archetypes.size() else null
+
+
 func _slot_title(slot: int) -> String:
+	var arch: EnemyArchetype = _slot_archetype(slot)
+	if arch != null:
+		var ab: CharacterStats = arch.stats
+		return "%s %s [armor %d / agility %d]" % ["AB"[slot], arch.display_name,
+			ab.armor if ab != null else 0, ab.agility if ab != null else 0]
 	var p: AIPersonality = personalities[_sel_personality[slot]]
 	var b: CharacterStats = builds[_sel_build[slot]]
 	return "%s %s [armor %d / agility %d]" % ["AB"[slot], p.display_name, b.armor, b.agility]
@@ -184,6 +223,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_P: _change_selection(_sel_personality, 1, 1, personalities.size())
 		KEY_K: _change_selection(_sel_build, 1, -1, builds.size())
 		KEY_L: _change_selection(_sel_build, 1, 1, builds.size())
+		KEY_Z: _change_archetype(0, -1)
+		KEY_X: _change_archetype(0, 1)
+		KEY_N: _change_archetype(1, -1)
+		KEY_M: _change_archetype(1, 1)
 		KEY_R: _start_round()
 		KEY_BACKSPACE:
 			_wins = [0, 0]
@@ -205,6 +248,14 @@ func _nearest_time_scale_index(value: float) -> int:
 func _change_selection(sel: Array[int], slot: int, step: int, count: int) -> void:
 	sel[slot] = posmod(sel[slot] + step, count)
 	# Другая пара — другая статистика
+	_wins = [0, 0]
+	_draws = 0
+	_start_round()
+
+
+## Перебор -1 («нет»), 0 … n-1 по кругу.
+func _change_archetype(slot: int, step: int) -> void:
+	_sel_archetype[slot] = posmod(_sel_archetype[slot] + 1 + step, archetypes.size() + 1) - 1
 	_wins = [0, 0]
 	_draws = 0
 	_start_round()
@@ -269,7 +320,7 @@ func _update_camera(delta: float) -> void:
 func _update_ui() -> void:
 	_header.visible = show_overlay
 	_banner.visible = show_overlay
-	_header.text = "%s\n%s\nA %d : %d B   (draws %d)   round %.0fs   speed x%s\nQ/W A personality  A/S A build  |  O/P B personality  K/L B build  |  R restart  Backspace reset score  T speed" % [
+	_header.text = "%s\n%s\nA %d : %d B   (draws %d)   round %.0fs   speed x%s\nQ/W A personality  A/S A build  Z/X A archetype  |  O/P B personality  K/L B build  N/M B archetype  |  R restart  Backspace reset score  T speed" % [
 		_slot_title(0), _slot_title(1), _wins[0], _wins[1], _draws, _round_time, str(Engine.time_scale)]
 	_banner.text = _winner_text if (auto_next_round or not _round_over) else _winner_text + "\n(R - next round)"
 	for i in 2:

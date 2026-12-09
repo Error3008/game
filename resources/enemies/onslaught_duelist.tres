@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="EnemyArchetype" format=3 uid="uid://o27hatn3l4or"]
+
+[ext_resource type="Script" uid="uid://bc4chpb3ix82y" path="res://scripts/combat/ai/enemy_archetype.gd" id="1_arch"]
+[ext_resource type="Resource" path="res://resources/stats/enemy_balanced.tres" id="2_stats"]
+[ext_resource type="Resource" path="res://resources/schools/onslaught.tres" id="3_school"]
+[ext_resource type="Resource" path="res://resources/ai/personality_duelist.tres" id="4_pers"]
+
+[resource]
+script = ExtResource("1_arch")
+display_name = "Натиск · Дуэлянт"
+stats = ExtResource("2_stats")
+school = ExtResource("3_school")
+personality = ExtResource("4_pers")
+professionalism = 0.75

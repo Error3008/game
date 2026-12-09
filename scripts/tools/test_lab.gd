@@ -18,6 +18,7 @@ func _run() -> void:
 	var scene: Node = packed.instantiate()
 	# Как будто владелец поменял бота в инспекторе: снимок должен это сохранить.
 	var duel_bot: Enemy = scene.get_node("DuelArena/Enemy") as Enemy
+	duel_bot.archetype = null # владелец может держать архетип в сцене; TEST 2–3 проверяют ручные поля
 	duel_bot.professionalism = 0.3
 	duel_bot.personality = load("res://resources/ai/personality_bully.tres") as AIPersonality
 	root.add_child(scene)
@@ -126,6 +127,44 @@ func _run() -> void:
 	await _wait_physics(90)
 	assert(used.has(&"riposte"), "dummy parries and answers with Riposte (got %s)" % [used])
 	print(">> TEST 5 PASSED")
+
+	# ---------- TEST 6 ----------
+	print("\n[TEST 6] Archetype on the duel bot: one field sets build, school, personality, skill; survives respawn")
+	var arch := load("res://resources/enemies/tricks_bully.tres") as EnemyArchetype
+	assert(arch != null and arch.school != null and arch.personality != null, "archetype resource loads")
+	var src: Enemy = duel_cell.enemy
+	src.archetype = arch
+	src.archetype_variation = false
+	src.professionalism = 0.3 # ручное поле игнорируется при архетипе
+	duel_cell._remember(src) # как будто архетип выбран в инспекторе
+	duel_cell.respawn()
+	await process_frame
+	var ab: Enemy = duel_cell.enemy
+	assert(ab.archetype == arch, "archetype carried over by respawn")
+	assert(ab.stats == load("res://resources/stats/enemy_agile.tres"), "build from archetype (agile)")
+	assert(ab.school == arch.school, "school from archetype")
+	assert(ab.technique_component.is_equipped(&"piercing_lunge"), "school techniques equipped")
+	assert(ab.ai_controller.personality == arch.personality, "personality from archetype (shared, no variation)")
+	assert(is_equal_approx(ab.ai_controller.professionalism, 0.75), "skill from archetype (%f)" % ab.ai_controller.professionalism)
+	# Разброс: копия черт и профессионализм в пределах ±0.1, разные спавны различаются
+	src = ab
+	src.archetype_variation = true
+	duel_cell._remember(src)
+	var skills: Array[float] = []
+	for i in 6:
+		duel_cell.respawn()
+		await process_frame
+		var v: Enemy = duel_cell.enemy
+		var p: AIPersonality = v.ai_controller.personality
+		assert(p != arch.personality and p.display_name == arch.personality.display_name, "varied personality is a copy")
+		var base_w: float = arch.personality.total_weight()
+		assert(absf(p.total_weight() - base_w) <= base_w * Enemy.ARCHETYPE_TRAIT_SPREAD + 0.001, "trait weights within spread")
+		var s: float = v.ai_controller.professionalism
+		assert(absf(s - arch.professionalism) <= Enemy.ARCHETYPE_SKILL_SPREAD + 0.001, "skill within ±0.1 (%f)" % s)
+		skills.append(s)
+	assert(skills.max() - skills.min() > 0.001, "respawns differ in skill")
+	print("   skills over 6 spawns: %s" % str(skills))
+	print(">> TEST 6 PASSED")
 
 	print("\nALL TEST LAB TESTS PASSED 100%!")
 	quit()

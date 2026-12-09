@@ -99,7 +99,9 @@ func _on_action_started(action: StringName, _data: Variant, actor: CombatCharact
 		if delay <= 0.0:
 			_play_swing(actor, swing, serial)
 		else:
-			get_tree().create_timer(delay).timeout.connect(_play_swing.bind(actor, swing, serial))
+			# Id, а не сам актёр: удалённый за время задержки объект не конвертируется в типизированный
+			# аргумент — Godot падает на вызове до проверок внутри (2026-12-09).
+			get_tree().create_timer(delay).timeout.connect(_play_swing_deferred.bind(actor.get_instance_id(), swing, serial))
 		return
 	var id: StringName = sound_for_action(action)
 	if id != &"":
@@ -120,6 +122,13 @@ func swing_delay(actor: CombatCharacter3D, swing: StringName) -> float:
 
 
 ## Свист звучит, только если удар ещё идёт (не отменён hit-react, парированием, дэшем).
+func _play_swing_deferred(actor_id: int, swing: StringName, serial: int) -> void:
+	var actor := instance_from_id(actor_id) as CombatCharacter3D
+	if actor == null:
+		return
+	_play_swing(actor, swing, serial)
+
+
 func _play_swing(actor: CombatCharacter3D, swing: StringName, serial: int) -> void:
 	if not is_instance_valid(actor) or not actor.is_alive():
 		return

@@ -405,6 +405,8 @@ func _tech_text(c: CombatCharacter3D) -> String:
 
 func _describe(c: CombatCharacter3D) -> String:
 	var parts: PackedStringArray = [String(c.name)]
+	if "archetype" in c and c.get("archetype") != null:
+		parts.append("архетип «%s»" % (c.get("archetype") as EnemyArchetype).display_name)
 	var st: CharacterStats = c.stats
 	if st != null:
 		parts.append("статы %s (броня %d, ловкость %d)" % [st.resource_path.get_file().get_basename(), st.armor, st.agility])

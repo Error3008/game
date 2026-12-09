@@ -7,6 +7,7 @@
 [ext_resource type="Resource" uid="uid://8li0oyhdndi4" path="res://resources/stats/enemy_balanced.tres" id="5_balanced"]
 [ext_resource type="Script" uid="uid://tmf2h3vdmvgk" path="res://scripts/test_arena/arena_portal.gd" id="6_portal"]
 [ext_resource type="Script" uid="uid://ljywhn1yqs2y" path="res://scripts/test_arena/duel_cell.gd" id="7_cell"]
+[ext_resource type="Resource" uid="uid://8i5ulxtdf1p5" path="res://resources/enemies/onslaught_bully.tres" id="7_oxvr6"]
 
 [sub_resource type="Sky" id="Sky_env"]
 sky_material = ExtResource("2_sky")
@@ -168,6 +169,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, 5.5)
 
 [node name="Enemy" parent="DuelArena" unique_id=1323741043 instance=ExtResource("3_enemy")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, -5)
+archetype = ExtResource("7_oxvr6")
 show_ai_debug = true
 professionalism = 1.0
 stats = ExtResource("5_balanced")
