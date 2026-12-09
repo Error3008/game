@@ -12,6 +12,10 @@ extends Node3D
 @export var technique_drill: bool = false
 ## При входе через портал выдать игроку все приёмы (слоты 1–4 и контекстные).
 @export var arm_player_techniques: bool = true
+## Записывать бой в logs/fights/*.log (FightRecorder): от входа в портал до смерти или ухода с площадки.
+@export var record_fights: bool = false
+
+var recorder: FightRecorder = null
 
 var drill: TechniqueDrill = null
 ## Образец бота: сцена, свойства из инспектора, место.
@@ -49,6 +53,8 @@ func _remember(e: Enemy) -> void:
 func respawn() -> void:
 	if _enemy_scene_path == "":
 		return
+	if is_instance_valid(recorder):
+		recorder.stop("бот пересоздан (портал)")
 	if is_instance_valid(enemy):
 		remove_child(enemy)
 		enemy.queue_free()
@@ -76,7 +82,19 @@ func _start_drill() -> void:
 
 ## Вызывается порталом при входе игрока.
 func arm_player(player: CombatCharacter3D) -> void:
+	if record_fights and is_instance_valid(enemy):
+		if not is_instance_valid(recorder):
+			recorder = FightRecorder.new()
+			recorder.name = "FightRecorder"
+			add_child(recorder)
+		# Запись после того, как игрок получит приёмы и бот войдёт в дерево (его _ready уже выдал школу).
+		_start_recording.call_deferred(player)
 	if not arm_player_techniques:
 		return
 	var list: Array[TechniqueData] = drill.techniques if is_instance_valid(drill) else TechniqueLoadout.load_all()
 	TechniqueLoadout.give(player, list)
+
+
+func _start_recording(player: CombatCharacter3D) -> void:
+	if is_instance_valid(recorder) and is_instance_valid(player) and is_instance_valid(enemy):
+		recorder.start(player, enemy, "ТЫ", "ВРАГ", String(name))

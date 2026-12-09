@@ -72,6 +72,16 @@ func _on_action_started(action: StringName, data: Variant) -> void:
 			note(Habit.LIGHT)
 		&"attack_heavy":
 			note(Habit.HEAVY)
+		&"technique":
+			# Приёмы — тоже удары: многоударные (Серия) — привычка лёгких, одиночные варианты
+			# тяжёлой (Напролом, Выпад) и Финт — тяжёлых. Отбив/Контрудар/Заряд — не замахи, не считаем.
+			var td := data as TechniqueData
+			if td == null:
+				return
+			if td.attacks.size() > 1:
+				note(Habit.LIGHT)
+			elif td.kind == TechniqueData.Kind.ATTACK_VARIANT or td.kind == TechniqueData.Kind.FEINT:
+				note(Habit.HEAVY)
 		&"dash":
 			match data:
 				DashComponent.DashDirection.BACKWARD:

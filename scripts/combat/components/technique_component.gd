@@ -101,6 +101,11 @@ func chain_step() -> int:
 	return _chain_step if _chain_id != &"" else 0
 
 
+## Номер удара текущего многоударного приёма (0 — первый); −1 — приёма нет.
+func current_step() -> int:
+	return _handler.step if _handler != null else -1
+
+
 func is_equipped(id: StringName) -> bool:
 	return equipped.has(id)
 

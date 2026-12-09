@@ -16,6 +16,21 @@ extends Resource
 @export var lunge_speed: float = 2.2
 ## Множитель скорости удара (поверх билда); у ударов цепочки растёт от удара к удару.
 @export var speed_scale: float = 1.0
+## Досягаемость: с какой дистанции (центр-центр на старте замаха, стоя на месте) удар достаёт стоящую цель.
+## Учитывает дугу клинка и выпад; только для чтения ИИ («долетит ли»), на сам удар не влияет.
+## Значения по замеру 2026-12-08 (шаг 0.1 м): тяжёлая/Напролом 2.4, лёгкая 2.2, выпад 2.8, Серия 2–3 1.7.
+@export var reach: float = 2.45
+
+@export_group("AI Reading")
+## Когда клинок реально касается цели (только для чтения ИИ: окно парирования, время уклона).
+## Доля активной фазы = impact_frac_near + impact_frac_per_m × (дистанция − impact_near_dist),
+## в пределах impact_frac_min–impact_frac_max. Дефолт — замер рубящих ударов (тяжёлая/Напролом/лёгкая/Серия).
+## Колющий выпад втыкается сразу (вблизи контакт в начале активной фазы) — у него своя кривая, замер 2026-12-08.
+@export var impact_frac_near: float = 0.55
+@export var impact_frac_per_m: float = 0.18
+@export var impact_near_dist: float = 0.8
+@export var impact_frac_min: float = 0.45
+@export var impact_frac_max: float = 0.9
 
 @export_group("Stamina")
 @export var stamina_cost: float = 20.0

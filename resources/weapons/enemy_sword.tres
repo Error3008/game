@@ -6,3 +6,4 @@
 script = ExtResource("1_weapon")
 damage = 20.0
 lunge_speed = 2.0
+reach = 2.4

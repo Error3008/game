@@ -83,11 +83,20 @@ static func misread(skill: float) -> float:
 
 ## Выбор с ошибкой оценки: обычный удар тоже вариант (полезность 0 + ошибка). &"" — обычный удар.
 ## При умении 1 совпадает с best().
+## last_scores — разбор последнего выбора для записи боя: [id, полезность, ошибка] (&"" — обычный удар).
+var last_scores: Array = []
+
+
 func pick(candidates: Array[TechniqueData], s: Situation, skill: float) -> StringName:
 	var best_id: StringName = &""
-	var best_u: float = misread(skill)
+	var plain_noise: float = misread(skill)
+	var best_u: float = plain_noise
+	last_scores = [[&"", 0.0, plain_noise]]
 	for data: TechniqueData in candidates:
-		var u: float = utility(data, s) + misread(skill)
+		var base: float = utility(data, s)
+		var noise: float = misread(skill)
+		last_scores.append([data.id, base, noise])
+		var u: float = base + noise
 		if u > best_u:
 			best_u = u
 			best_id = data.id

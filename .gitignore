@@ -12,3 +12,6 @@ desktop.ini
 .agents/
 CLAUDE.md
 ROADMAP.md
+
+# Записи боёв (FightRecorder)
+/logs/

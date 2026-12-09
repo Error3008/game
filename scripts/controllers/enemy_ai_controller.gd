@@ -24,6 +24,20 @@ signal technique_chosen(id: StringName, ideal: bool)
 signal chain_stopped(id: StringName)
 ## Погоня за дэшем цели: удар в откат её дэша (4.3). id — приём или &"" для обычной лёгкой.
 signal dash_punish_started(id: StringName)
+## Объяснение решения одной строкой (запись боя, FightRecorder). Шлётся, только если explain = true:
+## логику не меняет, кубики бросаются так же.
+signal decision(text: String)
+## Цель пинает в блок ИИ: read — профи прочитал и уходит (иначе стоит в блоке). Для тестов.
+signal kick_read(read: bool)
+## Цель начала подготовку (питьё, Заряд клинка): kind — &"heal" или id приёма; plan — &"strike" (успевает,
+## идёт бить), &"close" (не успевает — подходит), &"rush" (ошибка: рвётся, не прикинув время), &"none" (не заметил).
+signal prep_read(kind: StringName, plan: StringName)
+var explain: bool = false
+
+const THREAT_NAMES: Array[String] = ["обычный удар", "НЕБЛОКИРУЕМЫЙ", "Напролом (не прервать)", "Серия", "тяжёлая", "лёгкая"]
+const ACTION_NAMES: Array[String] = ["ничего", "уклон", "блок", "парирование", "уклон вбок", "уклон назад"]
+const STATE_NAMES: Array[String] = ["покой", "погоня", "бой", "подход к удару"]
+var _logged_state: State = State.IDLE
 
 # --- Targeting ---
 ## Группы, в которые должен входить вошедший в DetectionArea узел, чтобы стать целью.
@@ -128,18 +142,27 @@ var _mult_cache: Dictionary = {}
 @export var ideal_combat_dist_max: float = 3.2
 @export var lose_player_dist: float = 16.0
 
-## Контакт клинка — чуть позже открытия хитбокса (окно хитбокса начинается в windup_time).
-const PARRY_IMPACT_OFFSET: float = 0.05
 ## Доля окна парирования, которая приходится ДО момента удара (остаток — после).
-const PARRY_LEAD_FRACTION: float = 0.6
+const PARRY_LEAD_FRACTION: float = 0.5
 ## Множитель времени реакции у новобранца (профессионализм 0) и ветерана (1), между ними — линейно.
 const REACTION_MULT_NOVICE: float = 1.3
 const REACTION_MULT_EXPERT: float = 0.8
 ## Разброс (±с) начала окна парирования у новобранца и ветерана.
 const PARRY_JITTER_NOVICE: float = 0.08
 const PARRY_JITTER_EXPERT: float = 0.02
+## Уклон: за сколько до контакта начинать дэш (удар приходит в середину неуязвимости 0.04–0.32 с).
+const DODGE_LEAD: float = 0.18
+## Ошибка времени уклона (±с) у новичка и ветерана: поздно больше чем на ~0.14 с — удар до неуязвимости.
+const DODGE_JITTER_NOVICE: float = 0.3
+const DODGE_JITTER_EXPERT: float = 0.03
 ## Сколько ещё держать блок после последнего удара Серии (с).
 const SERIES_GUARD_TAIL: float = 0.3
+## Серия в блоке: стамины меньше, чем на столько ударов в блок, — пора уходить (иначе слом защиты).
+const SERIES_LOW_STAMINA_HITS: float = 2.0
+## Запас к досягаемости удара цели (м): не достанет, только если дальше досягаемости на столько (разброс замера, шаги).
+const REACH_MARGIN: float = 0.15
+## Надбавка к kick_reach в проверке попадания пинка (KickComponent._check_kick_hit).
+const KICK_HIT_EXTRA: float = 0.35
 ## Пауза перед наказанием после парирования (с): осознать успех и снять блок.
 const PUNISH_DELAY_MIN: float = 0.08
 const PUNISH_DELAY_MAX: float = 0.15
@@ -180,6 +203,15 @@ var _wait_for_opening: bool = false
 var _patience_left: float = 0.0
 var _heal_retreat_elapsed: float = 0.0
 var _heal_retry_timer: float = 0.0
+var _heal_retreat_start_dist: float = 0.0
+## Пинок по блоку цели: до следующего броска кубика (с). 0 — бросит при первой возможности.
+var _kick_reroll_left: float = 0.0
+const KICK_REROLL: float = 1.0
+## Отступление для питья: через сколько секунд проверить, что цель не идёт следом, и на сколько должна вырасти дистанция.
+const HEAL_GLUED_CHECK: float = 1.0
+const HEAL_GLUED_GAIN: float = 0.8
+## Пить в откат цели — только с этой дистанции (вплотную откат короче питья).
+const HEAL_WINDOW_DIST: float = 2.5
 
 # Pending reaction
 var is_dodge_pending: bool = false
@@ -193,9 +225,20 @@ var _current_threat: Threat = Threat.NORMAL
 var _ideal_this_swing: bool = false
 ## Держим блок, пока цель продолжает Серию (идеальный ответ на серию).
 var _series_guard: bool = false
+## Какой удар Серии (шаг 1 или 2, считая с 0) парировать по ритму; −1 — не пытается в этой цепочке.
+var _series_parry_step: int = -1
+## Пинок цели: решение по текущему пинку принято / ИИ уходит от него (блок опущен, не поднимает до конца пинка).
+var _kick_seen: bool = false
+var _kick_evading: bool = false
+## Решил, что текущий замах цели не достанет: стоит на месте до конца активной фазы, не защищаясь.
+var _watching_whiff: bool = false
 ## Наказание после своего парирования: пауза до удара и остаток окна (≤0 — нет наказания).
 var _punish_delay: float = 0.0
 var _punish_left: float = 0.0
+## Текущее наказание — ответ после принятого в блок удара (а не после парирования).
+var _counter_after_block: bool = false
+## Ответ после блока — только если цели осталось отката не меньше этого (с): наш лёгкий удар успеет.
+const BLOCK_COUNTER_MIN_RECOVERY: float = 0.6
 var current_orbit_movement: Vector2 = Vector2.ZERO
 
 # --- Модель противника (4.3, «читаемый ИИ») ---
@@ -209,8 +252,22 @@ var _dash_punish_left: float = 0.0
 const DASH_PUNISH_WINDOW: float = 1.0
 const DASH_PUNISH_GAIN: float = 2.0     ## шанс погони = прочитанная тяга к дэшам × это
 const DASH_PUNISH_SPEED: float = 5.0    ## м/с, как бег
+const DASH_PUNISH_MIN_TIME: float = 0.3 ## с: меньше этого остаётся от окна после своего удара — не гонится
 const DODGER_LIGHT_BIAS: float = 0.6    ## против любителя дэшей доля лёгких тянется к 1 на это × чтение
 const DODGER_CLOSE_IN: float = 0.25     ## против дэшей назад полоса дистанции короче на это × чтение
+
+# --- Удар в подготовку цели (питьё, Заряд клинка; 2026-12-08) ---
+var _prep_kind: StringName = &""        ## что цель готовит сейчас (для фронта начала)
+var _prep_elapsed: float = 0.0          ## сколько длится подготовка приёма (у питья своё время в HealComponent)
+var _prep_mode: StringName = &""        ## &"strike" / &"close" / пусто
+var _prep_delay: float = 0.0            ## задержка реакции перед рывком
+var _prep_strike: StringName = &"light"  ## чем бить: &"light" / &"heavy" / &"lunge"
+## Запас по времени: удар должен войти раньше эффекта (или конца подготовки) хотя бы на столько.
+const PREP_MARGIN: float = 0.05
+## Разгон до скорости бега (accel 8 до 5 м/с ≈ 0.6 с) съедает около этого времени пути.
+const PREP_ACCEL_LAG: float = 0.3
+## Досягаемость по стоящей цели — замеренная WeaponData.reach минус этот запас.
+const PREP_REACH_SAFETY: float = 0.15
 
 
 func _ready() -> void:
@@ -223,6 +280,59 @@ func _ready() -> void:
 	_plan_next_attack()
 	_setup_detection_area()
 	actor.hit_received.connect(_on_actor_hit_received)
+
+
+func _why(text: String) -> void:
+	if explain:
+		decision.emit(text)
+
+
+## Имя приёма для записи боя.
+func _tech_name(id: StringName) -> String:
+	if id == &"":
+		return "обычный удар"
+	var tc: TechniqueComponent = actor.technique_component if is_instance_valid(actor) else null
+	var data: TechniqueData = tc.equipped.get(id) if is_instance_valid(tc) else null
+	return data.display_name if data != null and data.display_name != "" else String(id)
+
+
+## Срез ситуации словами (что ИИ видит у цели) для записи боя.
+func _situation_text(s: AITechniqueChooser.Situation) -> String:
+	var parts: PackedStringArray = ["дист %.1f" % s.dist]
+	if s.target_blocking:
+		parts.append("цель в блоке")
+	if s.target_parrying:
+		parts.append("цель парирует")
+	if s.target_windup:
+		parts.append("цель замахивается")
+	elif s.target_attacking:
+		parts.append("цель бьёт")
+	if s.target_open:
+		parts.append("цель открыта")
+	if s.target_staggered:
+		parts.append("цель оглушена")
+	if s.target_dashing:
+		parts.append("цель в дэше")
+	if s.target_in_series:
+		parts.append("цель ведёт Серию")
+	parts.append("ст цели %d%%" % roundi(s.target_stamina * 100.0))
+	parts.append("своя ст %.0f" % s.own_stamina)
+	if s.self_blocking:
+		parts.append("сам в блоке")
+	if s.foe_blocks > 0.05 or s.foe_dodges_back > 0.05 or s.foe_parries > 0.05:
+		parts.append("читает: блок %.2f дэш назад %.2f парир %.2f" % [s.foe_blocks, s.foe_dodges_back, s.foe_parries])
+	return ", ".join(parts)
+
+
+## Почему атака начинается сейчас (после перезарядки).
+func _initiate_reason() -> String:
+	if not _wait_for_opening:
+		return "перезарядка прошла, бьёт первым"
+	if _target_open():
+		return "цель открылась (восстановление/оглушение/питьё) — терпеливый дождался"
+	if _target_winded():
+		return "цель выдохлась — терпеливый бьёт"
+	return "терпение кончилось (ждал окна %.0f с)" % initiative_patience
 
 
 ## Базовое значение параметра с учётом личности. Базы (@export) читаются вживую, кэшируются лишь множители.
@@ -264,6 +374,14 @@ func _plan_next_attack() -> void:
 	_patience_left = initiative_patience
 	_planned_technique = &""
 	_technique_rolled = false
+	if explain:
+		var why_light: String = "шанс лёгкой %.2f" % light_p
+		if dodges > 0.0:
+			why_light += " (поднят: читает дэши %.2f)" % dodges
+		_why("план след. удара: %s (%s); %s" % [
+			"лёгкая" if _planned_light else "тяжёлая", why_light,
+			("ждёт окна у цели до %.0f с (инициатива %.2f)" % [initiative_patience, ini]) if _wait_for_opening
+			else "начнёт сам"])
 
 
 ## Можно ли начинать атаку сейчас: инициативный — всегда, терпеливый — в окно цели или когда кончилось терпение.
@@ -299,6 +417,7 @@ func _target_open() -> bool:
 ## Запускает паузу до следующей атаки и планирует её тип.
 func _start_attack_cooldown() -> void:
 	attack_cooldown_timer = _roll_scaled(AIParams.ATTACK_COOLDOWN, attack_cooldown_min, attack_cooldown_max)
+	_why("перезарядка атаки %.1f с" % attack_cooldown_timer)
 	_plan_next_attack()
 
 
@@ -314,6 +433,22 @@ func _use_light_attack() -> bool:
 	return false
 
 
+## Цель свободна (ничего не делает, не в блоке), хватает стамины на лёгкую и достаёт ею —
+## значит, перебьёт замах нашей тяжёлой своей лёгкой.
+func _target_can_outspeed(dist: float) -> bool:
+	var t := target as CombatCharacter3D
+	if t == null:
+		return false
+	if t.is_attacking or t.is_staggered or t.is_healing or t.is_dashing or t.is_kicking or t.is_blocking():
+		return false
+	var atk: MeleeAttackComponent = t.attack_component
+	if not is_instance_valid(atk) or not is_instance_valid(atk.light_weapon_data):
+		return false
+	if is_instance_valid(t.stamina_component) and not t.stamina_component.can_afford(atk.light_weapon_data.stamina_cost):
+		return false
+	return dist <= atk.light_weapon_data.reach + REACH_MARGIN
+
+
 func _has_light_weapon() -> bool:
 	return is_instance_valid(actor.attack_component) and is_instance_valid(actor.attack_component.light_weapon_data)
 
@@ -325,11 +460,19 @@ func _planned_strike_reach() -> float:
 	return light_strike_reach if _use_light_attack() else strike_effective_reach
 
 
-func _execute_planned_attack() -> bool:
+func _execute_planned_attack(reason: String = "") -> bool:
+	var dist: float = _flat_dist_to_target()
+	# Атака из блока стала бы парированием (cmd_attack в блоке = cmd_parry): сначала опустить блок.
+	if actor.is_blocking():
+		actor.cmd_block_release()
+		block_hold_timer = 0.0
+		if actor.is_blocking():
+			return false # окно парирования / штраф — блок сейчас не опустить
 	if _planned_technique != &"":
 		var id := _planned_technique
 		_planned_technique = &""
 		if actor.cmd_technique(id):
+			_why("АТАКА приёмом %s, дист %.1f — %s" % [_tech_name(id), dist, reason])
 			var data: TechniqueData = actor.technique_component.equipped.get(id)
 			_chain_technique = id if data != null and data.attacks.size() > 1 else &""
 			_chain_misread = AITechniqueChooser.misread(_skill())
@@ -340,7 +483,31 @@ func _execute_planned_attack() -> bool:
 					_feint_misread[c] = AITechniqueChooser.misread(_skill())
 			return true
 		# Приём стал недоступен (откат, запал) — обычный удар.
-	if _use_light_attack():
+		_why("приём %s не начался (откат/запал/стамина) → обычный удар" % _tech_name(id))
+	var light: bool = _use_light_attack()
+	var outspeed: bool = false
+	if not light and can_light_attack and _has_light_weapon() and _target_can_outspeed(dist):
+		# Тяжёлая в упор против свободной цели — её лёгкая быстрее и сбивает замах (2026-12-09).
+		var trade_roll: float = randf()
+		if trade_roll < _skill():
+			light = true
+			outspeed = true
+			_why("тяжёлую не начал: цель свободна на %.1f м и перебьёт лёгкой — бьёт лёгкой (бросок %.2f < умение %.2f)" % [
+				dist, trade_roll, _skill()])
+		else:
+			_why("тяжёлая в свободную цель на %.1f м — не заметил, что лёгкая её перебьёт (бросок %.2f ≥ умение %.2f)" % [
+				dist, trade_roll, _skill()])
+	if explain:
+		var kind: String = "тяжёлая"
+		if light:
+			if _planned_light:
+				kind = "лёгкая"
+			elif outspeed:
+				kind = "лёгкая (вместо тяжёлой: цель перебила бы)"
+			else:
+				kind = "лёгкая (на тяжёлую не хватает стамины)"
+		_why("АТАКА: %s, дист %.1f — %s" % [kind, dist, reason])
+	if light:
 		return actor.cmd_attack_light()
 	return actor.cmd_attack()
 
@@ -439,11 +606,16 @@ func _process_block_action() -> bool:
 	if data == null or not tc.can_use(data.id):
 		return false
 	if _block_action_plan == 0:
-		if randf() >= _p(AIParams.TECHNIQUE_CHANCE, technique_chance):
+		var chance: float = _p(AIParams.TECHNIQUE_CHANCE, technique_chance)
+		var roll: float = randf()
+		if roll >= chance:
 			_block_action_plan = 3
+			_why("в блоке: %s в этом блоке не будет (бросок %.2f ≥ шанс приёма %.2f)" % [_tech_name(data.id), roll, chance])
 		else:
 			_block_action_plan = 1
 			_block_misread = AITechniqueChooser.misread(_skill())
+			_why("в блоке: готов к %s, ждёт момента (бросок %.2f < шанс %.2f, ошибка оценки %+.2f)" % [
+				_tech_name(data.id), roll, chance, _block_misread])
 	if _block_action_plan == 3:
 		return false
 	var s := _situation(_flat_dist_to_target())
@@ -453,6 +625,9 @@ func _process_block_action() -> bool:
 	if u + _block_misread <= AITechniqueChooser.ACT_THRESHOLD:
 		return false
 	if actor.cmd_technique(data.id):
+		_why("%s из блока: оценка %.2f %+.2f ошибка > порог %.2f (%s) [%s]" % [
+			_tech_name(data.id), u, _block_misread, AITechniqueChooser.ACT_THRESHOLD,
+			"уместно" if u > AITechniqueChooser.ACT_THRESHOLD else "ОШИБКА оценки", _situation_text(s)])
 		technique_chosen.emit(data.id, u > AITechniqueChooser.ACT_THRESHOLD)
 		_block_action_plan = 3
 		return true
@@ -472,11 +647,22 @@ func _roll_technique(dist: float) -> void:
 	var candidates := _technique_candidates()
 	if candidates.is_empty():
 		return
-	if randf() >= _p(AIParams.TECHNIQUE_CHANCE, technique_chance):
+	var chance: float = _p(AIParams.TECHNIQUE_CHANCE, technique_chance)
+	var roll: float = randf()
+	if roll >= chance:
+		_why("приём школы в этот раз не берёт (бросок %.2f ≥ шанс %.2f) → обычный удар" % [roll, chance])
 		return
 	var s := _situation(dist)
 	_planned_technique = technique_chooser.pick(candidates, s, _skill())
-	_planned_ideal = _planned_technique == technique_chooser.best(candidates, s)
+	var best_id: StringName = technique_chooser.best(candidates, s)
+	_planned_ideal = _planned_technique == best_id
+	if explain:
+		var opts: PackedStringArray = []
+		for row: Array in technique_chooser.last_scores:
+			opts.append("%s %.2f%+.2f" % [_tech_name(row[0]), row[1], row[2]])
+		_why("выбор приёма [%s]: %s → %s%s" % [
+			_situation_text(s), ", ".join(opts), _tech_name(_planned_technique),
+			"" if _planned_ideal else " (ОШИБКА оценки: лучшим было %s)" % _tech_name(best_id)])
 	if _planned_technique != &"":
 		technique_chosen.emit(_planned_technique, _planned_ideal)
 
@@ -497,8 +683,12 @@ func _process_chain() -> bool:
 	if not tc.chain_pending():
 		_chain_technique = &""
 		return false
-	var stop: float = AITechniqueChooser.chain_stop_score(_situation(_flat_dist_to_target()))
+	var cs := _situation(_flat_dist_to_target())
+	var stop: float = AITechniqueChooser.chain_stop_score(cs)
 	if stop + _chain_misread > AITechniqueChooser.ACT_THRESHOLD:
+		_why("обрывает %s: оценка обрыва %.2f %+.2f ошибка (%s) [%s]" % [
+			_tech_name(_chain_technique), stop, _chain_misread,
+			"свежий блок цели" if stop > 0.0 else "ОШИБКА: без повода", _situation_text(cs)])
 		chain_stopped.emit(_chain_technique)
 		_chain_technique = &""
 		return false
@@ -528,6 +718,13 @@ func _process_feint() -> void:
 		if v > top:
 			top = v
 			choice = c
+	if choice != &"" and explain:
+		var opts: PackedStringArray = []
+		for c: StringName in FEINT_CHOICES:
+			opts.append("%s %.2f%+.2f" % [c, scores.get(c, 0.0), float(_feint_misread.get(c, 0.0))])
+		var right: bool = float(scores.get(choice, 0.0)) > 0.0
+		_why("Финт → %s: %s%s [%s]" % [choice, ", ".join(opts), "" if right else " (ОШИБКА оценки)",
+			_situation_text(_situation(_flat_dist_to_target()))])
 	if choice == FEINT_BLUFF:
 		_feint_bluff = true  # молчим — пауза кончится блефом
 	elif choice != &"":
@@ -552,7 +749,9 @@ func _feint_scores(tc: TechniqueComponent) -> Dictionary:
 
 ## Хочет ли ИИ сейчас лечиться: HP ниже порога, есть заряд, нет паузы после неудачного отступления.
 func _wants_heal() -> bool:
-	if is_dummy or not can_heal_self or _heal_retry_timer > 0.0:
+	if is_dummy or not can_heal_self:
+		return false
+	if _heal_retry_timer > 0.0 and _heal_window(_flat_dist_to_target()) == "":
 		return false
 	var hc: HealComponent = actor.heal_component
 	if not is_instance_valid(hc) or not hc.can_heal():
@@ -562,19 +761,50 @@ func _wants_heal() -> bool:
 	return actor.current_health / actor.max_health < _p(AIParams.HEAL_HP_THRESHOLD, heal_hp_threshold)
 
 
+## Окно для питья рядом с целью: она оглушена (любая дистанция) или в откате удара/пинка/питья на ≥ HEAL_WINDOW_DIST.
+## Пустая строка — окна нет.
+func _heal_window(dist: float) -> String:
+	var t := target as CombatCharacter3D
+	if t == null:
+		return ""
+	if t.is_staggered:
+		return "цель оглушена — пьёт, пока она не может ответить"
+	if dist >= HEAL_WINDOW_DIST and _target_open():
+		return "цель в откате на %.1f м — успеет глотнуть" % dist
+	return ""
+
+
 ## Лечение: питьё на безопасной дистанции, иначе отступление. true = кадр занят лечением.
 func _process_heal(dist: float, delta: float) -> bool:
 	if not _wants_heal():
 		_heal_retreat_elapsed = 0.0
 		return false
+	# Блок-реакция на удар цели важнее отступления: не опускать его, пока держится.
+	if actor.is_blocking() and (block_hold_timer > 0.0 or _series_guard):
+		return true
 	if actor.is_blocking():
 		actor.cmd_block_release()
-	if dist >= _p(AIParams.HEAL_SAFE_DISTANCE, heal_safe_distance):
+	var safe: float = _p(AIParams.HEAL_SAFE_DISTANCE, heal_safe_distance)
+	var hp_text: String = "HP %d%% < порог %d%%" % [roundi(actor.current_health / actor.max_health * 100.0),
+		roundi(_p(AIParams.HEAL_HP_THRESHOLD, heal_hp_threshold) * 100.0)]
+	var window: String = _heal_window(dist)
+	if dist >= safe or window != "":
 		_heal_retreat_elapsed = 0.0
-		return actor.cmd_heal()
+		var drank: bool = actor.cmd_heal()
+		if drank:
+			_why("пьёт флягу: %s, %s" % [hp_text, window if window != "" else "цель на %.1f м ≥ %.1f" % [dist, safe]])
+		return drank
+	if _heal_retreat_elapsed == 0.0:
+		_heal_retreat_start_dist = dist
+		_why("хочет пить (%s), цель близко %.1f < %.1f м — отступает (до %.1f с)" % [hp_text, dist, safe, heal_retreat_timeout])
 	_heal_retreat_elapsed += delta
-	if _heal_retreat_elapsed > heal_retreat_timeout:
-		# Оторваться не вышло: деремся дальше, повторим попытку позже.
+	# Цель идёт следом (за секунду дистанция почти не выросла) — оторваться не выйдет, ждать нечего.
+	var glued: bool = _heal_retreat_elapsed > HEAL_GLUED_CHECK and dist < _heal_retreat_start_dist + HEAL_GLUED_GAIN
+	if _heal_retreat_elapsed > heal_retreat_timeout or glued:
+		# Оторваться не вышло: деремся дальше, повторим попытку позже (или выпьем в окно цели).
+		_why("оторваться для питья не вышло (%s) — дерётся, снова попробует через %.0f с или в окно цели" % [
+			"цель идёт следом: %.1f → %.1f м" % [_heal_retreat_start_dist, dist] if glued else "%.1f с" % heal_retreat_timeout,
+			heal_retry_delay])
 		_heal_retreat_elapsed = 0.0
 		_heal_retry_timer = heal_retry_delay
 		return false
@@ -600,8 +830,11 @@ func _physics_process(delta: float) -> void:
 
 	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking or actor.is_healing \
 			or actor.is_using_technique:
+		if is_defense_pending or is_dodge_pending:
+			_why("реакция (%s) сорвалась: сам занят — %s" % [ACTION_NAMES[pending_defense_action], _busy_text()])
 		is_dodge_pending = false
 		is_defense_pending = false
+		_track_state()
 		return
 
 	if _process_chain():
@@ -609,6 +842,10 @@ func _physics_process(delta: float) -> void:
 
 	if _heal_retry_timer > 0.0:
 		_heal_retry_timer -= delta
+
+	# Перезарядка атаки тикает в любом режиме (отступление, погоня, реакции), а не только в обычном кругу.
+	if attack_cooldown_timer > 0.0:
+		attack_cooldown_timer -= delta
 
 	if dodge_cooldown_timer > 0.0:
 		dodge_cooldown_timer -= delta
@@ -622,6 +859,10 @@ func _physics_process(delta: float) -> void:
 
 	# Погоня за дэшем цели: удар в её откат
 	if _process_dash_punish():
+		return
+
+	# Цель пьёт или заряжает клинок: удар в подготовку (или подойти, если не успеть)
+	if _process_prep_punish():
 		return
 
 	# Серия: держим блок, пока цель продолжает цепочку
@@ -659,6 +900,11 @@ func _physics_process(delta: float) -> void:
 			if not is_dummy and not actor.is_dashing and not actor.is_staggered and not actor.is_kicking:
 				_execute_random_dodge()
 
+	# Пинок цели в блок: профи опускает блок и уходит (пинок ломает любой блок)
+	if _process_kick_reaction():
+		_track_state()
+		return
+
 	# Validate target
 	if is_instance_valid(target):
 		if not target.is_inside_tree() or (target.has_method("is_alive") and not target.is_alive()):
@@ -676,6 +922,31 @@ func _physics_process(delta: float) -> void:
 			_process_combat(delta)
 		State.ATTACK_APPROACH:
 			_process_attack_approach(delta)
+	_track_state()
+
+
+## Запись боя: смена режима ИИ.
+func _track_state() -> void:
+	if current_state == _logged_state:
+		return
+	_why("режим: %s → %s" % [STATE_NAMES[_logged_state], STATE_NAMES[current_state]])
+	_logged_state = current_state
+
+
+func _busy_text() -> String:
+	if actor.is_staggered:
+		return "оглушён"
+	if actor.is_dashing:
+		return "в дэше"
+	if actor.is_using_technique:
+		return "исполняет приём"
+	if actor.is_attacking:
+		return "в своей атаке"
+	if actor.is_kicking:
+		return "пинает"
+	if actor.is_healing:
+		return "пьёт"
+	return "?"
 
 
 func _process_idle(_delta: float) -> void:
@@ -732,21 +1003,34 @@ func _process_combat(delta: float) -> void:
 			actor.cmd_block_start()
 		return
 
-	# Counter-kick against turtling player holding block
-	if not is_dummy and can_kick and kick_cooldown_timer <= 0.0 and dist <= kick_trigger_dist:
-		var is_player_blocking: bool = false
-		if target.has_method("is_blocking"):
-			is_player_blocking = target.is_blocking()
-		elif "defense_component" in target and is_instance_valid(target.defense_component):
-			is_player_blocking = target.defense_component.is_blocking()
-
-		if is_player_blocking and not actor.is_attacking and not actor.is_kicking:
-			if randf() <= _p(AIParams.KICK_CHANCE, kick_chance_on_blocking_player):
-				if actor.is_blocking():
-					actor.cmd_block_release()
-				actor.cmd_kick()
-				kick_cooldown_timer = _roll_scaled(AIParams.KICK_COOLDOWN, kick_cooldown_min, kick_cooldown_max)
-				return
+	# Counter-kick against turtling player holding block.
+	# Кубик — один раз на эпизод блока цели (и снова каждые KICK_REROLL с, если она так и стоит), а не каждый кадр.
+	var is_player_blocking: bool = false
+	if target.has_method("is_blocking"):
+		is_player_blocking = target.is_blocking()
+	elif "defense_component" in target and is_instance_valid(target.defense_component):
+		is_player_blocking = target.defense_component.is_blocking()
+	if not is_player_blocking:
+		_kick_reroll_left = 0.0
+	elif _kick_reroll_left > 0.0:
+		_kick_reroll_left -= delta
+	if not is_dummy and can_kick and kick_cooldown_timer <= 0.0 and dist <= kick_trigger_dist \
+			and is_player_blocking and _kick_reroll_left <= 0.0 and not actor.is_attacking and not actor.is_kicking:
+		_kick_reroll_left = KICK_REROLL
+		var kick_roll: float = randf()
+		var kick_p: float = _p(AIParams.KICK_CHANCE, kick_chance_on_blocking_player)
+		if kick_roll > kick_p:
+			_why("цель в блоке на %.1f м — пинать не стал (бросок %.2f > шанс %.2f), снова решит через %.1f с" % [
+				dist, kick_roll, kick_p, KICK_REROLL])
+		else:
+			if actor.is_blocking():
+				actor.cmd_block_release()
+			var kick_cd: float = _roll_scaled(AIParams.KICK_COOLDOWN, kick_cooldown_min, kick_cooldown_max)
+			_why("ПИНОК: цель в блоке на %.1f м ≤ %.1f (бросок %.2f ≤ шанс %.2f), следующий не раньше %.1f с" % [
+				dist, kick_trigger_dist, kick_roll, kick_p, kick_cd])
+			actor.cmd_kick()
+			kick_cooldown_timer = kick_cd
+			return
 
 	# Dodge / block reaction check
 	if _check_dodge_reaction(dist):
@@ -757,7 +1041,6 @@ func _process_combat(delta: float) -> void:
 		return
 
 	# Attack decision
-	attack_cooldown_timer -= delta
 	if attack_cooldown_timer <= 0.0 and not _holding_attack() and (is_dummy or _ready_to_initiate(delta)):
 		if is_dummy:
 			if dummy_can_attack and not actor.is_attacking:
@@ -767,11 +1050,14 @@ func _process_combat(delta: float) -> void:
 		else:
 			if dist <= _planned_strike_reach():
 				if not actor.is_attacking:
-					_execute_planned_attack()
+					_execute_planned_attack(_initiate_reason())
 					_start_attack_cooldown()
 					combat_action_timer = randf_range(0.8, 1.8)
 				return
 			elif dist <= _approach_start_dist():
+				if explain: _why("идёт на удар: дист %.1f > досягаемость %.1f (%s) — %s" % [
+					dist, _planned_strike_reach(), _tech_name(_planned_technique) if _planned_technique != &"" else
+					("лёгкая" if _use_light_attack() else "тяжёлая"), _initiate_reason()])
 				current_state = State.ATTACK_APPROACH
 				approach_time_elapsed = 0.0
 				return
@@ -797,6 +1083,7 @@ func _pick_new_orbit_action() -> void:
 	if actor.is_blocking() and not (is_dummy and dummy_always_block):
 		if actor.stamina_component and actor.stamina_component.current_stamina < _block_drop_stamina_threshold():
 			actor.cmd_block_release()
+			_why("опускает блок: стамина %.0f < %.0f" % [actor.stamina_component.current_stamina, _block_drop_stamina_threshold()])
 
 	var roll := randf()
 	if roll < 0.4:
@@ -811,8 +1098,10 @@ func _pick_new_orbit_action() -> void:
 
 	# Tactical blocking while maneuvering in combat
 	if not is_dummy and can_block and randf() <= _p(AIParams.TACTICAL_BLOCK_CHANCE, tactical_block_chance) and not actor.is_blocking():
+		var hold: float = randf_range(block_duration_min, block_duration_max)
+		_why("тактический блок на %.1f с при манёвре (шанс %.2f)" % [hold, _p(AIParams.TACTICAL_BLOCK_CHANCE, tactical_block_chance)])
 		actor.cmd_block_start()
-		block_hold_timer = randf_range(block_duration_min, block_duration_max)
+		block_hold_timer = hold
 
 
 ## Ниже этого уровня стамины ИИ опускает блок. 20/35 от ЭФФЕКТИВНОЙ цены блока:
@@ -841,19 +1130,21 @@ func _process_attack_approach(delta: float) -> void:
 
 	# Передумал атаковать: надо лечиться (COMBAT сам отступит и выпьет)
 	if _wants_heal():
+		_why("передумал бить: надо лечиться")
 		current_state = State.COMBAT
 		return
 
 	approach_time_elapsed += delta
 
 	if dist <= _planned_strike_reach() and not _holding_attack():
-		_execute_planned_attack()
+		_execute_planned_attack("дошёл за %.1f с" % approach_time_elapsed)
 		current_state = State.COMBAT
 		_start_attack_cooldown()
 		combat_action_timer = randf_range(0.8, 1.8)
 		return
 
 	if approach_time_elapsed >= attack_approach_timeout:
+		_why("не дотянулся за %.1f с (цель отходит, дист %.1f) — отменил удар" % [attack_approach_timeout, dist])
 		current_state = State.COMBAT
 		attack_cooldown_timer = randf_range(1.0, 2.0)
 		_plan_next_attack()
@@ -873,12 +1164,34 @@ func _check_dodge_reaction(dist: float) -> bool:
 	if not target_attacking:
 		_has_reacted_to_attack = false
 		_ideal_this_swing = false
+		_watching_whiff = false
 		return false
 
-	# Серия: уже стоим в блоке до её конца — на следующие удары не дёргаемся
+	# Серия: уже стоим в блоке до её конца — на следующие удары Серии не дёргаемся.
+	# Но новая угроза (выпад, Напролом, обычный удар после Серии) — это новый замах: реагируем заново.
 	if _series_guard and actor.is_blocking():
-		_has_reacted_to_attack = true
-		return true
+		if _target_in_series():
+			if not _has_reacted_to_attack:
+				_has_reacted_to_attack = true
+				_series_guard_swing()
+			return true
+		_series_guard = false
+		_has_reacted_to_attack = false
+		_why("Серия кончилась, а цель бьёт снова — снимает «блок до конца Серии», реагирует заново")
+
+	# Решил, что удар не достанет: стоит и смотрит (не шагает под клинок) до конца активной фазы.
+	if _watching_whiff:
+		if not _target_swing_dangerous():
+			_watching_whiff = false # цель в откате — дальше обычная логика (окно для удара)
+			return false
+		# Перепроверка только в замахе: в активной фазе выпад уже сократил дистанцию, а досягаемость — от старта.
+		if _target_in_windup() and _swing_reaches(dist):
+			_watching_whiff = false
+			_has_reacted_to_attack = false
+			_why("замах всё-таки достаёт (дист %.1f м) — реагирует" % dist)
+		else:
+			actor.cmd_combat_move(0.0, 0.0)
+			return true
 
 	if _has_reacted_to_attack:
 		return false
@@ -887,18 +1200,62 @@ func _check_dodge_reaction(dist: float) -> bool:
 	if dist > dodge_trigger_distance:
 		return false
 
+	# Замах уже отработал (попал по нам или прошёл активную фазу) — например, ИИ увидел его только
+	# после выхода из hit-react. Защищаться не от чего: уклон/блок были бы впустую (2026-12-09).
+	if _target_swing_spent():
+		_has_reacted_to_attack = true
+		return false
+
 	_has_reacted_to_attack = true
+	# Удар не долетит: профи видит это (шанс — умение) и не тратит парирование/уклон впустую.
+	if not _swing_reaches(dist):
+		var reach_roll: float = randf()
+		if reach_roll < _skill():
+			_watching_whiff = true
+			_why("видит замах на %.1f м: не достанет (досягаемость %.1f) — не дёргается, стоит (бросок %.2f < умение %.2f)" % [
+				dist, _target_reach(), reach_roll, _skill()])
+			actor.cmd_combat_move(0.0, 0.0)
+			return true
+		_why("замах на %.1f м не достанет (досягаемость %.1f), но не прочитал дистанцию (бросок %.2f ≥ умение %.2f)" % [
+			dist, _target_reach(), reach_roll, _skill()])
 	_current_threat = _classify_threat()
-	_ideal_this_swing = _current_threat != Threat.NORMAL and randf() < _skill()
+	var skill_roll: float = randf() if _current_threat != Threat.NORMAL else -1.0
+	_ideal_this_swing = skill_roll >= 0.0 and skill_roll < _skill()
 	var delay := _roll_reaction_delay()
 	var action: int = _ideal_action(_current_threat) if _ideal_this_swing else _habit_action()
 	defense_reaction.emit(_current_threat, _ideal_this_swing, action)
-	if action == 0:
-		return false
+	var dodge_off: float = 0.0
 	if action == 3:
 		delay = maxf(delay, _parry_start_delay())
+	elif action == 1 or action == 4:
+		# Уклон под удар: удар должен прийти в середину неуязвимости. Новичок уходит так же часто,
+		# но ошибается по времени (рано — дэш впустую, поздно — удар приходит до неуязвимости).
+		var to_impact: float = _time_to_impact()
+		if to_impact >= 0.0:
+			var jitter: float = lerpf(DODGE_JITTER_NOVICE, DODGE_JITTER_EXPERT, _skill())
+			dodge_off = randf_range(-jitter, jitter)
+			delay = maxf(delay, to_impact - DODGE_LEAD + dodge_off)
+	if explain:
+		var how: String
+		if skill_roll < 0.0:
+			how = "неизвестный удар → по привычке"
+		elif _ideal_this_swing:
+			how = "ИДЕАЛЬНЫЙ ответ (бросок %.2f < умение %.2f)" % [skill_roll, _skill()]
+		else:
+			how = "ошибся → по привычке (бросок %.2f ≥ умение %.2f; шансы уклон %.2f, блок %.2f, из них парир %.2f)" % [
+				skill_roll, _skill(), _p(AIParams.DODGE_CHANCE, dodge_chance), _p(AIParams.BLOCK_CHANCE, block_chance),
+				_p(AIParams.PARRY_CHANCE, parry_chance)]
+		var timing: String = ""
+		if (action == 1 or action == 4) and absf(dodge_off) > 0.005:
+			timing = " (%s на %.2f с)" % ["раньше" if dodge_off < 0.0 else "позже", absf(dodge_off)]
+		_why("видит замах: %s%s на %.1f м — %s → %s%s%s" % [THREAT_NAMES[_current_threat],
+			" (клинок заряжен)" if _target_charged() else "", dist, how, ACTION_NAMES[action],
+			(" через %.2f с" % delay) if action != 0 else "", timing])
+	if action == 0:
+		return false
 	if action == 2 and _current_threat == Threat.SERIES and _ideal_this_swing:
 		_series_guard = true
+		_plan_series_parry(_series_step())
 	pending_defense_action = action
 	if delay <= 0.001:
 		_execute_pending_defense()
@@ -939,6 +1296,231 @@ func _target_in_series() -> bool:
 	return cur != null and cur.attacks.size() > 1
 
 
+## Шаг текущего удара Серии у цели (0, 1, 2); −1 — не знаем.
+func _series_step() -> int:
+	if not ("technique_component" in target) or not is_instance_valid(target.technique_component):
+		return -1
+	return target.technique_component.current_step()
+
+
+## Ритм Серии предсказуем: профи решает парировать один из следующих ударов (2-й или 3-й), шанс = умение.
+## Новичок просто стоит в блоке до конца.
+func _plan_series_parry(cur_step: int) -> void:
+	_series_parry_step = -1
+	if not can_block or cur_step < 0 or cur_step >= 2:
+		return
+	var roll: float = randf()
+	if roll >= _skill():
+		_why("Серия: стоит в блоке до конца (бросок %.2f ≥ умение %.2f — ритм не ловит)" % [roll, _skill()])
+		return
+	_series_parry_step = randi_range(cur_step + 1, 2)
+	_why("Серия: ловит ритм — спарирует удар %d/3 (бросок %.2f < умение %.2f)" % [_series_parry_step + 1, roll, _skill()])
+
+
+## Цена блока одного удара цели для себя (как в DefenseComponent: броня режет её пропорционально).
+func _block_cost_of(w: WeaponData) -> float:
+	var cost: float = actor.stat(StatKeys.BLOCK_STAMINA_COST)
+	var base_cost: float = actor.stats.block_impact_stamina_cost if actor.stats != null else 0.0
+	if w != null and w.block_stamina_damage >= 0.0 and base_cost > 0.0:
+		cost *= w.block_stamina_damage / base_cost
+	return cost
+
+
+## Новый удар Серии, а ИИ уже держит блок: не хватит стамины — уйти дэшем назад (заметить — умение),
+## иначе парировать запланированный удар по ритму.
+func _series_guard_swing() -> void:
+	var step: int = _series_step()
+	if step == 0:
+		_plan_series_parry(0) # цель начала Серию заново
+	elif _series_parry_step >= 0 and step > _series_parry_step:
+		# Запланированный удар проскочил незамеченным (начался, пока блок ещё поднимался) — план на этот удар.
+		_why("Серия: удар %d/3 проскочил мимо плана — парирует этот, %d/3" % [_series_parry_step + 1, step + 1])
+		_series_parry_step = step
+	# Удар не долетит: парирование ушло бы в пустоту (штраф 0.4 с), дэш — зря. Стоит в блоке, план парирования — на следующий.
+	var dist: float = _flat_dist_to_target()
+	if not _swing_reaches(dist):
+		var reach_roll: float = randf()
+		if reach_roll < _skill():
+			if step >= 0 and step == _series_parry_step:
+				_series_parry_step = step + 1 if step < 2 else -1
+			_why("Серия: удар %d/3 на %.1f м не достанет (досягаемость %.1f) — не тратит парирование/дэш (бросок %.2f < умение %.2f)" % [
+				step + 1, dist, _target_reach(), reach_roll, _skill()])
+			return
+	var w: WeaponData = target.get_current_attack_profile() if target.has_method("get_current_attack_profile") else null
+	var cost: float = _block_cost_of(w)
+	var st: float = actor.stamina_component.current_stamina if is_instance_valid(actor.stamina_component) else INF
+	# Уходить, пока дэш ещё по карману: стамины меньше чем на 2 удара в блок или на дэш после ещё одного удара.
+	var dash_cost: float = actor.stat(StatKeys.DASH_STAMINA_COST)
+	var low: float = maxf(cost * SERIES_LOW_STAMINA_HITS, dash_cost + cost)
+	if st < low:
+		var roll: float = randf()
+		if roll < _skill() and _can_dash_now():
+			_why("Серия: стамины %.0f < %.0f (удар в блок %.0f, дэш %.0f) — заметил (бросок %.2f < умение %.2f), уходит дэшем назад" % [
+				st, low, cost, dash_cost, roll, _skill()])
+			var to_impact: float = _time_to_impact()
+			var jitter: float = lerpf(DODGE_JITTER_NOVICE, DODGE_JITTER_EXPERT, _skill())
+			var delay: float = maxf(0.0, to_impact - DODGE_LEAD + randf_range(-jitter, jitter)) if to_impact >= 0.0 else 0.0
+			_schedule_defense(5, delay)
+			return
+		if roll < _skill() and step >= 0:
+			# Дэша нет, а блок скоро сломают: парирование бесплатно и даёт стамину — лучший ответ.
+			_why("Серия: стамины %.0f < %.0f (удар в блок %.0f, дэш %.0f), дэш недоступен — парирует удар %d/3 вместо блока" % [
+				st, low, cost, dash_cost, step + 1])
+			_series_parry_step = step
+		else:
+			_why("Серия: стамины %.0f < %.0f (удар в блок %.0f, дэш %.0f) — не заметил (бросок %.2f ≥ умение %.2f), стоит в блоке" % [
+				st, low, cost, dash_cost, roll, _skill()])
+	if step >= 0 and step == _series_parry_step:
+		# 2-й удар не поймал (не долетел, окно мимо) — Серия идёт дальше: ловит 3-й с тем же шансом умения.
+		_series_parry_step = 2 if step == 1 and randf() < _skill() else -1
+		# Прошлое парирование ушло в пустоту (удар не долетел) — окно откроется только после штрафа.
+		var delay_p: float = maxf(_parry_start_delay(), _parry_busy_left() + 0.02)
+		_why("Серия: удар %d/3 на %.1f м — парирует по ритму через %.2f с" % [step + 1, _flat_dist_to_target(), delay_p])
+		_schedule_defense(3, delay_p)
+
+
+## Досягаемость текущего удара цели (WeaponData.reach; INF — не знаем, считаем, что достанет).
+func _target_reach() -> float:
+	if not is_instance_valid(target) or not target.has_method("get_current_attack_profile"):
+		return INF
+	var w: WeaponData = target.get_current_attack_profile()
+	return w.reach if w != null else INF
+
+
+## Долетит ли текущий удар цели: дистанция минус докат цели по инерции (в замахе она тормозит с decel)
+## против досягаемости удара с запасом REACH_MARGIN. Своё движение не учитывается: решив «не достанет», ИИ стоит.
+func _swing_reaches(dist: float) -> bool:
+	var reach: float = _target_reach()
+	if reach == INF:
+		return true
+	var slide: float = 0.0
+	if target is CharacterBody3D and "stats" in target and target.stats != null and target.stats.decel > 0.0:
+		var to_me: Vector3 = actor.global_position - target.global_position
+		to_me.y = 0.0
+		var v: Vector3 = (target as CharacterBody3D).velocity
+		v.y = 0.0
+		if to_me.length() > 0.01:
+			slide = maxf(0.0, v.dot(to_me.normalized())) / target.stats.decel
+	return dist - slide <= reach + REACH_MARGIN
+
+
+## Замах цели ещё опасен: идёт замах или активная фаза (не откат).
+func _target_swing_dangerous() -> bool:
+	if not is_instance_valid(target) or not ("attack_component" in target):
+		return false
+	var atk: MeleeAttackComponent = target.attack_component
+	if not is_instance_valid(atk) or not atk.is_attacking or not is_instance_valid(atk.weapon_data):
+		return false
+	return atk.attack_time_elapsed < atk.weapon_data.active_end_time
+
+
+## Текущий замах цели больше не опасен: уже попал по ИИ или вышел из активной фазы.
+func _target_swing_spent() -> bool:
+	if not is_instance_valid(target) or not ("attack_component" in target):
+		return false
+	var atk: MeleeAttackComponent = target.attack_component
+	if not is_instance_valid(atk) or not atk.is_attacking:
+		return false
+	if not _target_swing_dangerous():
+		return true
+	# hit_targets очищается при включении хитбокса: в замахе там ещё цели прошлого удара.
+	return not _target_in_windup() and is_instance_valid(atk.weapon_hitbox) \
+		and actor in atk.weapon_hitbox.hit_targets
+
+
+func _target_in_windup() -> bool:
+	if not is_instance_valid(target) or not ("attack_component" in target):
+		return false
+	var atk: MeleeAttackComponent = target.attack_component
+	return is_instance_valid(atk) and atk.is_attacking and is_instance_valid(atk.weapon_data) \
+		and atk.attack_time_elapsed < atk.weapon_data.windup_time
+
+
+## Пинок цели. Опасен только блоку: ломает любой блок (стамина 0, оглушение 1.5 с), а по открытому — лишь 10 урона.
+## Профи (шанс — умение) видит замах пинка и опускает блок: дэш назад под контакт, дэша нет — шаг назад без блока.
+## Новичок так и стоит в блоке. Решение одно на пинок; пока цель пинает после решения уйти — блок не поднимает.
+## Возвращает true, пока ИИ уходит от пинка (остальная логика кадра пропускается).
+func _process_kick_reaction() -> bool:
+	if is_dummy or not is_instance_valid(target) or not ("is_kicking" in target) or not target.is_kicking:
+		_kick_seen = false
+		_kick_evading = false
+		return false
+	if _kick_evading:
+		if not is_defense_pending:
+			actor.cmd_combat_move(0.0, -1.0)
+		return true
+	if _kick_seen:
+		return false
+	var kc: KickComponent = target.kick_component if "kick_component" in target else null
+	if not is_instance_valid(kc) or kc.kick_time_elapsed >= kc.windup_time:
+		return false # нога уже летит — поздно что-то менять
+	var guarding: bool = actor.is_blocking() or (is_defense_pending and (pending_defense_action == 2 or pending_defense_action == 3))
+	if not guarding:
+		return false # без блока пинок не страшен — не дёргается
+	_kick_seen = true
+	var dist: float = _flat_dist_to_target()
+	# Дальность пинка: kick_reach + 0.35 (как в KickComponent._check_kick_hit) + шаг выпада в активной фазе.
+	var kick_dist: float = kc.kick_reach + KICK_HIT_EXTRA + kc.lunge_speed * (kc.active_end_time - kc.windup_time)
+	if dist > kick_dist + REACH_MARGIN:
+		_why("пинок цели на %.1f м не достанет (дальность %.1f) — стоит в блоке" % [dist, kick_dist])
+		return false
+	var roll: float = randf()
+	if roll >= _skill():
+		_why("ПИНОК цели в блок на %.1f м — не прочитал (бросок %.2f ≥ умение %.2f), стоит в блоке" % [dist, roll, _skill()])
+		kick_read.emit(false)
+		return false
+	_kick_evading = true
+	kick_read.emit(true)
+	_series_guard = false
+	block_hold_timer = 0.0
+	if is_defense_pending and (pending_defense_action == 2 or pending_defense_action == 3):
+		is_defense_pending = false
+	if actor.is_blocking():
+		actor.cmd_block_release()
+	if actor.is_blocking():
+		_why("ПИНОК цели в блок на %.1f м — прочитал, но опустить блок не может (штраф парирования)" % dist)
+		return true
+	var to_contact: float = kc.windup_time - kc.kick_time_elapsed
+	if _can_dash_now():
+		var delay: float = maxf(0.0, to_contact - DODGE_LEAD)
+		_why("ПИНОК цели в блок на %.1f м — прочитал (бросок %.2f < умение %.2f): опускает блок, дэш назад через %.2f с" % [
+			dist, roll, _skill(), delay])
+		pending_defense_action = 5
+		if delay <= 0.001:
+			_execute_pending_defense()
+		else:
+			is_defense_pending = true
+			pending_defense_timer = delay
+	else:
+		_why("ПИНОК цели в блок на %.1f м — прочитал (бросок %.2f < умение %.2f): дэша нет, опускает блок и отходит" % [
+			dist, roll, _skill()])
+		actor.cmd_combat_move(0.0, -1.0)
+	return true
+
+
+## Сколько ещё нельзя открыть новое окно парирования: идёт окно (а за ним штраф) или сам штраф.
+func _parry_busy_left() -> float:
+	var dc: DefenseComponent = actor.defense_component
+	if not is_instance_valid(dc):
+		return 0.0
+	match dc.block_state:
+		DefenseComponent.BlockState.ACTIVE_PARRY:
+			return dc.parry_timer + dc.parry_penalty_duration
+		DefenseComponent.BlockState.PARRY_PENALTY:
+			return dc.penalty_timer
+	return 0.0
+
+
+func _schedule_defense(action: int, delay: float) -> void:
+	defense_reaction.emit(Threat.SERIES, true, action)
+	pending_defense_action = action
+	if delay <= 0.001:
+		_execute_pending_defense()
+	else:
+		is_defense_pending = true
+		pending_defense_timer = delay
+
+
 func _can_dash_now() -> bool:
 	return can_dodge and is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
 
@@ -956,13 +1538,28 @@ func _ideal_action(threat: Threat) -> int:
 			# Длинный замах легко поймать: парирование (с наказанием) или уклон.
 			return _parry_or_dodge()
 		Threat.LIGHT:
+			# Заряженный клинок поджигает и сквозь блок (горение — магический урон): не принимать
+			# удар вовсе — парирование (бесплатно) или уклон, если на него хватает стамины.
+			if _target_charged():
+				return _parry_or_dodge()
 			# Блок лёгкого стоит 15 стамины, уклон 25 и откат: блок выгоднее.
 			if can_block:
 				return 2
 			return 1 if _can_dash_now() else 0
 		Threat.SERIES:
+			# Серия заряженным клинком: каждый блок поджигает заново — сбить её парированием или уйти.
+			if _target_charged():
+				return _parry_or_dodge()
 			return 2 if can_block else 0
 	return _habit_action()
+
+
+## У цели заряжен клинок (Заряд клинка): её удары поджигают даже через блок.
+func _target_charged() -> bool:
+	if not is_instance_valid(target) or not ("status_component" in target):
+		return false
+	var st: StatusComponent = target.status_component
+	return is_instance_valid(st) and st.has_charge()
 
 
 ## Парирование или уклон (доля — parry_over_dodge, база 50/50); что-то одно, если второе недоступно (0 — ничего).
@@ -990,9 +1587,41 @@ func _habit_action() -> int:
 
 
 ## Не начинать свою атаку: профи не бьёт в замах Напролома (его не перебить, только обменяться).
+## Любого бойца: уже решил защищаться (реакция ждёт задержки) или держит блок до конца Серии —
+## своя атака сорвала бы эту защиту и подставила под удар.
 func _holding_attack() -> bool:
+	if is_defense_pending or is_dodge_pending:
+		return true
+	if _series_guard and actor.is_blocking():
+		return true
+	# Стоит в блоке, а удар цели ещё летит: бросить блок ради своей атаки = подставиться под него.
+	if actor.is_blocking() and _target_swing_dangerous():
+		return true
 	return _ideal_this_swing and _current_threat == Threat.HYPER_ARMOR \
 		and is_instance_valid(target) and target.is_attacking
+
+
+## Когда (во времени оружия) клинок цели реально коснётся: хитбокс открывается в windup_time,
+## но клинок ещё проходит дугу и шагает выпадом — чем дальше цель, тем позже контакт.
+## Кривая — поля WeaponData (impact_frac_*), подобраны замером (ошибка ≤0.02 с).
+func _impact_weapon_time(w: WeaponData) -> float:
+	return _impact_weapon_time_at(w, _flat_dist_to_target())
+
+
+## То же для заданной дистанции.
+func _impact_weapon_time_at(w: WeaponData, d: float) -> float:
+	var frac: float = clampf(w.impact_frac_near + w.impact_frac_per_m * (d - w.impact_near_dist), w.impact_frac_min, w.impact_frac_max)
+	return w.windup_time + (w.active_end_time - w.windup_time) * frac
+
+
+## Сколько секунд до контакта клинка цели (−1 — не знаем: цель не бьёт или нет оружия).
+func _time_to_impact() -> float:
+	if not is_instance_valid(target) or not ("attack_component" in target):
+		return -1.0
+	var atk: MeleeAttackComponent = target.attack_component
+	if not is_instance_valid(atk) or not atk.is_attacking or not is_instance_valid(atk.weapon_data):
+		return -1.0
+	return maxf(0.0, (_impact_weapon_time(atk.weapon_data) - atk.attack_time_elapsed) / maxf(atk.attack_speed_scale, 0.1))
 
 
 ## Через сколько секунд открывать окно парирования, чтобы удар цели пришёлся в его начало-середину.
@@ -1005,8 +1634,7 @@ func _parry_start_delay() -> float:
 		return 0.0
 	# attack_time_elapsed идёт во «времени оружия» (уже умножено на attack_speed_scale)
 	var scale: float = maxf(atk.attack_speed_scale, 0.1)
-	var impact_weapon_time: float = atk.weapon_data.windup_time + PARRY_IMPACT_OFFSET
-	var remaining: float = (impact_weapon_time - atk.attack_time_elapsed) / scale
+	var remaining: float = (_impact_weapon_time(atk.weapon_data) - atk.attack_time_elapsed) / scale
 	var window: float = actor.stat(StatKeys.PARRY_WINDOW)
 	var jitter: float = lerpf(PARRY_JITTER_NOVICE, PARRY_JITTER_EXPERT, _skill())
 	return maxf(0.0, remaining - window * PARRY_LEAD_FRACTION + randf_range(-jitter, jitter))
@@ -1016,13 +1644,26 @@ func _execute_pending_defense() -> void:
 	if not is_instance_valid(actor) or not actor.is_alive():
 		return
 	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking:
+		_why("реакция (%s) сорвалась: %s" % [ACTION_NAMES[pending_defense_action], _busy_text()])
 		return
+	if pending_defense_action == 1 or pending_defense_action == 4 or pending_defense_action == 5:
+		# Из блока дэш запрещён: опустить щит перед уклоном (штраф промаха парирования не снять — честная цена).
+		if actor.is_blocking():
+			actor.cmd_block_release()
+			block_hold_timer = 0.0
+		if not _can_dash_now() or actor.is_blocking():
+			_why("уклон не вышел: дэш недоступен (откат/стамина/штраф парирования)")
 
 	match pending_defense_action:
 		1:
 			_execute_random_dodge()
 		4:
 			_execute_side_dodge()
+		5:
+			_series_guard = false
+			if actor.cmd_dash(DashComponent.DashDirection.BACKWARD):
+				var cd_scale5: float = actor.stat(StatKeys.DASH_COOLDOWN) / maxf(actor.stat_block.get_base(StatKeys.DASH_COOLDOWN), 0.001)
+				dodge_cooldown_timer = randf_range(dodge_cooldown_min, dodge_cooldown_max) * cd_scale5
 		2:
 			# Passive block (hold guard)
 			actor.cmd_block_start()
@@ -1091,6 +1732,12 @@ func _observe_target(delta: float) -> void:
 		_dash_punish_delay -= delta
 	if _dash_punish_left > 0.0:
 		_dash_punish_left -= delta
+	# Замах цели кончился — следующий будет новым, даже если ИИ сам был занят (пил, бил) и паузы не видел:
+	# иначе «уже ответил» переживал паузу, и новый замах оставался без реакции (2026-12-09).
+	if t != null and not t.is_attacking:
+		_has_reacted_to_attack = false
+		_ideal_this_swing = false
+		_watching_whiff = false
 	if is_dummy:
 		return
 	var dashing: bool = t != null and t.is_dashing
@@ -1099,18 +1746,51 @@ func _observe_target(delta: float) -> void:
 	_target_was_dashing = dashing
 	# Цель выдохлась (стамины меньше цены дэша): с шансом профессионализма — бить, не дожидаясь перезарядки.
 	var winded: bool = _target_winded()
-	if winded and not _target_was_winded and randf() < _skill():
-		attack_cooldown_timer = minf(attack_cooldown_timer, 0.0)
+	if winded and not _target_was_winded:
+		var roll: float = randf()
+		if roll < _skill():
+			attack_cooldown_timer = minf(attack_cooldown_timer, 0.0)
+			_why("цель выдохлась (стамины меньше цены дэша) — заметил (бросок %.2f < умение %.2f): атака без перезарядки" % [roll, _skill()])
+		else:
+			_why("цель выдохлась — не заметил (бросок %.2f ≥ умение %.2f)" % [roll, _skill()])
 	_target_was_winded = winded
+	# Цель начала готовиться (питьё, Заряд клинка): прикинуть, успеет ли удар.
+	if _prep_delay > 0.0:
+		_prep_delay -= delta
+	var prep: Dictionary = _target_prep()
+	var kind: StringName = prep.get("kind", &"")
+	if kind != &"" and _prep_kind == &"":
+		_on_target_prep(prep)
+	_prep_elapsed = 0.0 if kind == &"" else _prep_elapsed + delta
+	_prep_kind = kind
 
 
 ## Цель начала дэш: чем привычнее ей дэш (и чем внимательнее ИИ), тем вероятнее погоня за ударом в откат.
 func _on_target_dash() -> void:
-	var chance: float = clampf(_dodge_read() * DASH_PUNISH_GAIN, 0.0, 1.0)
-	if chance <= 0.0 or randf() >= chance:
+	# Сам ещё в своём ударе (цель ушла от него дэшем): освободится к концу окна — откат цели уже пройдёт.
+	var own_left: float = _own_attack_left()
+	if own_left > DASH_PUNISH_WINDOW - DASH_PUNISH_MIN_TIME:
+		_why("цель дэшнула — не гонится: сам в ударе ещё %.2f с, откат цели пройдёт" % own_left)
 		return
+	var chance: float = clampf(_dodge_read() * DASH_PUNISH_GAIN, 0.0, 1.0)
+	if chance <= 0.0:
+		_why("цель дэшнула — привычку дэшить ещё не прочитал, не гонится")
+		return
+	var roll: float = randf()
+	if roll >= chance:
+		_why("цель дэшнула — не гонится (читает дэши %.2f → шанс %.2f, бросок %.2f)" % [_dodge_read(), chance, roll])
+		return
+	_why("цель дэшнула — ГОНИТСЯ за ударом в откат (читает дэши %.2f → шанс %.2f, бросок %.2f)" % [_dodge_read(), chance, roll])
 	_dash_punish_delay = _roll_reaction_delay()
 	_dash_punish_left = DASH_PUNISH_WINDOW
+
+
+## Сколько секунд ещё идёт собственный удар (0 — не бьёт).
+func _own_attack_left() -> float:
+	var atk: MeleeAttackComponent = actor.attack_component
+	if not is_instance_valid(atk) or not atk.is_attacking or not is_instance_valid(atk.weapon_data):
+		return 0.0
+	return maxf(0.0, (atk.weapon_data.total_duration - atk.attack_time_elapsed) / maxf(atk.attack_speed_scale, 0.1))
 
 
 ## Удар в откат дэша: догнать, дождаться конца неуязвимости, ударить коротким (лёгкая) или Колющим выпадом,
@@ -1148,6 +1828,7 @@ func _process_dash_punish() -> bool:
 	else:
 		started = actor.cmd_attack_light() if light else actor.cmd_attack()
 	if started:
+		_why("удар в откат дэша: %s, дист %.1f" % [_tech_name(lunge) if use_lunge else ("лёгкая" if light else "тяжёлая"), dist])
 		_dash_punish_left = 0.0
 		current_state = State.COMBAT
 		_start_attack_cooldown()
@@ -1155,15 +1836,223 @@ func _process_dash_punish() -> bool:
 	return true
 
 
+## Подготовка цели: {kind, effect — с до эффекта (хил/заряд), end — с до конца}; пусто — цель не готовится.
+func _target_prep() -> Dictionary:
+	var t := target as CombatCharacter3D
+	if t == null or not t.is_alive():
+		return {}
+	if t.is_healing and is_instance_valid(t.heal_component):
+		var hc: HealComponent = t.heal_component
+		return {"kind": &"heal", "effect": hc.heal_apply_time - hc.heal_time_elapsed,
+			"end": hc.total_duration - hc.heal_time_elapsed}
+	if t.is_using_technique and is_instance_valid(t.technique_component):
+		var d: TechniqueData = t.technique_component.current()
+		if d != null and d.kind == TechniqueData.Kind.BUFF:
+			return {"kind": d.id, "effect": d.effect_time - _prep_elapsed, "end": d.duration - _prep_elapsed}
+	return {}
+
+
+## Чем бить в подготовку: варианты (лёгкая, тяжёлая, Колющий выпад, если готов) со временем до контакта
+## (путь бегом до дальности + замах). Берёт самый сильный удар, что успевает до `deadline`, иначе — самый быстрый.
+func _prep_strike_plan(deadline: float) -> Dictionary:
+	var dist: float = _flat_dist_to_target()
+	var speed: float = maxf(actor.stat(StatKeys.ATTACK_SPEED), 0.1)
+	var options: Array[Dictionary] = []
+	var atk: MeleeAttackComponent = actor.attack_component
+	if is_instance_valid(atk):
+		if can_light_attack and is_instance_valid(atk.light_weapon_data):
+			options.append({"kind": &"light", "w": atk.light_weapon_data})
+		if is_instance_valid(atk.heavy_weapon_data):
+			options.append({"kind": &"heavy", "w": atk.heavy_weapon_data})
+	var lunge: StringName = &"piercing_lunge"
+	var tc: TechniqueComponent = actor.technique_component
+	if is_instance_valid(tc) and tc.equipped.has(lunge) and tc.can_use(lunge):
+		var d: TechniqueData = tc.equipped[lunge]
+		if not d.attacks.is_empty():
+			options.append({"kind": &"lunge", "w": d.attacks[0]})
+	var best: Dictionary = {}
+	var fastest: Dictionary = {}
+	for o: Dictionary in options:
+		var w: WeaponData = o["w"]
+		var reach: float = _prep_reach(w)
+		var travel: float = maxf(0.0, dist - reach)
+		var run_time: float = travel / DASH_PUNISH_SPEED + (PREP_ACCEL_LAG if travel > 0.0 else 0.0)
+		o["time"] = run_time + _impact_weapon_time_at(w, minf(dist, reach)) / speed
+		o["dmg"] = w.damage
+		if fastest.is_empty() or (o["time"] as float) < (fastest["time"] as float):
+			fastest = o
+		if (o["time"] as float) + PREP_MARGIN <= deadline and (best.is_empty() or w.damage > (best["dmg"] as float)):
+			best = o
+	var pick: Dictionary = best if not best.is_empty() else fastest
+	if pick.is_empty():
+		return {"kind": &"heavy", "time": INF, "dist": dist}
+	return {"kind": pick["kind"], "time": pick["time"], "dist": dist}
+
+
+## Цель начала пить или заряжать клинок. Профи прикидывает, успеет ли удар до эффекта (или хотя бы до конца
+## подготовки — по открытой цели): успевает — идёт бить без перезарядки, нет — только подходит.
+## Новичок либо не замечает, либо рвётся, не прикинув время.
+func _on_target_prep(prep: Dictionary) -> void:
+	var kind: StringName = prep["kind"]
+	var what: String = "пьёт флягу" if kind == &"heal" else "готовит %s" % _tech_name(kind)
+	if _wants_heal():
+		_why("цель %s — сам хочет пить, окно возьмёт под своё питьё" % what)
+		return
+	var delay: float = _roll_reaction_delay()
+	var effect: float = prep["effect"]
+	var end: float = prep["end"]
+	var plan: Dictionary = _prep_strike_plan(effect - delay)
+	var eta: float = delay + (plan["time"] as float)
+	var breaks: bool = eta + PREP_MARGIN <= effect
+	var fits: bool = eta + PREP_MARGIN <= end
+	var how: String = "%s, дист %.1f м, удар через %.2f с, до эффекта %.2f с, до конца %.2f с" % [
+		_prep_strike_name(plan["kind"]), plan["dist"], eta, effect, end]
+	var roll: float = randf()
+	var plan_id: StringName
+	if roll < _skill():
+		if fits:
+			plan_id = &"strike"
+			_why("цель %s — ИДЁТ БИТЬ, %s (%s; бросок %.2f < умение %.2f)" % [
+				what, "сорвёт" if breaks else "сорвать не успеет, но достанет открытую", how, roll, _skill()])
+		else:
+			plan_id = &"close"
+			_why("цель %s — не успевает (%s), подходит ближе (бросок %.2f < умение %.2f)" % [what, how, roll, _skill()])
+	elif randf() < 0.5:
+		plan_id = &"rush"
+		_why("цель %s — рвётся, не прикинув время (%s; бросок %.2f ≥ умение %.2f)" % [what, how, roll, _skill()])
+	else:
+		plan_id = &"none"
+		_why("цель %s — не заметил (бросок %.2f ≥ умение %.2f)" % [what, roll, _skill()])
+	prep_read.emit(kind, plan_id)
+	if plan_id == &"none":
+		return
+	_prep_mode = &"close" if plan_id == &"close" else &"strike"
+	_prep_delay = delay
+	_prep_strike = plan["kind"]
+
+
+## Оружие удара в подготовку по виду.
+func _prep_weapon(kind: StringName) -> WeaponData:
+	if kind == &"lunge":
+		var tc: TechniqueComponent = actor.technique_component
+		if is_instance_valid(tc) and tc.equipped.has(&"piercing_lunge"):
+			var d: TechniqueData = tc.equipped[&"piercing_lunge"]
+			return d.attacks[0] if not d.attacks.is_empty() else null
+		return null
+	var atk: MeleeAttackComponent = actor.attack_component
+	if not is_instance_valid(atk):
+		return null
+	return atk.light_weapon_data if kind == &"light" else atk.heavy_weapon_data
+
+
+## С какой дистанции удар достаёт стоящую (пьющую, заряжающую) цель: замер WeaponData.reach с запасом.
+func _prep_reach(w: WeaponData) -> float:
+	return maxf(w.reach - PREP_REACH_SAFETY, light_strike_reach)
+
+
+func _prep_strike_name(kind: StringName) -> String:
+	match kind:
+		&"lunge":
+			return _tech_name(&"piercing_lunge")
+		&"heavy":
+			return "тяжёлая"
+	return "лёгкая"
+
+
+## Ведёт удар в подготовку цели: рывок бегом и удар (лёгкая / тяжёлая / Выпад), либо просто подход.
+## Кончается, когда цель вышла из подготовки. true — кадр занят.
+func _process_prep_punish() -> bool:
+	if _prep_mode == &"" or _prep_delay > 0.0:
+		return false
+	var t := target as CombatCharacter3D
+	if t == null or _target_prep().is_empty():
+		_prep_mode = &""
+		return false
+	is_defense_pending = false
+	is_dodge_pending = false
+	_series_guard = false
+	if actor.is_blocking():
+		actor.cmd_block_release()
+	block_hold_timer = 0.0
+	actor.cmd_set_target(t)
+	var dist: float = _flat_dist_to_target()
+	if _prep_mode == &"close":
+		actor.cmd_combat_move(0.0, 1.0 if dist > ideal_combat_dist_min else 0.0, attack_approach_speed)
+		return true
+	var kind: StringName = _prep_strike
+	if kind == &"lunge" and not (is_instance_valid(actor.technique_component)
+			and actor.technique_component.can_use(&"piercing_lunge")):
+		kind = &"light" if can_light_attack and _has_light_weapon() else &"heavy"
+	if kind == &"light" and not (can_light_attack and _has_light_weapon()):
+		kind = &"heavy"
+	var w: WeaponData = _prep_weapon(kind)
+	var reach: float = _prep_reach(w) if w != null else strike_effective_reach
+	if dist > reach:
+		actor.cmd_combat_move(0.0, 1.0, DASH_PUNISH_SPEED)
+		return true
+	var started: bool
+	match kind:
+		&"lunge":
+			started = actor.cmd_technique(&"piercing_lunge")
+		&"heavy":
+			started = actor.cmd_attack()
+		_:
+			started = actor.cmd_attack_light()
+	if started:
+		_why("удар в подготовку цели: %s, дист %.1f" % [_prep_strike_name(kind), dist])
+		_prep_mode = &""
+		current_state = State.COMBAT
+		_start_attack_cooldown()
+	return true
+
+
 func _on_actor_hit_received(info: DamageInfo, result: Dictionary) -> void:
-	if is_dummy or not result.get("was_parried", false):
+	if is_dummy or info == null or info.attacker != target:
 		return
-	if info == null or info.attacker != target:
+	if result.get("was_blocked", false) and not result.get("was_parried", false):
+		_consider_block_counter()
 		return
-	if randf() >= _skill():
+	if not result.get("was_parried", false):
 		return
+	_counter_after_block = false
+	var roll: float = randf()
+	if roll >= _skill():
+		_why("спарировал — упустил момент наказать (бросок %.2f ≥ умение %.2f)" % [roll, _skill()])
+		return
+	_why("спарировал — НАКАЖЕТ оглушённую цель (бросок %.2f < умение %.2f)" % [roll, _skill()])
 	_punish_delay = randf_range(PUNISH_DELAY_MIN, PUNISH_DELAY_MAX)
 	_punish_left = PUNISH_WINDOW + _punish_delay
+
+
+## Принял удар в блок: если цели ещё долго до конца отката (тяжёлый удар, Напролом), с шансом профессионализма
+## бьёт в ответ, пока она не может защититься. Лёгкие удары и Серию не наказать: откат короче нашего удара.
+func _consider_block_counter() -> void:
+	var t := target as CombatCharacter3D
+	if t == null or not is_instance_valid(t.attack_component) or not t.attack_component.is_attacking:
+		return
+	if _target_in_series() or _punish_left > 0.0:
+		return
+	var atk: MeleeAttackComponent = t.attack_component
+	var left: float = (atk.weapon_data.total_duration - atk.attack_time_elapsed) / maxf(atk.attack_speed_scale, 0.1)
+	if left < BLOCK_COUNTER_MIN_RECOVERY:
+		return
+	var roll: float = randf()
+	if roll >= _skill():
+		_why("принял удар в блок — не ответил, хотя цели ещё %.2f с отката (бросок %.2f ≥ умение %.2f)" % [left, roll, _skill()])
+		return
+	_why("принял удар в блок — ОТВЕТИТ, цели ещё %.2f с отката (бросок %.2f < умение %.2f)" % [left, roll, _skill()])
+	_counter_after_block = true
+	_punish_delay = randf_range(PUNISH_DELAY_MIN, PUNISH_DELAY_MAX)
+	_punish_left = minf(left, PUNISH_WINDOW) + _punish_delay
+
+
+## Цель ещё открыта для наказания: оглушена (после парирования) или не вышла из своего удара (после блока).
+func _punish_target_open() -> bool:
+	if not is_instance_valid(target):
+		return false
+	if "is_staggered" in target and target.is_staggered:
+		return true
+	return _counter_after_block and "is_attacking" in target and target.is_attacking
 
 
 ## Ведёт наказание: пауза → снять блок → подойти на дальность → удар. true — кадр занят наказанием.
@@ -1171,9 +2060,9 @@ func _process_punish(delta: float) -> bool:
 	if _punish_left <= 0.0:
 		return false
 	_punish_left -= delta
-	var stunned: bool = is_instance_valid(target) and "is_staggered" in target and target.is_staggered
-	if not stunned or _punish_left <= 0.0:
+	if not _punish_target_open() or _punish_left <= 0.0:
 		_punish_left = 0.0
+		_counter_after_block = false
 		return false
 	is_defense_pending = false
 	is_dodge_pending = false
@@ -1188,10 +2077,12 @@ func _process_punish(delta: float) -> bool:
 	var to_target := target.global_position - actor.global_position
 	to_target.y = 0.0
 	# Контрудар школы вместо обычного удара: окно после парирования, своя дальность.
-	var followup: TechniqueData = _parry_followup()
+	var followup: TechniqueData = null if _counter_after_block else _parry_followup()
 	var light: bool = can_light_attack and _has_light_weapon()
-	var reach: float = followup.reach if followup != null else (light_strike_reach if light else strike_effective_reach)
-	if to_target.length() > reach:
+	var reach: float = followup.reach if followup != null else _punish_reach(light)
+	# Оглушённая цель не шагает и не уклоняется: досягаемость по стоящей (замер), а не осторожные 1.3 м
+	# с подходом, за который кончается оглушение. Толчок от парирования ещё несёт её — учитываем докат (2026-12-09).
+	if to_target.length() + _target_slide_away() > reach:
 		actor.cmd_combat_move(0.0, 1.0, attack_approach_speed)
 		return true
 	var started: bool
@@ -1202,11 +2093,37 @@ func _process_punish(delta: float) -> bool:
 	else:
 		started = actor.cmd_attack_light() if light else actor.cmd_attack()
 	if started:
+		_why("%s: %s" % ["ответ после блока" if _counter_after_block else "наказание после парирования",
+			_tech_name(followup.id) if followup != null else ("лёгкая" if light else "тяжёлая")])
 		_punish_left = 0.0
+		_counter_after_block = false
 		current_state = State.COMBAT
 		_start_attack_cooldown()
 		punish_started.emit()
 	return true
+
+
+## Дальность удара по открытой (оглушённой или занятой своим ударом) цели: замер `WeaponData.reach` с запасом.
+func _punish_reach(light: bool) -> float:
+	var atk: MeleeAttackComponent = actor.attack_component
+	var base: float = light_strike_reach if light else strike_effective_reach
+	if not is_instance_valid(atk):
+		return base
+	var w: WeaponData = atk.light_weapon_data if light else atk.heavy_weapon_data
+	return maxf(base, _prep_reach(w)) if w != null else base
+
+
+## Сколько цель ещё проскользит от ИИ по инерции (толчок, шаг назад): скорость от нас / торможение.
+func _target_slide_away() -> float:
+	if not (target is CharacterBody3D) or not ("stats" in target) or target.stats == null or target.stats.decel <= 0.0:
+		return 0.0
+	var away: Vector3 = target.global_position - actor.global_position
+	away.y = 0.0
+	if away.length() < 0.01:
+		return 0.0
+	var v: Vector3 = (target as CharacterBody3D).velocity
+	v.y = 0.0
+	return maxf(0.0, v.dot(away.normalized())) / target.stats.decel
 
 
 ## Уклон вбок (против прямого неблокируемого выпада), сторона случайна.

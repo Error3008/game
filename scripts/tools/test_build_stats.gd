@@ -155,14 +155,16 @@ func _run_tests() -> void:
 	ai.target = player
 	var wd: WeaponData = player.attack_component.weapon_data
 	var window: float = balanced.stat(StatKeys.PARRY_WINDOW)
-	var expected: float = (wd.windup_time + EnemyAIController.PARRY_IMPACT_OFFSET) / player.attack_component.attack_speed_scale - window * EnemyAIController.PARRY_LEAD_FRACTION
+	var expected: float = ai._impact_weapon_time(wd) / player.attack_component.attack_speed_scale - window * EnemyAIController.PARRY_LEAD_FRACTION
 	# Разброс окна зависит от профессионализма (4.1): ±0.08 у новичка … ±0.02 у профи.
 	var jitter: float = lerpf(EnemyAIController.PARRY_JITTER_NOVICE, EnemyAIController.PARRY_JITTER_EXPERT, ai._skill())
 	for i in 20:
 		var d: float = ai._parry_start_delay()
 		assert(absf(d - expected) <= jitter + 0.001, "parry delay %f ~ %f (±%f)" % [d, expected, jitter])
-		# окно должно накрывать момент открытия хитбокса (windup)
-		assert(d <= wd.windup_time and d + window >= wd.windup_time - 0.03, "parry window covers hit moment")
+		# окно должно накрывать расчётный момент контакта (в активной фазе)
+		var impact: float = ai._impact_weapon_time(wd) / player.attack_component.attack_speed_scale
+		assert(impact >= wd.windup_time and impact <= wd.active_end_time, "impact inside the active phase")
+		assert(d <= impact and d + window >= impact, "parry window covers hit moment")
 	player.attack_component.cancel_attack()
 	print(">> TEST 7 PASSED")
 

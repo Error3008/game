@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="WeaponData" format=3]
+[gd_resource type="Resource" script_class="WeaponData" format=3 uid="uid://s6k50qy6e363"]
 
 [ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_weapon"]
 
@@ -12,5 +12,6 @@ windup_time = 0.25
 active_end_time = 0.42
 total_duration = 0.79
 lunge_speed = 1.2
+reach = 2.25
 stamina_cost = 10.0
 block_stamina_damage = 15.0

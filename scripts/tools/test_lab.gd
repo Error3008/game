@@ -29,6 +29,7 @@ func _run() -> void:
 	var start_duel: ArenaPortal = scene.get_node("Start/Portal_Duel") as ArenaPortal
 	var tech_cell: DuelCell = scene.get_node("TechniquesArena") as DuelCell
 	var duel_cell: DuelCell = scene.get_node("DuelArena") as DuelCell
+	duel_cell.record_fights = false # тест не пишет бои в logs/fights/ (там логи владельца)
 
 	# ---------- TEST 1 ----------
 	print("\n[TEST 1] Scene layout: portals wired in the inspector, bots are scene nodes")
@@ -89,8 +90,53 @@ func _run() -> void:
 	assert(player.global_position.distance_to(scene.get_node("Start/ReturnPoint").global_position) < 0.5, "back to start")
 	print(">> TEST 4 PASSED")
 
+	# ---------- TEST 5 ----------
+	print("\n[TEST 5] Drill: Pushback from block on a timer, Riposte after parrying the player's swing")
+	player.get_node("PlayerController").process_mode = Node.PROCESS_MODE_DISABLED
+	start_techniques._player = player
+	start_techniques._teleport()
+	await process_frame
+	var drill: TechniqueDrill = tech_cell.drill
+	var dummy: Enemy = tech_cell.enemy
+	var used: Array[StringName] = []
+	dummy.action_started.connect(func(action: StringName, data: Variant) -> void:
+		if action == &"technique":
+			used.append((data as TechniqueData).id))
+	# Игрок вплотную перед манекеном.
+	var front: Vector3 = dummy.global_position + dummy.get_facing_direction() * 1.4
+	player.global_position = front
+	player.cmd_set_target(dummy)
+	await _wait_physics(5)
+
+	_select(drill, &"pushback")
+	await _wait_physics(int(60 * (drill.interval + 1.5)))
+	assert(used.has(&"pushback"), "dummy pushes from block (got %s)" % [used])
+	print("  pushback used: ", used.count(&"pushback"))
+
+	_select(drill, &"riposte")
+	used.clear()
+	player.restore_full()
+	await _wait_physics(40)
+	assert(dummy.is_blocking(), "dummy waits in block for the riposte")
+	player.global_position = dummy.global_position + dummy.get_facing_direction() * 1.4
+	for i in 10:
+		player.cmd_face_point(dummy.global_position, 0.1)
+	await _wait_physics(2)
+	assert(player.cmd_attack(), "player swings")
+	await _wait_physics(90)
+	assert(used.has(&"riposte"), "dummy parries and answers with Riposte (got %s)" % [used])
+	print(">> TEST 5 PASSED")
+
 	print("\nALL TEST LAB TESTS PASSED 100%!")
 	quit()
+
+
+func _select(drill: TechniqueDrill, id: StringName) -> void:
+	for i in drill.techniques.size():
+		if drill.techniques[i].id == id:
+			drill.select(i - drill.index)
+			return
+	assert(false, "technique %s in drill list" % id)
 
 
 func duel_bot_personality() -> AIPersonality:

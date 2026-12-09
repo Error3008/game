@@ -60,6 +60,16 @@ func _run_tests() -> void:
 	assert(_near(m.tendency(H.DODGE_SIDE), 2.0 / 9.0), "tendency = share with prior")
 	print("TEST 2 OK: events -> habits (%s)" % m.describe())
 
+	# TEST 2b: приёмы — тоже удары: Серия → лёгкие, Напролом/Выпад/Финт → тяжёлые, Отбив/Заряд не считаются.
+	m.reset()
+	for tid: String in ["series", "crush", "piercing_lunge", "feint", "pushback", "blade_charge", "riposte"]:
+		player.action_started.emit(&"technique", load("res://resources/techniques/%s.tres" % tid))
+	assert(m.counts[H.LIGHT] == 1.0, "series -> light habit")
+	assert(m.counts[H.HEAVY] == 3.0, "crush/lunge/feint -> heavy habit, got %f" % m.counts[H.HEAVY])
+	assert(_near(m.total(), 4.0), "pushback/blade charge/riposte are not swings")
+	m.reset()
+	print("TEST 2b OK: techniques count as swings")
+
 	# TEST 3: затухание — через DECAY_TIME вес падает в e раз, через 30 с почти ноль.
 	m.reset()
 	m.note(H.HEAVY, 1.0)

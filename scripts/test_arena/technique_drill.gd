@@ -6,6 +6,8 @@ extends Node3D
 ## рассчитывая окно по замаху в момент его начала (как человек, который «прочитал» замах). Проверка Финта.
 ## Ещё раз «/» — режим «Контратака»: манекен стоит в блоке, а увидев замах цели, зависший в паузе
 ## (пауза Финта), снимает блок и бьёт лёгкой. Проверка выбора «блок» из Финта. Ещё раз «/» — к приёмам.
+## Приёмы с условием старта: Отбив (из блока) — манекен держит блок и толкает по таймеру;
+## Контрудар (после парирования) — манекен в блоке парирует удар цели и отвечает Контрударом.
 
 @export var interval: float = 3.0
 ## Режим «Парирование»: окно открывается так, чтобы удар пришёлся на эту долю окна.
@@ -55,6 +57,9 @@ func select(step: int) -> void:
 		return
 	index = posmod(index + step, techniques.size())
 	_timer = 1.0
+	_read_swing = false
+	_parry_in = -1.0
+	_sync_guard()
 	_update_label()
 
 
@@ -75,11 +80,25 @@ func set_mode(new_mode: Mode) -> void:
 	_parry_in = -1.0
 	_counter_in = -1.0
 	_timer = 1.0
-	if is_instance_valid(actor):
-		actor.set("dummy_always_block", mode != Mode.TECHNIQUES)
-		if mode == Mode.TECHNIQUES:
-			actor.cmd_block_release()
+	_sync_guard()
 	_update_label()
+
+
+## Нужен ли манекену постоянный блок: режимы Парирование/Контратака и приёмы, стартующие из блока/парирования.
+func _needs_guard() -> bool:
+	if mode != Mode.TECHNIQUES:
+		return true
+	var data := current()
+	return data != null and data.kind in [TechniqueData.Kind.BLOCK_ACTION, TechniqueData.Kind.PARRY_FOLLOWUP]
+
+
+func _sync_guard() -> void:
+	if not is_instance_valid(actor):
+		return
+	var guard := _needs_guard()
+	actor.set("dummy_always_block", guard)
+	if not guard:
+		actor.cmd_block_release()
 
 
 func _physics_process(delta: float) -> void:
@@ -92,6 +111,13 @@ func _physics_process(delta: float) -> void:
 	var data := current()
 	if data == null or not is_instance_valid(actor) or not actor.is_alive():
 		return
+	# Контрудар: только после своего удачного парирования — парируем удар цели и сразу отвечаем.
+	if data.kind == TechniqueData.Kind.PARRY_FOLLOWUP:
+		_process_parry(delta)
+		if actor.technique_component.followup_open():
+			actor.cmd_technique(data.id)
+		return
+	# Отбив стартует из блока: блок держит ИИ манекена (dummy_always_block), здесь только таймер.
 	# Цепочка (Серия): пока открыто окно, манекен сразу «тапает» следующий удар.
 	if data.attacks.size() > 1 and actor.technique_component.chain_pending():
 		if actor.cmd_technique(data.id):
@@ -158,5 +184,10 @@ func _update_label() -> void:
 		_label.text = "Режим: КОНТРАТАКА (бьёт в паузу финта, ставь блок)\n[/] вернуться к приёмам"
 		return
 	var data := current()
+	var hint := ""
+	if data != null and data.kind == TechniqueData.Kind.PARRY_FOLLOWUP:
+		hint = "\nУдарь его: спарирует и ответит"
+	elif data != null and data.kind == TechniqueData.Kind.BLOCK_ACTION:
+		hint = "\nДержит блок, толкает каждые %.0f с" % interval
 	_label.text = "Приём: нет (resources/techniques пуст)" if data == null \
-			else "Приём %d/%d: %s\n[,] назад  [.] вперёд  [/] режим парирования" % [index + 1, techniques.size(), data.display_name if data.display_name != "" else String(data.id)]
+			else "Приём %d/%d: %s\n[,] назад  [.] вперёд  [/] режим парирования" % [index + 1, techniques.size(), data.display_name if data.display_name != "" else String(data.id)] + hint
