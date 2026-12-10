@@ -8,10 +8,10 @@ const SOURCE: StringName = &"attributes"
 
 @export_group("Armor (за уровень)")
 @export var armor_damage_taken: float = -0.04      # PERCENT: входящий физический урон (damage.taken_physical)
-@export var armor_parry_window: float = 0.015      # FLAT, с: окно парирования
 @export var armor_block_stamina_cost: float = -2.0 # FLAT: цена блока в стамине
 @export var armor_move_speed: float = -0.02        # PERCENT: цена брони — все скорости
 @export var armor_attack_speed: float = -0.02      # PERCENT: цена брони — скорость удара
+@export var armor_dash_speed: float = -0.03        # PERCENT: цена брони — скорость рывка (решение 2026-12-10, парирование — фишка Стойки, не брони)
 
 @export_group("Agility (за уровень)")
 @export var agility_attack_speed: float = 0.03     # PERCENT
@@ -35,11 +35,10 @@ func apply(block: StatBlock, armor: int, agility: int) -> void:
 	var sums: Dictionary = {}
 	_add(sums, StatKeys.DAMAGE_TAKEN_PHYSICAL, P, armor_damage_taken * a)
 	_add(sums, StatKeys.DAMAGE_TAKEN, P, agility_damage_taken * g)
-	_add(sums, StatKeys.PARRY_WINDOW, F, armor_parry_window * a)
 	_add(sums, StatKeys.BLOCK_STAMINA_COST, F, armor_block_stamina_cost * a)
 	_add(sums, StatKeys.MOVE_SPEED, P, armor_move_speed * a)
 	_add(sums, StatKeys.ATTACK_SPEED, P, armor_attack_speed * a + agility_attack_speed * g)
-	_add(sums, StatKeys.DASH_SPEED, P, agility_dash_speed * g)
+	_add(sums, StatKeys.DASH_SPEED, P, armor_dash_speed * a + agility_dash_speed * g)
 	_add(sums, StatKeys.DASH_IFRAME_DURATION, F, agility_dash_iframe * g)
 	_add(sums, StatKeys.DASH_COOLDOWN, F, agility_dash_cooldown * g)
 	_add(sums, StatKeys.DASH_STAMINA_COST, F, agility_dash_stamina_cost * g)

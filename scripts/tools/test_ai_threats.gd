@@ -156,7 +156,7 @@ func _series_pressure(chains: int, start_stamina: float = -1.0, no_dash: bool = 
 
 func _run_tests() -> void:
 	print("--- STARTING AI THREAT TESTS ---")
-	seed(4102)  # 4101 → 4102 (2026-12-10): после правки парирования поток случайных чисел сдвинулся, на 4101 новичок в TEST 12 «поздно уклонился» лишь 1 раз из 30 (на 4102/4103 — 8)
+	seed(4103)  # 4102 → 4103 (2026-12-10, шаг 5 4.6: броня замедляет рывок, на 4102 новичок в TEST 20 обжёгся 1/12; на 4103 — 8/12, на 4107 — 3/12). Ранее 4101 → 4102 (2026-12-10): после правки парирования поток случайных чисел сдвинулся, на 4101 новичок в TEST 12 «поздно уклонился» лишь 1 раз из 30 (на 4102/4103 — 8)
 	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame

@@ -71,10 +71,10 @@ func _run_tests() -> void:
 	assert(_near(ab.get_value(StatKeys.ATTACK_SPEED), 1.24), "agility 8 attack.speed 1.24")
 	assert(_near(ab.get_value(StatKeys.DASH_COOLDOWN), 0.39), "agility 8 dash.cooldown 0.39")
 	rules.apply(ab, 8, 0)  # пересчёт: агильность снимается, броня добавляется
-	assert(_near(ab.get_value(StatKeys.DASH_SPEED), 8.5), "armor-only build: dash unchanged")
+	assert(_near(ab.get_value(StatKeys.DASH_SPEED), 8.5 * 0.76), "armor 8 dash.speed 8.5 -> 6.46 (-3%/lvl), got %f" % ab.get_value(StatKeys.DASH_SPEED))
 	assert(_near(ab.get_value(StatKeys.DAMAGE_TAKEN_PHYSICAL), 0.68), "armor 8 damage.taken_physical 0.68")
 	assert(_near(ab.get_value(StatKeys.DAMAGE_TAKEN), 1.0), "armor does not touch damage.taken")
-	assert(_near(ab.get_value(StatKeys.PARRY_WINDOW), 0.32), "armor 8 parry window 0.32")
+	assert(_near(ab.get_value(StatKeys.PARRY_WINDOW), 0.2), "armor does not touch parry window")
 	assert(_near(ab.get_value(StatKeys.BLOCK_STAMINA_COST), 19.0), "armor 8 block cost 19")
 	rules.apply(ab, 0, 0)
 	assert(_near(ab.get_value(StatKeys.DAMAGE_TAKEN), 1.0) and _near(ab.get_value(StatKeys.DAMAGE_TAKEN_PHYSICAL), 1.0) and _near(ab.get_value(StatKeys.DASH_SPEED), 8.5), "zero build = neutral")
@@ -102,7 +102,8 @@ func _run_tests() -> void:
 	assert(_near(player.stat(StatKeys.DAMAGE_TAKEN), 1.0), "player neutral")
 	assert(_near(neutral.stat(StatKeys.DAMAGE_TAKEN), 1.0), "left-wall dummy neutral")
 	assert(_near(armored.stat(StatKeys.DAMAGE_TAKEN), 1.0 + 0.02 * 1) and _near(armored.stat(StatKeys.DAMAGE_TAKEN_PHYSICAL), 1.0 - 0.04 * 8), "armored preset damage.taken / taken_physical")
-	assert(_near(agile.stat(StatKeys.DASH_SPEED), 8.5 * (1.0 + 0.03 * 8)), "agile preset dash.speed")
+	assert(_near(agile.stat(StatKeys.DASH_SPEED), 8.5 * (1.0 + 0.03 * 8 - 0.03 * 1)), "agile preset dash.speed (agility 8, armor 1)")
+	assert(_near(armored.stat(StatKeys.DASH_SPEED), 8.5 * (1.0 - 0.03 * 8 + 0.03 * 1)), "armored preset dash.speed (armor 8, agility 1)")
 	assert(_near(balanced.stat(StatKeys.DAMAGE_TAKEN), 1.0 + 0.02 * 4) and _near(balanced.stat(StatKeys.DAMAGE_TAKEN_PHYSICAL), 1.0 - 0.04 * 4), "balanced preset damage.taken / taken_physical")
 	print(">> TEST 3 PASSED")
 
@@ -216,7 +217,7 @@ func _run_tests() -> void:
 	assert(_near(armored.stat(StatKeys.BLOCK_STAMINA_COST), 19.0), "armor 8 block cost = 19")
 	assert(dfn.trigger_parry(), "armored opens parry window")
 	assert(_near(dfn.parry_timer, armored.stat(StatKeys.PARRY_WINDOW)), "parry window from StatBlock")
-	assert(dfn.parry_timer > dfn.parry_window_duration, "armor widens parry window")
+	assert(_near(dfn.parry_timer, dfn.parry_window_duration), "armor does not widen parry window")
 	dfn.end_block()
 	print(">> TEST 10 PASSED")
 
