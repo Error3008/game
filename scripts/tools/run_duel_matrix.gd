@@ -5,11 +5,20 @@ extends SceneTree
 ## поэтому каждая пара играется в обоих слотах (проверка перекоса).
 ##
 ## Запуск (аргументы после `--`):
-##   godot --headless -s res://scripts/tools/run_duel_matrix.gd -- mode=builds rounds=10 scale=8
+##   godot --headless --fixed-fps 60 -s res://scripts/tools/run_duel_matrix.gd -- mode=builds rounds=10
 ##   mode=builds        билд × билд, личности нейтральные (пустая личность = база)
 ##   mode=personalities личность × личность при одинаковом билде (build=<индекс>, по умолчанию balanced)
+##   mode=schools       школа × школа (4.5): архетипы <школа>_<pers> с одним характером у обоих
+##                      (pers=duelist|bully|turtle, по умолчанию duelist); build=-1 (по умолчанию) —
+##                      билд архетипа (как в игре), build=I — у обоих билд I (изолирует школу от билда).
+##                      Разброс архетипа выключен, профессионализм из архетипа (0.75).
+##                      onslaught_build= / stance_build= / tricks_build= (balanced|armored|agile) —
+##                      билд одной школы (важнее build=); остальные школы как без ключа.
 ##   rounds=N           раундов на каждый состав и каждый слот (по умолчанию 10)
-##   scale=X            Engine.time_scale (по умолчанию 8)
+##   scale=X            Engine.time_scale (по умолчанию 1). НЕ поднимать выше 2: шаг физики растёт вместе
+##                      с time_scale, и короткие активные окна ударов (Напролом 0.2 с, тяжёлая 0.17 с)
+##                      проскакивают без попадания (замер 2026-12-10: при ×4–×8 удары не попадают вовсе).
+##                      Быстрый прогон — флаг `--fixed-fps 60`: headless идёт с той скоростью, что тянет CPU.
 ##   maxtime=S          лимит раунда, с игровых (по умолчанию 90)
 ##   build=I            индекс билда для mode=personalities (по умолчанию 0: balanced)
 ##   margin=P           победа по очкам: при ничьей (таймаут) выигрывает бот, у которого доля HP
@@ -21,6 +30,7 @@ extends SceneTree
 const BUILD_NAMES: Array[String] = ["balanced", "armored", "agile"]
 const PERS_NAMES: Array[String] = ["duelist", "bully", "turtle", "none"]
 const NEUTRAL_PERS: int = 3
+const SCHOOL_NAMES: Array[String] = ["onslaught", "stance", "tricks"]
 
 ## Порог победы по очкам, доля от максимума HP (задаётся margin=).
 var _margin: float = 0.15
@@ -34,7 +44,9 @@ func _run() -> void:
 	var args: Dictionary = _parse_args()
 	var mode: String = args.get("mode", "builds")
 	var rounds: int = int(args.get("rounds", "10"))
-	var scale: float = float(args.get("scale", "8"))
+	var scale: float = float(args.get("scale", "1"))
+	if scale > 2.0:
+		push_warning("scale=%.1f: удары будут проскакивать мимо цели (см. шапку), результаты недостоверны" % scale)
 	var max_time: float = float(args.get("maxtime", "90"))
 	var fixed_build: int = int(args.get("build", "0"))
 	_margin = float(args.get("margin", "15")) / 100.0
@@ -45,10 +57,23 @@ func _run() -> void:
 	neutral.display_name = "none"
 	duel.personalities.append(neutral)
 
+	var school_pers: String = args.get("pers", "duelist")
+	var school_build: int = int(args.get("build", "-1"))
+	if mode == "schools":
+		var per_school: Dictionary = _school_build_overrides(args)
+		_prepare_school_archetypes(duel, school_build, per_school)
+		print("MATRIX|schools: personality=%s build=%s overrides=%s" % [school_pers,
+			"archetype" if school_build < 0 else BUILD_NAMES[school_build], per_school])
+
 	print("MATRIX|mode=%s rounds=%d scale=%.1f maxtime=%.0f margin=%.0f%%" % [mode, rounds, scale, max_time, _margin * 100.0])
 	print("MATRIX|%s" % "A | B | A KO | B KO | A points | B points | draws | unfinished | avg time, s | avg winner HP (KO) | avg HP A / B at end")
 	var started_ms: int = Time.get_ticks_msec()
-	if mode == "personalities":
+	if mode == "schools":
+		for a in SCHOOL_NAMES.size():
+			for b in range(a, SCHOOL_NAMES.size()):
+				await _run_pair(duel, [0, NEUTRAL_PERS, _archetype_index(duel, a, school_pers)],
+					[0, NEUTRAL_PERS, _archetype_index(duel, b, school_pers)], rounds, scale, max_time)
+	elif mode == "personalities":
 		for a in 3:
 			for b in range(a, 3):
 				await _run_pair(duel, [fixed_build, a], [fixed_build, b], rounds, scale, max_time)
@@ -84,7 +109,8 @@ func _run_cell(duel: Node, a: Array, b: Array, rounds: int, scale: float, max_ti
 	var decided: int = 0
 	for i in rounds:
 		seed(7000 + i)
-		var res: Dictionary = await DuelRunner.run_round(self, duel, a[0], a[1], b[0], b[1], scale, max_time)
+		var res: Dictionary = await DuelRunner.run_round(self, duel, a[0], a[1], b[0], b[1], scale, max_time,
+			_arch(a), _arch(b))
 		match res["outcome"]:
 			DuelRunner.Outcome.A_WON:
 				a_wins += 1
@@ -116,7 +142,60 @@ func _run_cell(duel: Node, a: Array, b: Array, rounds: int, scale: float, max_ti
 
 
 func _title(sel: Array) -> String:
+	if _arch(sel) >= 0:
+		return _arch_titles[_arch(sel)]
 	return "%s/%s" % [BUILD_NAMES[sel[0]], PERS_NAMES[sel[1]]]
+
+
+## Индекс архетипа в составе: третий элемент, если есть (-1 = без архетипа).
+func _arch(sel: Array) -> int:
+	return sel[2] if sel.size() > 2 else -1
+
+
+var _arch_titles: Array[String] = []
+
+
+## Копии архетипов для прогона: разброс выключен у дуэли, при build >= 0 билд у всех один,
+## `per_school` (id школы → индекс билда) перекрывает билд отдельной школы.
+## Общие .tres не меняются (копии).
+func _prepare_school_archetypes(duel: Node, build: int, per_school: Dictionary) -> void:
+	duel.archetype_variation = false
+	var copies: Array[EnemyArchetype] = []
+	for arch: EnemyArchetype in duel.archetypes:
+		var c: EnemyArchetype = arch.duplicate() as EnemyArchetype
+		if build >= 0:
+			c.stats = duel.builds[build]
+		if c.school != null and per_school.has(String(c.school.id)):
+			c.stats = duel.builds[per_school[String(c.school.id)]]
+		copies.append(c)
+		var stats_name: String = c.stats.resource_path.get_file().get_basename().trim_prefix("enemy_")
+		_arch_titles.append("%s/%s" % [arch.resource_path.get_file().get_basename(), stats_name])
+	duel.archetypes = copies
+
+
+## Ключи `<школа>_build=<билд>` → {id школы: индекс билда}. Неизвестный билд — ошибка, ключ пропущен.
+func _school_build_overrides(args: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for school: String in SCHOOL_NAMES:
+		var key: String = school + "_build"
+		if not args.has(key):
+			continue
+		var idx: int = BUILD_NAMES.find(String(args[key]))
+		if idx < 0:
+			push_error("%s=%s: неизвестный билд (balanced|armored|agile)" % [key, args[key]])
+			continue
+		out[school] = idx
+	return out
+
+
+## Индекс архетипа `<школа>_<pers>` в списке дуэли.
+func _archetype_index(duel: Node, school: int, pers: String) -> int:
+	var file: String = "%s_%s.tres" % [SCHOOL_NAMES[school], pers]
+	for i in duel.archetypes.size():
+		if _arch_titles[i].begins_with(file.get_basename() + "/"):
+			return i
+	push_error("archetype %s not found" % file)
+	return -1
 
 
 func _parse_args() -> Dictionary:

@@ -21,9 +21,11 @@ static func create_duel(tree: SceneTree) -> Node:
 
 
 ## Выбирает составы и запускает новый раунд. Не ждёт его конца.
-static func start_round(duel: Node, build_a: int, pers_a: int, build_b: int, pers_b: int) -> void:
+## arch_a/arch_b — индексы в `duel.archetypes` (-1 = без архетипа: личность × билд).
+static func start_round(duel: Node, build_a: int, pers_a: int, build_b: int, pers_b: int, arch_a: int = -1, arch_b: int = -1) -> void:
 	duel._sel_build = [build_a, build_b] as Array[int]
 	duel._sel_personality = [pers_a, pers_b] as Array[int]
+	duel._sel_archetype = [arch_a, arch_b] as Array[int]
 	duel._start_round()
 
 
@@ -68,9 +70,9 @@ static func wait_round_end(tree: SceneTree, duel: Node, max_time: float) -> Dict
 
 ## Запускает раунд с заданным составом и ждёт конца на скорости `time_scale`.
 ## Прежний Engine.time_scale восстанавливается.
-static func run_round(tree: SceneTree, duel: Node, build_a: int, pers_a: int, build_b: int, pers_b: int, time_scale: float, max_time: float) -> Dictionary:
+static func run_round(tree: SceneTree, duel: Node, build_a: int, pers_a: int, build_b: int, pers_b: int, time_scale: float, max_time: float, arch_a: int = -1, arch_b: int = -1) -> Dictionary:
 	var prev_scale: float = Engine.time_scale
-	start_round(duel, build_a, pers_a, build_b, pers_b)
+	start_round(duel, build_a, pers_a, build_b, pers_b, arch_a, arch_b)
 	Engine.time_scale = time_scale
 	var result: Dictionary = await wait_round_end(tree, duel, max_time)
 	Engine.time_scale = prev_scale
