@@ -257,6 +257,7 @@ const DASH_PUNISH_GAIN: float = 2.0     ## шанс погони = прочит�
 const DASH_PUNISH_SPEED: float = 5.0    ## м/с, как бег
 const DASH_PUNISH_MIN_TIME: float = 0.3 ## с: меньше этого остаётся от окна после своего удара — не гонится
 const DODGER_LIGHT_BIAS: float = 0.6    ## против любителя дэшей доля лёгких тянется к 1 на это × чтение
+const PARRIER_LIGHT_BIAS: float = 0.6   ## против любителя парирований — так же (ROADMAP 4.6 шаг 6, решение 2026-12-10)
 const DODGER_CLOSE_IN: float = 0.25     ## против дэшей назад полоса дистанции короче на это × чтение
 
 # --- Удар в подготовку цели (питьё, Заряд клинка; 2026-12-08) ---
@@ -367,9 +368,13 @@ func _roll_reaction_delay() -> float:
 func _plan_next_attack() -> void:
 	var light_p: float = _p(AIParams.LIGHT_ATTACK_CHANCE, light_attack_chance)
 	var dodges: float = _dodge_read()
-	if dodges > 0.0:
-		# Против любителя дэшей — короткий замах (под него труднее уклониться, промах дешевле).
-		light_p = lerpf(light_p, 1.0, dodges * DODGER_LIGHT_BIAS)
+	var parries: float = _read(OpponentModel.Habit.PARRY)
+	# Против любителя дэшей — короткий замах (под него труднее уклониться, промах дешевле);
+	# против любителя парирований — тоже (длинный замах тяжёлой проще спарировать).
+	# Сдвиги не складываются: берётся больший. Без новых бросков кубика.
+	var shift: float = maxf(dodges * DODGER_LIGHT_BIAS, parries * PARRIER_LIGHT_BIAS)
+	if shift > 0.0:
+		light_p = lerpf(light_p, 1.0, shift)
 	_planned_light = can_light_attack and randf() <= light_p
 	# Без характера initiative = 1: кубик не бросаем, чтобы не сдвигать поток случайных чисел.
 	var ini: float = _p(AIParams.INITIATIVE, initiative)
@@ -379,8 +384,11 @@ func _plan_next_attack() -> void:
 	_technique_rolled = false
 	if explain:
 		var why_light: String = "шанс лёгкой %.2f" % light_p
-		if dodges > 0.0:
-			why_light += " (поднят: читает дэши %.2f)" % dodges
+		if shift > 0.0:
+			if parries * PARRIER_LIGHT_BIAS > dodges * DODGER_LIGHT_BIAS:
+				why_light += " (поднят: читает парирования %.2f)" % parries
+			else:
+				why_light += " (поднят: читает дэши %.2f)" % dodges
 		_why("план след. удара: %s (%s); %s" % [
 			"лёгкая" if _planned_light else "тяжёлая", why_light,
 			("ждёт окна у цели до %.0f с (инициатива %.2f)" % [initiative_patience, ini]) if _wait_for_opening

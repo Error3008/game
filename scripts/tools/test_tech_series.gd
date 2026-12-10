@@ -67,6 +67,7 @@ func _run_tests() -> void:
 		assert(w.damage_base == WeaponData.DamageBase.OWNER_LIGHT and _near(w.damage_scale, scale[i]), "strike %d: share of owner's light" % i)
 		assert(_near(player.attack_component.damage_for(w), dmg[i]) and _near(dummy.attack_component.damage_for(w), enemy_dmg[i]), "strike %d damage player/enemy" % i)
 		assert(_near(w.speed_scale, spd[i]) and _near(w.stamina_cost, 10.0), "strike %d numbers" % i)
+		assert(_near(w.block_stamina_damage, 20.0), "strike %d costs 20 stamina in block (4.6 step 6)" % i)
 		assert(w.action_anim_name == clips[i] and w.windup_time < w.active_end_time and w.active_end_time < w.total_duration, "strike %d clip/timings" % i)
 	print(">> TEST 1 PASSED")
 

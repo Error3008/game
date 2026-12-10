@@ -536,13 +536,14 @@ func _run_tests() -> void:
 	var broken14 := 0
 	for i in 10:
 		ai._series_parry_step = -1
-		var r14b: Dictionary = await _series_pressure(1, 38.0)
+		# 42: после первого удара в блок (15.4 у balanced, Серия 20 — 4.6 шаг 6; было 38 при 15) дэш ещё по карману
+		var r14b: Dictionary = await _series_pressure(1, 42.0)
 		# парирование по ритму могло оборвать Серию раньше — такие попытки не считаем
 		if r14b["dashed"]:
 			dashed14 += 1
 		if r14b["broken"]:
 			broken14 += 1
-	print("  low stamina (38): dashed out %d/10, guard broken %d" % [dashed14, broken14])
+	print("  low stamina (42): dashed out %d/10, guard broken %d" % [dashed14, broken14])
 	assert(broken14 == 0, "veteran never waits for the guard break")
 	assert(dashed14 >= 3, "veteran dashes out of the series when the stamina runs low")
 	print(">> TEST 14 PASSED")

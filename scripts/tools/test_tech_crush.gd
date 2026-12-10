@@ -56,6 +56,7 @@ func _run_tests() -> void:
 	assert(w.damage_base == WeaponData.DamageBase.OWNER_HEAVY and _near(w.damage_scale, 1.15), "damage = 1.15 x owner's heavy")
 	assert(_near(player.attack_component.damage_for(w), 40.25) and _near(dummy.attack_component.damage_for(w), 23.0), "player 40.25, enemy 23 (own sword)")
 	assert(_near(w.stamina_cost, 30.0) and w.hyper_armor and not w.unblockable, "stamina, hyper armor")
+	assert(_near(w.block_stamina_damage, 50.0), "costs 50 stamina in block (4.6 step 6)")
 	assert(w.telegraph == &"uninterruptible" and w.action_anim_name == CombatCharacter3D.ACTION_CRUSH, "telegraph and clip contract")
 	assert(_near(w.total_duration, 1.5417, 0.001) and w.windup_time < w.active_end_time, "timings")
 	assert("parameters/ActionSelect/current_state" in player.animation_tree, "tree has ActionSelect")

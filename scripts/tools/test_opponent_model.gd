@@ -205,7 +205,28 @@ func _test_reading(scene: Node) -> void:
 		light_base += int(fresh.ai_controller._planned_light)
 	assert(light_vet > light_base + 80, "more light attacks vs dodger (%d vs %d of 400)" % [light_vet, light_base])
 	print("TEST 10 OK: light %d vs %d of 400" % [light_vet, light_base])
-	for e: Enemy in [nov, fresh]:
+
+	# TEST 10b: против любителя парирований — тоже чаще лёгкие (ROADMAP 4.6 шаг 6); новичок почти как обычно.
+	var par_vet := await _spawn(scene, &"", 1.0)
+	var par_nov := await _spawn(scene, &"", 0.1)
+	par_vet.global_position = Vector3(-5.0, 0.0, 2.5)
+	par_nov.global_position = Vector3(5.0, 0.0, 2.5)
+	_seed(par_vet.ai_controller, H.PARRY, 8.0)
+	_seed(par_nov.ai_controller, H.PARRY, 8.0)
+	var lp_vet: int = 0
+	var lp_nov: int = 0
+	var lp_base: int = 0
+	for i in 400:
+		par_vet.ai_controller._plan_next_attack()
+		par_nov.ai_controller._plan_next_attack()
+		fresh.ai_controller._plan_next_attack()
+		lp_vet += int(par_vet.ai_controller._planned_light)
+		lp_nov += int(par_nov.ai_controller._planned_light)
+		lp_base += int(fresh.ai_controller._planned_light)
+	assert(lp_vet > lp_base + 80, "more light attacks vs parrier (%d vs %d of 400)" % [lp_vet, lp_base])
+	assert(absi(lp_nov - lp_base) < 50, "novice barely reads parries (%d vs %d of 400)" % [lp_nov, lp_base])
+	print("TEST 10b OK: light vs parrier vet %d / novice %d / base %d of 400" % [lp_vet, lp_nov, lp_base])
+	for e: Enemy in [nov, fresh, par_vet, par_nov]:
 		e.queue_free()
 
 	# TEST 11: вживую — цель дэшит назад, ветеран догоняет и бьёт в откат (п. 1).

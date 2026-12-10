@@ -16,5 +16,5 @@ total_duration = 0.83
 lunge_speed = 1.2
 speed_scale = 1.2
 stamina_cost = 10.0
-block_stamina_damage = 15.0
+block_stamina_damage = 20.0
 reach = 1.75
