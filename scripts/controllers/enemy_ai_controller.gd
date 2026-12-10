@@ -1881,10 +1881,10 @@ func _prep_strike_plan(deadline: float) -> Dictionary:
 		var travel: float = maxf(0.0, dist - reach)
 		var run_time: float = travel / DASH_PUNISH_SPEED + (PREP_ACCEL_LAG if travel > 0.0 else 0.0)
 		o["time"] = run_time + _impact_weapon_time_at(w, minf(dist, reach)) / speed
-		o["dmg"] = w.damage
+		o["dmg"] = actor.attack_component.damage_for(w) if is_instance_valid(actor.attack_component) else w.damage
 		if fastest.is_empty() or (o["time"] as float) < (fastest["time"] as float):
 			fastest = o
-		if (o["time"] as float) + PREP_MARGIN <= deadline and (best.is_empty() or w.damage > (best["dmg"] as float)):
+		if (o["time"] as float) + PREP_MARGIN <= deadline and (best.is_empty() or (o["dmg"] as float) > (best["dmg"] as float)):
 			best = o
 	var pick: Dictionary = best if not best.is_empty() else fastest
 	if pick.is_empty():

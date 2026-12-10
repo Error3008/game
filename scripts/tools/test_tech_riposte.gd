@@ -73,7 +73,14 @@ func _run_tests() -> void:
 	var tech := load("res://resources/techniques/riposte.tres") as TechniqueData
 	assert(tech != null and tech.id == &"riposte" and tech.kind == TechniqueData.Kind.PARRY_FOLLOWUP, "loads, PARRY_FOLLOWUP")
 	assert(tech.trigger == TechniqueData.TRIGGER_AFTER_PARRY and tech.school == &"stance", "trigger, school")
-	assert(_near(tech.damage, 30.0) and _near(tech.stamina_cost, 0.0) and _near(tech.followup_window, 1.0) and _near(tech.break_multiplier, 1.5), "numbers")
+	assert(_near(tech.damage_scale, 0.85) and _near(tech.cooldown, 4.0), "0.85 x owner's heavy, cooldown 4 s")
+	var probe := RiposteHandler.new()
+	probe.data = tech
+	probe.actor = player
+	assert(_near(probe._damage(), 29.75), "player: 35 x 0.85")
+	probe.actor = dummy
+	assert(_near(probe._damage(), 17.0), "enemy: 20 x 0.85 (own sword)")
+	assert(_near(tech.stamina_cost, 0.0) and _near(tech.followup_window, 1.0) and _near(tech.break_multiplier, 1.5), "numbers")
 	assert(tech.action_anim_name == CombatCharacter3D.ACTION_RIPOSTE and tech.telegraph == &"riposte", "clip contract, telegraph")
 	assert(TelegraphComponent.KINDS_BY_TELEGRAPH.has(tech.telegraph), "telegraph kinds")
 	assert(_near(tech.effect_time, 0.25) and _near(tech.duration, 0.75, 0.001) and _near(tech.followup_delay, 0.2) and _near(tech.stagger_duration, 0.5), "timings")
@@ -94,7 +101,7 @@ func _run_tests() -> void:
 	assert(not player.technique_component.followup_open() and not player.cmd_technique(&"riposte"), "closed after 1 s")
 	print(">> TEST 2 PASSED")
 
-	print("\n[TEST 3] strike: 30 damage after 0.25 s, no stamina, guard stays, re-stagger")
+	print("\n[TEST 3] strike: 29.75 damage after 0.25 s, no stamina, guard stays, re-stagger")
 	_reset()
 	_do_parry()
 	assert(not player.cmd_technique(&"riposte"), "not before followup_delay")
@@ -109,12 +116,17 @@ func _run_tests() -> void:
 	_run(0.2)
 	assert(_near(dummy.health_component.current_health, hp), "not yet")
 	_run(0.1)
-	assert(_near(hp - dummy.health_component.current_health, 30.0 * dummy.damage_multiplier(DamageInfo.DamageType.PHYSICAL)), "30 damage")
+	assert(_near(hp - dummy.health_component.current_health, 29.75 * dummy.damage_multiplier(DamageInfo.DamageType.PHYSICAL)), "29.75 damage")
 	assert(dummy.is_staggered and _near(dummy.stagger_timer, 0.5, 0.02), "target re-staggered 0.5 s")
 	assert(_near(Vector2(dummy.velocity.x, dummy.velocity.z).length(), 4.0, 0.05) and dummy.velocity.z < 0.0, "knocked away 4.0")
 	_run(0.5)
 	assert(player.technique_component.current() == null and player.is_blocking(), "finished, still blocking")
 	assert(not player.cmd_technique(&"riposte"), "no second riposte")
+	assert(player.technique_component.cooldown_left(&"riposte") > 3.0, "cooldown running")
+	player.cmd_block_release()
+	_do_parry()
+	_run(0.2)
+	assert(not player.cmd_technique(&"riposte"), "next parry within 4 s: no riposte (cooldown)")
 	print(">> TEST 3 PASSED")
 
 	print("\n[TEST 4] window closes on dash/stagger; out of reach misses")

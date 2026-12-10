@@ -77,6 +77,20 @@ func _setup_weapon_hitbox() -> void:
 		weapon_node.add_child(weapon_hitbox)
 
 
+## Итоговый урон удара: своё число оружия или доля тяжёлой/лёгкой владельца (WeaponData.damage_base).
+func damage_for(w: WeaponData) -> float:
+	if w == null:
+		return 0.0
+	match w.damage_base:
+		WeaponData.DamageBase.OWNER_HEAVY:
+			var h: WeaponData = heavy_weapon_data if is_instance_valid(heavy_weapon_data) else w
+			return h.damage * w.damage_scale
+		WeaponData.DamageBase.OWNER_LIGHT:
+			var l: WeaponData = light_weapon_data if is_instance_valid(light_weapon_data) else w
+			return l.damage * w.damage_scale
+	return w.damage
+
+
 ## override — оружие приёма (TechniqueData.attacks); null = обычная лёгкая/тяжёлая.
 func start_attack(light: bool = false, override: WeaponData = null) -> bool:
 	if is_attacking:
@@ -138,6 +152,7 @@ func process_attack(delta: float) -> void:
 		_set_phase(PHASE_ACTIVE)
 		if is_instance_valid(weapon_hitbox) and not weapon_hitbox.is_active:
 			weapon_hitbox.apply_weapon(weapon_data)
+			weapon_hitbox.damage = damage_for(weapon_data)
 			weapon_hitbox.damage_source = &"light" if is_instance_valid(light_weapon_data) and weapon_data == light_weapon_data else &"heavy"
 			weapon_hitbox.set_active(true)
 			attack_hitbox_opened.emit()

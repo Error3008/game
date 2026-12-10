@@ -37,6 +37,7 @@ func _reset() -> void:
 func _lunge_info(weapon: WeaponData) -> DamageInfo:
 	var hb: Hitbox = player.attack_component.weapon_hitbox
 	hb.apply_weapon(weapon)
+	hb.damage = player.attack_component.damage_for(weapon)
 	return hb._build_damage_info(Vector3(0, 0, -1))
 
 
@@ -62,7 +63,9 @@ func _run_tests() -> void:
 	assert(tech.kind == TechniqueData.Kind.ATTACK_VARIANT and tech.trigger == TechniqueData.TRIGGER_SLOT, "attack variant in a slot")
 	assert(_near(tech.focus_cost, 30.0) and _near(tech.cooldown, 8.0) and tech.telegraph == &"unblockable", "cost, cooldown, telegraph")
 	var w: WeaponData = tech.attacks[0]
-	assert(_near(w.damage, 25.0) and w.unblockable and w.unparryable and w.telegraph == &"unblockable", "weapon flags")
+	assert(w.damage_base == WeaponData.DamageBase.OWNER_HEAVY and _near(w.damage_scale, 0.7), "damage = 0.7 x owner's heavy")
+	assert(_near(player.attack_component.damage_for(w), 24.5) and _near(dummy.attack_component.damage_for(w), 14.0), "player 24.5, enemy 14")
+	assert(w.unblockable and w.unparryable and w.telegraph == &"unblockable", "weapon flags")
 	assert(w.action_anim_name == CombatCharacter3D.ACTION_THRUST, "clip name is the ActionSelect contract")
 	assert(_near(w.windup_time, 0.458, 0.001) and _near(w.active_end_time, 0.625, 0.001) and _near(w.total_duration, 1.125, 0.001), "timings from clip")
 	assert(player.animation_tree != null and "parameters/ActionSelect/current_state" in player.animation_tree, "tree has ActionSelect")
@@ -72,7 +75,7 @@ func _run_tests() -> void:
 	print("\n[TEST 2] ignores block and parry")
 	_reset()
 	dummy.cmd_block_start()
-	var pdmg: float = 25.0 * dummy.damage_multiplier(DamageInfo.DamageType.PHYSICAL)
+	var pdmg: float = 24.5 * dummy.damage_multiplier(DamageInfo.DamageType.PHYSICAL)
 	var stam: float = dummy.stamina_component.current_stamina
 	var r1: Dictionary = dummy.take_hit(_lunge_info(w))
 	assert(not r1["was_blocked"] and not r1["was_parried"] and _near(r1["final_damage"], pdmg), "block ignored")

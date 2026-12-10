@@ -53,7 +53,9 @@ func _run_tests() -> void:
 	assert(tech != null and tech.id == &"crush" and tech.trigger == TechniqueData.TRIGGER_HEAVY_HOLD, "technique loads, heavy_hold")
 	assert(tech.kind == TechniqueData.Kind.ATTACK_VARIANT and _near(tech.focus_cost, 0.0) and _near(tech.cooldown, 0.0), "no focus, no cooldown")
 	var w: WeaponData = tech.attacks[0]
-	assert(_near(w.damage, 40.0) and _near(w.stamina_cost, 30.0) and w.hyper_armor and not w.unblockable, "damage, stamina, hyper armor")
+	assert(w.damage_base == WeaponData.DamageBase.OWNER_HEAVY and _near(w.damage_scale, 1.15), "damage = 1.15 x owner's heavy")
+	assert(_near(player.attack_component.damage_for(w), 40.25) and _near(dummy.attack_component.damage_for(w), 23.0), "player 40.25, enemy 23 (own sword)")
+	assert(_near(w.stamina_cost, 30.0) and w.hyper_armor and not w.unblockable, "stamina, hyper armor")
 	assert(w.telegraph == &"uninterruptible" and w.action_anim_name == CombatCharacter3D.ACTION_CRUSH, "telegraph and clip contract")
 	assert(_near(w.total_duration, 1.5417, 0.001) and w.windup_time < w.active_end_time, "timings")
 	assert("parameters/ActionSelect/current_state" in player.animation_tree, "tree has ActionSelect")

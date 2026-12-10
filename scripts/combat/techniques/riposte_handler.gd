@@ -56,7 +56,7 @@ func _strike(target: CombatCharacter3D) -> void:
 	forward.y = 0.0
 	if dir.dot(forward.normalized()) < MIN_FACING_DOT:
 		return
-	var info: DamageInfo = DamageInfo.make(data.damage, dir * data.knockback, actor, &"riposte")
+	var info: DamageInfo = DamageInfo.make(_damage(), dir * data.knockback, actor, &"riposte")
 	var res: Dictionary = target.take_hit(info)
 	if res.get("dodged", false) or res.get("was_blocked", false) or res.get("was_parried", false):
 		return
@@ -65,3 +65,11 @@ func _strike(target: CombatCharacter3D) -> void:
 		target.stagger(data.stagger_duration, actor)
 		target.velocity.x = dir.x * data.knockback
 		target.velocity.z = dir.z * data.knockback
+
+
+## Урон Контрудара: доля тяжёлой владельца (damage_scale > 0) или своё число data.damage.
+func _damage() -> float:
+	if data.damage_scale > 0.0 and is_instance_valid(actor.attack_component) \
+			and is_instance_valid(actor.attack_component.heavy_weapon_data):
+		return actor.attack_component.heavy_weapon_data.damage * data.damage_scale
+	return data.damage

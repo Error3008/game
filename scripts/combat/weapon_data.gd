@@ -6,6 +6,12 @@ extends Resource
 
 @export_group("Damage & Force")
 @export var damage: float = 35.0
+## Откуда брать урон: своё число damage или доля оружия владельца (решение 2026-12-10, ROADMAP 4.6).
+## Приёмы берут урон от меча того, кто бьёт: у врага (20/8) они слабее, чем у игрока (35/14).
+enum DamageBase { OWN, OWNER_HEAVY, OWNER_LIGHT }
+@export var damage_base: DamageBase = DamageBase.OWN
+## Множитель урона тяжёлой/лёгкой владельца (только при damage_base ≠ OWN).
+@export var damage_scale: float = 1.0
 @export var knockback_force: float = 4.0
 
 @export_group("Timing & Animation")

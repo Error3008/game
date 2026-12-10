@@ -5,7 +5,9 @@
 [resource]
 script = ExtResource("1_weapon")
 weapon_name = "Piercing Lunge"
-damage = 25.0
+damage = 24.5
+damage_base = 1
+damage_scale = 0.7
 action_anim_name = &"thrust"
 windup_time = 0.458
 active_end_time = 0.625

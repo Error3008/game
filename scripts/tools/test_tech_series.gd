@@ -57,12 +57,16 @@ func _run_tests() -> void:
 	print("\n[TEST 1] resources")
 	var tech := load("res://resources/techniques/series.tres") as TechniqueData
 	assert(tech != null and tech.id == &"series" and tech.trigger == TechniqueData.TRIGGER_LIGHT_CHAIN and tech.attacks.size() == 3, "technique, 3 strikes")
-	var dmg: Array[float] = [12.0, 12.0, 16.0]
+	var scale: Array[float] = [0.85, 0.85, 1.15]
+	var dmg: Array[float] = [11.9, 11.9, 16.1]
+	var enemy_dmg: Array[float] = [6.8, 6.8, 9.2]
 	var spd: Array[float] = [1.0, 1.1, 1.2]
 	var clips: Array[StringName] = [CombatCharacter3D.ACTION_LIGHT, CombatCharacter3D.ACTION_LIGHT_SLASH_2, CombatCharacter3D.ACTION_LIGHT_FINISHER]
 	for i in 3:
 		var w: WeaponData = tech.attacks[i]
-		assert(_near(w.damage, dmg[i]) and _near(w.speed_scale, spd[i]) and _near(w.stamina_cost, 10.0), "strike %d numbers" % i)
+		assert(w.damage_base == WeaponData.DamageBase.OWNER_LIGHT and _near(w.damage_scale, scale[i]), "strike %d: share of owner's light" % i)
+		assert(_near(player.attack_component.damage_for(w), dmg[i]) and _near(dummy.attack_component.damage_for(w), enemy_dmg[i]), "strike %d damage player/enemy" % i)
+		assert(_near(w.speed_scale, spd[i]) and _near(w.stamina_cost, 10.0), "strike %d numbers" % i)
 		assert(w.action_anim_name == clips[i] and w.windup_time < w.active_end_time and w.active_end_time < w.total_duration, "strike %d clip/timings" % i)
 	print(">> TEST 1 PASSED")
 

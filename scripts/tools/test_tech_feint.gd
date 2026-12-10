@@ -125,6 +125,8 @@ func _run_tests() -> void:
 	assert(_near(player.attack_component.attack_speed_scale, base_speed * 2.0), "speed x2")
 	assert(_near(player.animation_tree.get("parameters/ActionTimeScale/scale"), base_speed * 2.0), "clip sped up, not restarted")
 	assert(_near(st - player.stamina_component.current_stamina, 10.0), "strike costs 10 stamina")
+	assert(tech.feint_strike.damage_base == WeaponData.DamageBase.OWNER_LIGHT and _near(tech.feint_strike.damage_scale, 1.0), "strike = owner's light")
+	assert(_near(player.attack_component.damage_for(tech.feint_strike), 14.0) and _near(dummy.attack_component.damage_for(tech.feint_strike), 8.0), "player 14, enemy 8")
 	assert(_near(tech.feint_strike.damage, 14.0) and _near(tech.feint_strike.block_stamina_damage, 15.0), "light-like numbers")
 	assert(not player.technique_component.feint_active(), "no more choice")
 	_run(0.12)

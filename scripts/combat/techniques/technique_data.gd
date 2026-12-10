@@ -84,6 +84,8 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 ## Не раньше стольких секунд после парирования (доигрывает удар клипа парирования); нажатие раньше запоминается.
 @export var followup_delay: float = 0.2
 @export var damage: float = 30.0
+## > 0: урон = тяжёлая владельца × damage_scale вместо damage (решение 2026-12-10, ROADMAP 4.6).
+@export var damage_scale: float = 0.0
 ## Взмах клинка (след меча) от старта приёма, с.
 @export var swing_start: float = 0.167
 @export var swing_end: float = 0.35

@@ -5,7 +5,9 @@
 [resource]
 script = ExtResource("1_weapon")
 weapon_name = "Series 3"
-damage = 16.0
+damage = 16.1
+damage_base = 2
+damage_scale = 1.15
 knockback_force = 3.0
 action_anim_name = &"light_finisher"
 windup_time = 0.21

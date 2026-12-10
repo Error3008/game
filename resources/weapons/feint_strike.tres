@@ -6,6 +6,8 @@
 script = ExtResource("1_weapon")
 weapon_name = "Feint Strike"
 damage = 14.0
+damage_base = 2
+damage_scale = 1.0
 knockback_force = 2.5
 stamina_cost = 10.0
 block_stamina_damage = 15.0
