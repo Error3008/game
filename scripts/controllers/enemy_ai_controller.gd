@@ -166,7 +166,10 @@ const KICK_HIT_EXTRA: float = 0.35
 ## Пауза перед наказанием после парирования (с): осознать успех и снять блок.
 const PUNISH_DELAY_MIN: float = 0.08
 const PUNISH_DELAY_MAX: float = 0.15
-## Сколько после парирования ещё пытаться наказать (оглушение от парирования 0.8 с).
+## Сколько после парирования ещё пытаться наказать: оглушение от своего парирования (стат defense.parry_stagger:
+## база 0.5 с, у Стойки 0.8 с) минус этот запас — к концу оглушения удар уже не начинать.
+const PUNISH_STUN_MARGIN: float = 0.1
+## Окно ответа после блока (с), не дольше отката цели.
 const PUNISH_WINDOW: float = 0.7
 
 var actor: CombatCharacter3D = null
@@ -2021,7 +2024,7 @@ func _on_actor_hit_received(info: DamageInfo, result: Dictionary) -> void:
 		return
 	_why("спарировал — НАКАЖЕТ оглушённую цель (бросок %.2f < умение %.2f)" % [roll, _skill()])
 	_punish_delay = randf_range(PUNISH_DELAY_MIN, PUNISH_DELAY_MAX)
-	_punish_left = PUNISH_WINDOW + _punish_delay
+	_punish_left = maxf(0.0, actor.stat(StatKeys.PARRY_STAGGER) - PUNISH_STUN_MARGIN) + _punish_delay
 
 
 ## Принял удар в блок: если цели ещё долго до конца отката (тяжёлый удар, Напролом), с шансом профессионализма

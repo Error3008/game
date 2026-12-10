@@ -36,7 +36,8 @@ extends Resource
 @export var stamina_regen_delay: float = 0.8
 @export_range(0.0, 1.0) var block_regen_multiplier: float = 0.25
 @export var block_impact_stamina_cost: float = 35.0
-@export var parry_bonus_stamina: float = 15.0
+## База стамины за удачное парирование (стат defense.parry_stamina). 0: бонус даёт школа Стойки (2026-12-10).
+@export var parry_bonus_stamina: float = 0.0
 @export var guard_break_stagger_duration: float = 1.5
 
 @export_group("Build")

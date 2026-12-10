@@ -210,14 +210,25 @@ func _discover_and_setup_components() -> void:
 	apply_build()
 
 
-## Школа приёмов (4.2): запал школы, все её приёмы экипированы, самостоятельные (TRIGGER_SLOT) — в слоты 1–4.
-## null = воин без школы: приёмов и запала нет. Безопасно вызывать повторно (прежний набор снимается).
+## Источник модификаторов школы в StatBlock.
+const SCHOOL_SOURCE: StringName = &"school"
+
+
+## Школа приёмов (4.2): запал школы, все её приёмы экипированы, самостоятельные (TRIGGER_SLOT) — в слоты 1–4,
+## поправки школы к статам (`stat_modifiers`, источник &"school").
+## null = воин без школы: приёмов, запала и поправок нет. Безопасно вызывать повторно (прежний набор снимается).
 func apply_school(school: SchoolData) -> void:
 	if not is_instance_valid(technique_component):
 		return
 	technique_component.reset()
 	for id: StringName in technique_component.equipped.keys():
 		technique_component.unequip(id)
+	if stat_block != null:
+		stat_block.remove_source(SCHOOL_SOURCE)
+		if school != null:
+			for mod: StatModifier in school.stat_modifiers:
+				if mod != null:
+					stat_block.add_modifier(mod, SCHOOL_SOURCE)
 	if is_instance_valid(focus_component):
 		focus_component.configure(school.focus_max if school != null else 0.0,
 				school.focus_regen if school != null else -1.0)

@@ -90,7 +90,7 @@ func _run_tests() -> void:
 	hb.apply_weapon(w)
 	var r: Dictionary = dummy.take_hit(hb._build_damage_info(Vector3(0, 0, -1)))
 	assert(r["was_parried"], "parried")
-	assert(player.is_staggered and not player.is_attacking and _near(player.stagger_timer, 0.8, 0.05), "attacker staggered 0.8")
+	assert(player.is_staggered and not player.is_attacking and _near(player.stagger_timer, 0.5, 0.05), "attacker staggered 0.5 (base parry, no school)")
 	print(">> TEST 4 PASSED")
 
 	print("\n--- ALL CRUSH TESTS PASSED ---")

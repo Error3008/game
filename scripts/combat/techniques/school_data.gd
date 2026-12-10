@@ -10,3 +10,5 @@ extends Resource
 ## Запал школы: максимум и реген в секунду (воин без школы запала не имеет).
 @export var focus_max: float = 100.0
 @export var focus_regen: float = 8.0
+## Поправки школы к базовым статам (источник &"school"): например, Стойка — полное парирование.
+@export var stat_modifiers: Array[StatModifier] = []

@@ -115,7 +115,7 @@ func _run_tests() -> void:
 	assert(res_par["was_parried"], "parried")
 	assert(_names() == ["P:attack_phase_changed:idle", "P:staggered", "D:hit_received", "P:hit_dealt"], "parry order: %s" % [_names()])
 	var stg: Array = log[1]
-	assert(absf(stg[2] - 0.8) < 0.01 and stg[3] == dummy, "stagger duration and source")
+	assert(absf(stg[2] - 0.5) < 0.01 and stg[3] == dummy, "stagger duration (base parry 0.5, no school) and source")
 	assert(log[2][3]["was_parried"], "hit_received says parried")
 	print(">> TEST 3 PASSED")
 

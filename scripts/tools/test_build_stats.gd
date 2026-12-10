@@ -259,5 +259,24 @@ func _run_tests() -> void:
 	dfn.end_block()
 	print(">> TEST 11 PASSED")
 
+	# ---------- TEST 12: парирование — база у всех, полное у Стойки (поправки школы, 2026-12-10) ----------
+	print("\n[TEST 12] parry: base for everyone, full for the Stance school")
+	var bal: CombatCharacter3D = balanced
+	bal.apply_school(null)
+	var base_window: float = bal.stat(StatKeys.PARRY_WINDOW)
+	assert(_near(bal.stat(StatKeys.PARRY_STAGGER), 0.5), "base parry stagger 0.5")
+	assert(_near(bal.stat(StatKeys.PARRY_STAMINA), 0.0), "base parry stamina bonus 0")
+	var stance: SchoolData = load("res://resources/schools/stance.tres")
+	bal.apply_school(stance)
+	assert(_near(bal.stat(StatKeys.PARRY_WINDOW), base_window + 0.05), "Stance: window +0.05")
+	assert(_near(bal.stat(StatKeys.PARRY_STAGGER), 0.8), "Stance: stagger 0.8")
+	assert(_near(bal.stat(StatKeys.PARRY_STAMINA), 15.0), "Stance: +15 stamina")
+	bal.apply_school(stance)  # повторный вызов не дублирует
+	assert(_near(bal.stat(StatKeys.PARRY_STAGGER), 0.8), "re-apply does not stack")
+	bal.apply_school(load("res://resources/schools/onslaught.tres"))
+	assert(_near(bal.stat(StatKeys.PARRY_STAGGER), 0.5) and _near(bal.stat(StatKeys.PARRY_WINDOW), base_window), "other school drops Stance bonus")
+	bal.apply_school(null)
+	print(">> TEST 12 PASSED")
+
 	print("\nALL BUILD STATS TESTS PASSED 100%!")
 	quit()

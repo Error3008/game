@@ -19,7 +19,10 @@ enum BlockState {
 @export_group("Block & Parry")
 @export var block_damage_reduction: float = 0.85
 @export var block_knockback_reduction: float = 0.70
-@export var parry_window_duration: float = 0.20
+## База окна парирования (с). Школа Стойки добавляет своё (SchoolData.stat_modifiers), решение 2026-12-10.
+@export var parry_window_duration: float = 0.15
+## База оглушения атакующего при удачном парировании (с), стат defense.parry_stagger.
+@export var parry_stagger_duration: float = 0.5
 @export var parry_penalty_duration: float = 0.40
 @export var parry_thrust_speed: float = 1.8
 @export var block_blend_speed: float = 10.0
@@ -29,7 +32,7 @@ enum BlockState {
 @export var parry_speed_scale: float = 1.0
 @export var debug_block_visual: bool = true
 
-# Стоимость блока, бонус парирования и длительность guard break живут в CharacterStats
+# Стоимость блока, база бонуса стамины за парирование и длительность guard break живут в CharacterStats
 # (block_impact_stamina_cost, parry_bonus_stamina, guard_break_stagger_duration) — единый источник.
 
 var block_state: BlockState = BlockState.NONE
@@ -47,10 +50,18 @@ func setup(parent_actor: Node3D) -> void:
 	var sb: StatBlock = actor.get("stat_block") if is_instance_valid(actor) else null
 	if sb != null:
 		sb.set_base(StatKeys.PARRY_WINDOW, parry_window_duration)
+		sb.set_base(StatKeys.PARRY_STAGGER, parry_stagger_duration)
 		var s := _stats()
+		sb.set_base(StatKeys.PARRY_STAMINA, s.parry_bonus_stamina if s != null else 0.0)
 		if s != null:
 			sb.set_base(StatKeys.BLOCK_STAMINA_COST, s.block_impact_stamina_cost)
 	_setup_debug_visual()
+
+
+## Итог стата из StatBlock актора; без StatBlock — `fallback`.
+func _stat(key: StringName, fallback: float) -> float:
+	var sb: StatBlock = actor.get("stat_block") if is_instance_valid(actor) else null
+	return sb.get_value(key) if sb != null and sb.has_base(key) else fallback
 
 
 func _stats() -> CharacterStats:
@@ -222,13 +233,14 @@ func evaluate_hit(info: DamageInfo) -> Dictionary:
 		result["knockback_taken"] = Vector3.ZERO
 		result["was_parried"] = true
 
-		# Perfect parry reward: restore stamina (costs 0!)
-		if is_instance_valid(actor) and "stamina_component" in actor and is_instance_valid(actor.stamina_component):
-			actor.stamina_component.restore(_stats().parry_bonus_stamina if _stats() != null else 0.0)
+		# Награда за парирование: стамина (база 0, у Стойки +15) и оглушение атакующего (база 0.5, у Стойки 0.8)
+		var bonus: float = _stat(StatKeys.PARRY_STAMINA, 0.0)
+		if bonus > 0.0 and is_instance_valid(actor) and "stamina_component" in actor and is_instance_valid(actor.stamina_component):
+			actor.stamina_component.restore(bonus)
 
 		if is_instance_valid(attacker):
 			if attacker.has_method("stagger"):
-				attacker.stagger(0.8, actor)
+				attacker.stagger(_stat(StatKeys.PARRY_STAGGER, parry_stagger_duration), actor)
 			elif attacker.has_method("on_attack_deflected"):
 				attacker.on_attack_deflected(actor)
 

@@ -16,6 +16,8 @@ const DASH_COOLDOWN: StringName = &"dash.cooldown"              # с
 const DASH_IFRAME_DURATION: StringName = &"dash.iframe_duration"  # с
 const DASH_STAMINA_COST: StringName = &"dash.stamina_cost"      # стамина
 const PARRY_WINDOW: StringName = &"defense.parry_window"        # с
+const PARRY_STAGGER: StringName = &"defense.parry_stagger"      # с: оглушение того, кого спарировали
+const PARRY_STAMINA: StringName = &"defense.parry_stamina"      # стамина защитнику за удачное парирование
 const BLOCK_STAMINA_COST: StringName = &"defense.block_stamina_cost"  # стамина
 const DAMAGE_TAKEN: StringName = &"damage.taken"                # множитель входящего урона
 const DAMAGE_TAKEN_PHYSICAL: StringName = &"damage.taken_physical"  # множитель входящего физического урона (броня)
@@ -41,6 +43,8 @@ const BOUNDS: Dictionary = {
 	DASH_IFRAME_DURATION: Vector2(0.1, 0.4),
 	DASH_STAMINA_COST: Vector2(5.0, 50.0),
 	PARRY_WINDOW: Vector2(0.1, 0.4),
+	PARRY_STAGGER: Vector2(0.2, 1.5),
+	PARRY_STAMINA: Vector2(0.0, 50.0),
 	BLOCK_STAMINA_COST: Vector2(5.0, 60.0),
 	DAMAGE_TAKEN: Vector2(0.6, 1.5),
 	DAMAGE_TAKEN_PHYSICAL: Vector2(0.6, 1.5),
