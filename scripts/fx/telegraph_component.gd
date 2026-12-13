@@ -20,6 +20,7 @@ const RAMP_TAGS: Array[StringName] = [&"blade_charge"]
 const KINDS_BY_TELEGRAPH: Dictionary = {
 	&"unblockable": [GLOW_BLADE, GROUND_LINE],
 	&"uninterruptible": [GLOW_BLADE],
+	&"unparryable": [GLOW_BLADE, GROUND_LINE],
 	&"blade_charge": [GLOW_BLADE, RING_GATHER],
 	&"pushback": [RING_WAVE],
 	&"riposte": [GLOW_BLADE],

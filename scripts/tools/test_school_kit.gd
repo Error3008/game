@@ -217,7 +217,8 @@ func _run_tests() -> void:
 	enemy.apply_school(load("res://resources/schools/onslaught.tres") as SchoolData)
 	ai.target = player
 	ai.can_dodge = true
-	assert(ai._ideal_action(EnemyAIController.Threat.LIGHT) == 1 and ai._ideal_action(EnemyAIController.Threat.SERIES) == 1, "onslaught: dash first vs light and Series")
+	assert(ai._ideal_action(EnemyAIController.Threat.LIGHT) == 2 and ai._ideal_action(EnemyAIController.Threat.SERIES) == 1, "onslaught: light into the block, dash first vs Series")
+	assert(on.dash_back_share == 0.2 and st.dash_back_share < 0.0 and tr.dash_back_share < 0.0, "onslaught dashes mostly sideways")
 	ai.can_dodge = false
 	assert(ai._ideal_action(EnemyAIController.Threat.LIGHT) == 2 and ai._ideal_action(EnemyAIController.Threat.SERIES) == 2, "onslaught without dash: block")
 	ai.can_dodge = true

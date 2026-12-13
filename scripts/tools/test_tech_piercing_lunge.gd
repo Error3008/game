@@ -61,11 +61,11 @@ func _run_tests() -> void:
 	var tech := load("res://resources/techniques/piercing_lunge.tres") as TechniqueData
 	assert(tech != null and tech.id == &"piercing_lunge" and tech.school == &"tricks", "technique loads")
 	assert(tech.kind == TechniqueData.Kind.ATTACK_VARIANT and tech.trigger == TechniqueData.TRIGGER_SLOT, "attack variant in a slot")
-	assert(_near(tech.focus_cost, 30.0) and _near(tech.cooldown, 8.0) and tech.telegraph == &"unblockable", "cost, cooldown, telegraph")
+	assert(_near(tech.focus_cost, 30.0) and _near(tech.cooldown, 8.0) and tech.telegraph == &"unparryable", "cost, cooldown, telegraph")
 	var w: WeaponData = tech.attacks[0]
 	assert(w.damage_base == WeaponData.DamageBase.OWNER_HEAVY and _near(w.damage_scale, 0.7), "damage = 0.7 x owner's heavy")
 	assert(_near(player.attack_component.damage_for(w), 24.5) and _near(dummy.attack_component.damage_for(w), 14.0), "player 24.5, enemy 14")
-	assert(not w.unblockable and w.unparryable and w.telegraph == &"unblockable", "weapon flags: blockable, unparryable (4.7)")
+	assert(not w.unblockable and w.unparryable and w.telegraph == &"unparryable", "weapon flags: blockable, unparryable (4.7), orange like Crush")
 	assert(w.action_anim_name == CombatCharacter3D.ACTION_THRUST, "clip name is the ActionSelect contract")
 	assert(_near(w.windup_time, 0.458, 0.001) and _near(w.active_end_time, 0.625, 0.001) and _near(w.total_duration, 1.125, 0.001), "timings from clip")
 	assert(player.animation_tree != null and "parameters/ActionSelect/current_state" in player.animation_tree, "tree has ActionSelect")

@@ -12,4 +12,4 @@ school = &"tricks"
 attacks = Array[ExtResource("1_xi1q4")]([ExtResource("2_weapon")])
 focus_cost = 30.0
 cooldown = 8.0
-telegraph = &"unblockable"
+telegraph = &"unparryable"

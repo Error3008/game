@@ -26,4 +26,5 @@ techniques = Array[Object]([ExtResource("2_crush"), ExtResource("3_series")])
 can_parry = false
 can_kick = false
 dash_first_defense = true
+dash_back_share = 0.2
 stat_modifiers = Array[ExtResource("9_mod")]([SubResource("Mod_block_stamina"), SubResource("Mod_block_reduction")])

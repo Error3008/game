@@ -1655,9 +1655,7 @@ func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
 			# удар вовсе — парирование (бесплатно) или уклон, если на него хватает стамины.
 			if _target_charged():
 				return _parry_or_dodge()
-			# Блок лёгкого стоит 15 стамины, уклон 25 и откат: блок выгоднее. Натиск (блок дорогой) — сначала рывок.
-			if _dash_first() and _can_dash_now():
-				return 1
+			# Блок лёгкого стоит 15 стамины, уклон 25 и откат: блок выгоднее (и Натиску с дорогим блоком).
 			if can_block:
 				return 2
 			return 1 if _can_dash_now() else 0
@@ -1926,6 +1924,9 @@ func _execute_pending_defense() -> void:
 func _execute_random_dodge() -> void:
 	var roll := randf()
 	var back: float = _p(AIParams.DODGE_BACK_BIAS, dodge_back_bias)
+	var sc: SchoolData = actor.current_school
+	if sc != null and sc.dash_back_share >= 0.0:
+		back = sc.dash_back_share  # школа задаёт направление рывков (Натиск — вбок, 4.7)
 	var dir := DashComponent.DashDirection.BACKWARD
 	if roll < back:
 		dir = DashComponent.DashDirection.BACKWARD
