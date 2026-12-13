@@ -15,3 +15,6 @@ duration = 1.25
 telegraph = &"blade_charge"
 action_anim_name = &"blade_charge"
 effect_time = 0.875
+damage_bonus = 0.0
+burn_duration = 2.0
+burn_duration_blocked = 4.0
