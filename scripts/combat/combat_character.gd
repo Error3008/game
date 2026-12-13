@@ -638,7 +638,8 @@ func _new_hit_result() -> Dictionary:
 		"was_blocked": false,
 		"was_guard_broken": false,
 		"final_damage": 0.0,
-		"reacted": false
+		"reacted": false,
+		"trapped": false
 	}
 
 
@@ -657,6 +658,7 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 	var final_damage := info.amount
 	var final_knockback := info.knockback
 	var was_blocked := false
+	var in_penalty := false
 
 	# 2. DefenseComponent evaluation (Block, Parry, Penalty, Backstab check)
 	if is_instance_valid(defense_component):
@@ -679,6 +681,7 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 				play_block_impact()
 
 		if eval["was_penalty"]:
+			in_penalty = true
 			print("[%s] STRUCK DURING PARRY PENALTY! Defenses broken." % name)
 
 	result["was_blocked"] = was_blocked
@@ -697,7 +700,12 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 	if armored:
 		final_knockback *= 0.3
 	if info.causes_hit_react and not armored and is_alive() and not was_blocked and final_damage > 0.0 and not is_staggered:
-		_react_to_hit()
+		if in_penalty and info.penalty_stagger > 0.0:
+			# Ловушка (Финт, 4.7): спарировал паузу — удар оглушает вместо вздрагивания.
+			stagger(info.penalty_stagger, attacker_node)
+			result["trapped"] = true
+		else:
+			_react_to_hit()
 		result["reacted"] = true
 
 	# 5. Apply physical knockback

@@ -56,6 +56,9 @@ enum DamageBase { OWN, OWNER_HEAVY, OWNER_LIGHT }
 @export var hyper_armor: bool = false
 ## Вклад в шкалу слома (этап 5).
 @export var break_damage: float = 0.0
+## Ловушка (Финт, 4.7): чистое попадание по цели в штрафе парирования — оглушение на столько секунд
+## вместо вздрагивания. 0 — обычный удар.
+@export var penalty_stagger: float = 0.0
 ## Метка телеграфа для FX и ИИ (этап 2): &"" = обычный удар.
 @export var telegraph: StringName = &""
 ## Длина красной линии на земле (м) от центра актора; 0 = стандартная `TelegraphComponent.line_length`.

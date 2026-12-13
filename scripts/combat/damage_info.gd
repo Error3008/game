@@ -17,6 +17,8 @@ var unparryable: bool = false
 var causes_hit_react: bool = true
 ## Вклад в шкалу слома (этап 5). Пока не используется.
 var break_damage: float = 0.0
+## Попадание по цели в штрафе парирования оглушает на столько секунд (WeaponData.penalty_stagger). 0 — нет.
+var penalty_stagger: float = 0.0
 ## Цена блока этого удара в стамине защитника (WeaponData.block_stamina_damage). -1 = базовая цена блока.
 var block_stamina: float = -1.0
 ## Откуда удар: &"heavy", &"light", &"kick", &"burn", &"direct", позже id приёмов.

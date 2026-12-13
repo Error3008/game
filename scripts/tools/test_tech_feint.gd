@@ -190,6 +190,34 @@ func _run_tests() -> void:
 	assert(not player.is_attacking, "bluff ended")
 	print(">> TEST 8 PASSED")
 
+	print("\n[TEST 8b] trap: Feint strike on a target in PARRY_PENALTY staggers 1.0 s instead of hit-react")
+	assert(_near(tech.feint_strike.penalty_stagger, 1.0), "feint strike: penalty_stagger 1.0")
+	assert(_near((load("res://resources/weapons/enemy_sword_light.tres") as WeaponData).penalty_stagger, 0.0), "plain light: no trap")
+	# в штрафе: удар Финта оглушает
+	_reset()
+	dummy.cmd_block_start()
+	assert(dummy.cmd_parry(), "dummy parries")
+	_run(0.2)
+	assert(dummy.defense_component.block_state == DefenseComponent.BlockState.PARRY_PENALTY, "dummy in penalty")
+	var trap := DamageInfo.make(14.0, Vector3.ZERO, player, &"light")
+	trap.penalty_stagger = 1.0
+	var tr: Dictionary = dummy.take_hit(trap)
+	assert(tr["trapped"] and dummy.is_staggered and _near(dummy.stagger_timer, 1.0, 0.05), "trapped: stagger 1.0 s")
+	# в штрафе, но обычный удар — вздрагивание
+	_reset()
+	dummy.cmd_block_start()
+	dummy.cmd_parry()
+	_run(0.2)
+	tr = dummy.take_hit(DamageInfo.make(14.0, Vector3.ZERO, player, &"light"))
+	assert(not tr["trapped"] and tr["reacted"] and dummy.stagger_timer < 0.5, "plain hit in penalty: hit-react only (0.35 s)")
+	# без штрафа удар Финта — вздрагивание
+	_reset()
+	trap = DamageInfo.make(14.0, Vector3.ZERO, player, &"light")
+	trap.penalty_stagger = 1.0
+	tr = dummy.take_hit(trap)
+	assert(not tr["trapped"] and tr["reacted"] and dummy.stagger_timer < 0.5, "no penalty: hit-react only (0.35 s)")
+	print(">> TEST 8b PASSED")
+
 	print("\n[TEST 9] lab drill PARRY mode: parries a real heavy, fooled by bluff and by the sped-up strike")
 	var drill := TechniqueDrill.new()
 	drill.setup(dummy, [] as Array[TechniqueData])

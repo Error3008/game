@@ -11,3 +11,4 @@ damage_scale = 1.0
 knockback_force = 2.5
 stamina_cost = 10.0
 block_stamina_damage = 15.0
+penalty_stagger = 1.0
