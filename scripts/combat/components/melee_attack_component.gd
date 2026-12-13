@@ -37,11 +37,19 @@ var heavy_weapon_data: WeaponData = null
 ## Minimum stamina required to initiate an attack (if policy is SLOW_ATTACK).
 @export var min_stamina_to_attack: float = 0.0
 
+@export_group("Hitbox")
+## Минимальное игровое время открытого хитбокса, с. Ускоренный удар (Финт ловкача ×2.44) проходит
+## активное окно оружия за 3–4 кадра, и клинок проскакивает цель между шагами физики. Если окно
+## оружия кончилось раньше, хитбокс (и активная фаза) держится до этого минимума; рывок вперёд — нет.
+@export var min_hitbox_time: float = 0.1
+
 var is_attacking: bool = false
 var is_exhausted_attack: bool = false
 var attack_speed_scale: float = 1.0
 var attack_time_elapsed: float = 0.0
 var phase: StringName = PHASE_IDLE
+## Сколько игрового времени открыт хитбокс текущего удара.
+var _hitbox_open_time: float = 0.0
 
 var actor: Node3D = null
 var weapon_hitbox: Hitbox = null
@@ -147,22 +155,25 @@ func process_attack(delta: float) -> void:
 	if attack_time_elapsed < weapon_data.windup_time:
 		pass
 
-	# Phase 2: Active Swing
-	elif attack_time_elapsed < weapon_data.active_end_time:
+	# Phase 2: Active Swing (+ добор до min_hitbox_time у слишком быстрого удара)
+	elif attack_time_elapsed < weapon_data.active_end_time or _hitbox_held():
 		_set_phase(PHASE_ACTIVE)
 		if is_instance_valid(weapon_hitbox) and not weapon_hitbox.is_active:
 			weapon_hitbox.apply_weapon(weapon_data)
 			weapon_hitbox.damage = damage_for(weapon_data)
 			weapon_hitbox.damage_source = &"light" if is_instance_valid(light_weapon_data) and weapon_data == light_weapon_data else &"heavy"
 			weapon_hitbox.set_active(true)
+			_hitbox_open_time = 0.0
 			attack_hitbox_opened.emit()
+		_hitbox_open_time += delta
 
-		# Forward lunge along actor facing
-		if is_instance_valid(actor) and actor.has_method("apply_attack_lunge"):
+		# Forward lunge along actor facing (только в окне оружия, добор хитбокса не тащит вперёд)
+		if attack_time_elapsed < weapon_data.active_end_time \
+				and is_instance_valid(actor) and actor.has_method("apply_attack_lunge"):
 			actor.apply_attack_lunge(weapon_data.lunge_speed * attack_speed_scale, delta)
 
-	# Phase 3: Recovery
-	else:
+	# Phase 3: Recovery (в том же кадре, где добор хитбокса набрал минимум)
+	if attack_time_elapsed >= weapon_data.active_end_time and not _hitbox_held():
 		_set_phase(PHASE_RECOVERY)
 		if is_instance_valid(weapon_hitbox) and weapon_hitbox.is_active:
 			weapon_hitbox.set_active(false)
@@ -199,8 +210,13 @@ func end_attack() -> void:
 	cancel_attack()
 
 
+## Хитбокс открыт, окно оружия уже кончилось, но минимальное время ещё не набрано.
+func _hitbox_held() -> bool:
+	return is_instance_valid(weapon_hitbox) and weapon_hitbox.is_active and _hitbox_open_time < min_hitbox_time
+
+
 func is_in_recovery() -> bool:
-	return is_attacking and attack_time_elapsed >= weapon_data.active_end_time
+	return is_attacking and attack_time_elapsed >= weapon_data.active_end_time and not _hitbox_held()
 
 
 ## Защита от прерывания: оружие с hyper_armor, от начала замаха до конца активной фазы.
@@ -209,4 +225,4 @@ func has_hyper_armor() -> bool:
 
 
 func is_in_threat_phase() -> bool:
-	return is_attacking and attack_time_elapsed <= weapon_data.active_end_time
+	return is_attacking and (attack_time_elapsed <= weapon_data.active_end_time or _hitbox_held())
