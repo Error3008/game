@@ -1079,7 +1079,7 @@ func _process_combat(delta: float) -> void:
 		_kick_reroll_left = 0.0
 	elif _kick_reroll_left > 0.0:
 		_kick_reroll_left -= delta
-	if not is_dummy and can_kick and kick_cooldown_timer <= 0.0 and dist <= kick_trigger_dist \
+	if not is_dummy and can_kick and actor.school_allows_kick() and kick_cooldown_timer <= 0.0 and dist <= kick_trigger_dist \
 			and is_player_blocking and _kick_reroll_left <= 0.0 and not actor.is_attacking and not actor.is_kicking:
 		_kick_reroll_left = KICK_REROLL
 		var kick_roll: float = randf()
@@ -1392,7 +1392,7 @@ func _series_step() -> int:
 ## Новичок просто стоит в блоке до конца.
 func _plan_series_parry(cur_step: int) -> void:
 	_series_parry_step = -1
-	if not can_block or cur_step < 0 or cur_step >= 2:
+	if not _can_parry_now() or cur_step < 0 or cur_step >= 2:
 		return
 	var roll: float = randf()
 	if roll >= _skill():
@@ -1447,7 +1447,7 @@ func _series_guard_swing() -> void:
 			var delay: float = maxf(0.0, to_impact - DODGE_LEAD + randf_range(-jitter, jitter)) if to_impact >= 0.0 else 0.0
 			_schedule_defense(5, delay)
 			return
-		if roll < _skill() and step >= 0:
+		if roll < _skill() and step >= 0 and _can_parry_now():
 			# Дэша нет, а блок скоро сломают: парирование бесплатно и даёт стамину — лучший ответ.
 			_why("Серия: стамины %.0f < %.0f (удар в блок %.0f, дэш %.0f), дэш недоступен — парирует удар %d/3 вместо блока" % [
 				st, low, cost, dash_cost, step + 1])
@@ -1610,6 +1610,11 @@ func _can_dash_now() -> bool:
 	return can_dodge and is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
 
 
+## Может ли парировать: блок разрешён настройкой и школа разрешает парирование (4.7: Натиск и Уловки — нет).
+func _can_parry_now() -> bool:
+	return can_block and actor.school_allows_parry()
+
+
 ## Идеальный ответ по таблице 4.1 (0 = ничего: правильнее не делать ничего, чем сделать неверно).
 ## delay — через сколько секунд ответ начнётся (задержка реакции): нужен для расчёта времени удара на опережение.
 func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
@@ -1755,14 +1760,17 @@ func _target_charged() -> bool:
 
 
 ## Парирование или уклон (доля — parry_over_dodge, база 50/50); что-то одно, если второе недоступно (0 — ничего).
+## Школа без парирования: уклон, а без дэша — блок (лучше, чем принять удар открытым).
 func _parry_or_dodge() -> int:
-	var can_parry: bool = can_block
+	var can_parry: bool = _can_parry_now()
 	var can_evade: bool = _can_dash_now()
 	if can_parry and can_evade:
 		return 3 if randf() < _p(AIParams.PARRY_OVER_DODGE, parry_over_dodge) else 1
 	if can_parry:
 		return 3
-	return 1 if can_evade else 0
+	if can_evade:
+		return 1
+	return 2 if can_block and not actor.school_allows_parry() else 0
 
 
 ## Привычная реакция по шансам (старая логика): на обычный удар — норма, на особую угрозу — ошибка.
@@ -1774,7 +1782,7 @@ func _habit_action() -> int:
 	if wants_dodge and effective_cooldown <= 0.0 and can_dash_now:
 		return 1
 	if can_block and (randf() <= _p(AIParams.BLOCK_CHANCE, block_chance)):
-		return 3 if randf() <= _p(AIParams.PARRY_CHANCE, parry_chance) else 2
+		return 3 if randf() <= _p(AIParams.PARRY_CHANCE, parry_chance) and _can_parry_now() else 2
 	return 0
 
 
@@ -1861,9 +1869,10 @@ func _execute_pending_defense() -> void:
 			actor.cmd_block_start()
 			block_hold_timer = randf_range(block_duration_min, block_duration_max)
 		3:
-			# Block + active parry window
+			# Block + active parry window (школа без парирования — просто блок, страховка от ошибки выбора).
 			actor.cmd_block_start()
-			actor.cmd_parry()
+			if actor.school_allows_parry():
+				actor.cmd_parry()
 			block_hold_timer = randf_range(block_duration_min, block_duration_max)
 		6, 7:
 			# Сбить неблокируемый удар лёгкой / размен Напроломом: из блока удар = парирование — сначала опустить.

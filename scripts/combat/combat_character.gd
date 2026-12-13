@@ -213,11 +213,25 @@ func _discover_and_setup_components() -> void:
 ## Источник модификаторов школы в StatBlock.
 const SCHOOL_SOURCE: StringName = &"school"
 
+## Текущая школа (из apply_school); null = воин без школы, ему доступно всё.
+var current_school: SchoolData = null
+
+
+## Разрешает ли школа парирование (4.7). Без школы — да.
+func school_allows_parry() -> bool:
+	return current_school == null or current_school.can_parry
+
+
+## Разрешает ли школа пинок (4.7). Без школы — да. Отбив из блока — приём, этот запрет его не касается.
+func school_allows_kick() -> bool:
+	return current_school == null or current_school.can_kick
+
 
 ## Школа приёмов (4.2): запал школы, все её приёмы экипированы, самостоятельные (TRIGGER_SLOT) — в слоты 1–4,
 ## поправки школы к статам (`stat_modifiers`, источник &"school").
 ## null = воин без школы: приёмов, запала и поправок нет. Безопасно вызывать повторно (прежний набор снимается).
 func apply_school(school: SchoolData) -> void:
+	current_school = school
 	if not is_instance_valid(technique_component):
 		return
 	technique_component.reset()
@@ -479,7 +493,8 @@ func _start_attack(light: bool) -> bool:
 	if is_staggered or is_dashing or is_kicking or is_healing or is_using_technique:
 		return false
 	if is_blocking():
-		return cmd_parry()
+		# Атака в блоке = парирование; школа без парирования из блока не бьёт.
+		return cmd_parry() if school_allows_parry() else false
 	if is_instance_valid(attack_component):
 		target_combat_movement = Vector2.ZERO
 		target_combat_mode = 1.0
@@ -516,7 +531,7 @@ func cmd_heal() -> bool:
 func cmd_kick() -> bool:
 	if is_staggered or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique:
 		return false
-	if is_blocking():
+	if is_blocking() or not school_allows_kick():
 		return false
 	if is_instance_valid(kick_component):
 		target_combat_movement = Vector2.ZERO
@@ -571,7 +586,7 @@ func cmd_block_release() -> void:
 
 
 func cmd_parry() -> bool:
-	if is_using_technique or not is_instance_valid(defense_component):
+	if is_using_technique or not school_allows_parry() or not is_instance_valid(defense_component):
 		return false
 	var success := defense_component.trigger_parry()
 	if success:

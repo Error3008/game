@@ -12,3 +12,7 @@ extends Resource
 @export var focus_regen: float = 8.0
 ## Поправки школы к базовым статам (источник &"school"): например, Стойка — полное парирование.
 @export var stat_modifiers: Array[StatModifier] = []
+## Базовые действия школы (4.7): что школа разрешает из общего арсенала. Без школы можно всё.
+## Натиск и Уловки не парируют; пинок только у Уловок. Отбив Стойки (пинок в блоке) — приём, флаг его не трогает.
+@export var can_parry: bool = true
+@export var can_kick: bool = true
