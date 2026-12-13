@@ -15,6 +15,7 @@ total_duration = 1.125
 lunge_speed = 3.5
 unparryable = true
 telegraph = &"unparryable"
+break_damage = 20.0
 telegraph_length = 2.3
 reach = 2.85
 impact_frac_near = 0.05

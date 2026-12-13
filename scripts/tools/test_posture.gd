@@ -77,11 +77,13 @@ func _run_tests() -> void:
 	var series := load("res://resources/weapons/series_1.tres") as WeaponData
 	var feint_strike := load("res://resources/weapons/feint_strike.tres") as WeaponData
 	var enemy_heavy := load("res://resources/weapons/enemy_sword.tres") as WeaponData
+	var lunge := load("res://resources/weapons/piercing_lunge.tres") as WeaponData
 
 	print("\n[TEST 1] stat and weapon numbers")
 	_reset()
 	assert(_near(dummy.stat(StatKeys.POSTURE_MAX), 100.0), "posture.max = 100")
 	assert(_near(heavy.break_damage, 20.0) and _near(enemy_heavy.break_damage, 20.0), "heavy 20")
+	assert(_near(lunge.break_damage, 20.0), "Piercing Lunge 20")
 	assert(_near(crush.break_damage, 30.0) and _near(crush.break_block_share, 0.5), "Crush 30, half in block")
 	assert(_near(light.break_damage, 0.0) and _near(series.break_damage, 0.0) and _near(feint_strike.break_damage, 0.0), "lights 0")
 	assert(_near(_posture(dummy), 0.0) and not dummy.is_posture_broken(), "starts empty")
@@ -135,13 +137,13 @@ func _run_tests() -> void:
 	assert(_near(_posture(dummy), 40.0), "trap +40, got %.1f" % _posture(dummy))
 	assert(dummy.is_staggered and not dummy.is_posture_broken(), "plain stagger, not broken")
 
-	print("\n[TEST 7] burn tick +5")
+	print("\n[TEST 7] burn tick +2.5 (5 per second)")
 	_reset()
 	dummy.status_component.ignite(4.0, 2.0, 0.5, player)
 	dummy.status_component.update(0.5)
-	assert(_near(_posture(dummy), 5.0), "one tick +5")
+	assert(_near(_posture(dummy), 2.5), "one tick +2.5")
 	dummy.status_component.update(1.5)
-	assert(_near(_posture(dummy), 20.0), "four ticks over 2 s +20, got %.1f" % _posture(dummy))
+	assert(_near(_posture(dummy), 10.0), "four ticks over 2 s +10, got %.1f" % _posture(dummy))
 
 	print("\n[TEST 8] decay 15/s after 2 s")
 	_reset()

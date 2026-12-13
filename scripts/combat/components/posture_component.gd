@@ -23,8 +23,8 @@ signal posture_recovered
 const PARRIED_BREAK: float = 35.0
 ## Вклад пойманного Финта (удар по цели в штрафе парирования).
 const TRAP_BREAK: float = 40.0
-## Вклад одного тика горения.
-const BURN_TICK_BREAK: float = 5.0
+## Вклад одного тика горения (тик 0.5 с → 5 в секунду; решение владельца 2026-12-13).
+const BURN_TICK_BREAK: float = 2.5
 
 var actor: CombatCharacter3D = null
 var current_posture: float = 0.0
