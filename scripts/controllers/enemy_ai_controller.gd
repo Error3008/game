@@ -1738,8 +1738,10 @@ func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
 	return _habit_action()
 
 
-## Цель застыла в паузе Финта (замах заморожен, ждёт выбора): профи бьёт лёгкой в замах, если достаёт
-## (по стоящей цели) и хватает стамины на лёгкую. Решение одно на паузу. true — кадр занят ударом.
+## Цель застыла в паузе Финта (замах заморожен, ждёт выбора). Пауза без брони: профи бьёт лёгкой в замах,
+## если достаёт (по стоящей цели) и хватает стамины. Пауза держит лёгкие (feint_hold_light_armor, 2026-12-13):
+## профи не бьёт (лёгкая лишь разменяет здоровье на удар Финта), ошибка умения — бьёт.
+## Решение одно на паузу. true — кадр занят ударом.
 func _process_feint_pause() -> bool:
 	var t := target as CombatCharacter3D
 	if is_dummy or t == null or not t.is_attacking:
@@ -1756,7 +1758,13 @@ func _process_feint_pause() -> bool:
 	var reach: float = _prep_reach(w)
 	var paid: bool = is_instance_valid(actor.stamina_component) and actor.stamina_component.can_afford(w.stamina_cost)
 	var roll: float = randf()
-	if roll >= _skill():
+	var tdata: TechniqueData = t.technique_component.current()
+	var armored: bool = tdata != null and tdata.feint_hold_light_armor
+	if armored and roll < _skill():
+		# Пауза держит лёгкие (2026-12-13): лёгкая лишь разменяет здоровье на удар Финта — ждать его.
+		_why("цель в паузе Финта — не бьёт: пауза держит лёгкие, ждёт удара (бросок %.2f < умение %.2f)" % [roll, _skill()])
+		return false
+	if not armored and roll >= _skill():
 		_why("цель в паузе Финта — не заметил (бросок %.2f ≥ умение %.2f)" % [roll, _skill()])
 		return false
 	if dist > reach or not paid:
@@ -1774,7 +1782,10 @@ func _process_feint_pause() -> bool:
 	_feint_guard = false
 	block_hold_timer = 0.0
 	if actor.cmd_attack_light():
-		_why("цель в паузе Финта — БЬЁТ лёгкой в замах, дист %.1f (бросок %.2f < умение %.2f)" % [dist, roll, _skill()])
+		if armored:
+			_why("цель в паузе Финта — БЬЁТ лёгкой в замах, дист %.1f — ОШИБКА: пауза держит лёгкие, будет размен (бросок %.2f ≥ умение %.2f)" % [dist, roll, _skill()])
+		else:
+			_why("цель в паузе Финта — БЬЁТ лёгкой в замах, дист %.1f (бросок %.2f < умение %.2f)" % [dist, roll, _skill()])
 		_start_attack_cooldown()
 		return true
 	return false

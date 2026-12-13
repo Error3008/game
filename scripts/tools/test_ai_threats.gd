@@ -995,7 +995,7 @@ func _run_tests() -> void:
 	print(">> TEST 24 PASSED")
 
 	# ---------- TEST 25 ----------
-	print("\n[TEST 25] Feint reading: after feints veteran risks a block on a heavy, novice hardly; strike light into the feint pause")
+	print("\n[TEST 25] Feint reading: after feints veteran risks a block on a heavy, novice hardly; the armored feint pause: veteran waits, novice strikes")
 	var guard25 := {}
 	for prof25: float in [0.9, 0.1]:
 		_setup_ai(prof25)
@@ -1020,6 +1020,7 @@ func _run_tests() -> void:
 	for prof25: float in [1.0, 0.0]:
 		_setup_ai(prof25)
 		ai.can_dodge = false
+		ai.ideal_combat_dist_min = 0.5  # не отходит за время замаха: пауза в досягаемости лёгкой
 		var hits25 := 0
 		var near25 := 0
 		for i in 6:
@@ -1048,11 +1049,13 @@ func _run_tests() -> void:
 		struck25[prof25] = hits25
 		reachable25[prof25] = near25
 	ai.can_dodge = true
+	ai.ideal_combat_dist_min = 2.0
 	print("  feint pause from 1.4 m (in light reach %.1f): veteran struck %d/%d, novice %d/%d" % [
 		light_reach25, struck25[1.0], reachable25[1.0], struck25[0.0], reachable25[0.0]])
-	assert(reachable25[1.0] >= 3, "the pause is in light reach in most rounds")
-	assert(struck25[1.0] == reachable25[1.0], "veteran hits the frozen feint windup whenever the light reaches")
-	assert(struck25[0.0] == 0, "zero professionalism never reads the pause")
+	# Пауза Финта держит лёгкие (2026-12-13): лёгкая в неё — лишь размен.
+	assert(reachable25[1.0] >= 3 and reachable25[0.0] >= 3, "the pause is in light reach in most rounds")
+	assert(struck25[1.0] == 0, "veteran knows the pause holds lights: does not strike into it")
+	assert(struck25[0.0] == reachable25[0.0], "novice misreads the armored pause: strikes whenever the light reaches")
 	print(">> TEST 25 PASSED")
 
 	# ---------- TEST 26 (в конце: свои кубики не сдвигают поток случайных чисел для тестов выше) ----------
