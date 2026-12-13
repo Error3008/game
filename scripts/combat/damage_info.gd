@@ -19,6 +19,8 @@ var causes_hit_react: bool = true
 var break_damage: float = 0.0
 ## Доля break_damage, которая идёт в шкалу при попадании в блок (Напролом 0.5). 0 — блок не ломает.
 var break_block_share: float = 0.0
+## Вклад в шкалу защитника при ударе в блок (WeaponData.block_break_damage); берётся больший с долей выше.
+var block_break_damage: float = 0.0
 ## Попадание по цели в штрафе парирования оглушает на столько секунд (WeaponData.penalty_stagger). 0 — нет.
 var penalty_stagger: float = 0.0
 ## Цена блока этого удара в стамине защитника (WeaponData.block_stamina_damage). -1 = базовая цена блока.

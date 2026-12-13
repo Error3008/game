@@ -13,9 +13,9 @@ signal posture_recovered
 ## Максимум шкалы (база ключа `posture.max`).
 @export var max_posture: float = 100.0
 ## Затухание, ед/с.
-@export var decay_rate: float = 15.0
+@export var decay_rate: float = 2.0
 ## Пауза после последнего пополнения до затухания, с.
-@export var decay_delay: float = 2.0
+@export var decay_delay: float = 6.0
 ## Сколько длится «сломлен», с.
 @export var broken_duration: float = 2.5
 

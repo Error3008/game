@@ -8,3 +8,4 @@ damage = 20.0
 lunge_speed = 2.0
 reach = 2.4
 break_damage = 20.0
+block_break_damage = 10.0

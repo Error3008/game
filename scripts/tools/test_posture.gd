@@ -51,6 +51,7 @@ func _hit_dummy(w: WeaponData) -> Dictionary:
 	var info := DamageInfo.make(w.damage, Vector3(0, 0, -1), player, &"heavy", w.block_stamina_damage)
 	info.break_damage = w.break_damage
 	info.break_block_share = w.break_block_share
+	info.block_break_damage = w.block_break_damage
 	info.penalty_stagger = w.penalty_stagger
 	info.unparryable = w.unparryable
 	return dummy.take_hit(info)
@@ -85,27 +86,29 @@ func _run_tests() -> void:
 	assert(_near(heavy.break_damage, 20.0) and _near(enemy_heavy.break_damage, 20.0), "heavy 20")
 	assert(_near(lunge.break_damage, 20.0), "Piercing Lunge 20")
 	assert(_near(crush.break_damage, 30.0) and _near(crush.break_block_share, 0.5), "Crush 30, half in block")
-	assert(_near(light.break_damage, 0.0) and _near(series.break_damage, 0.0) and _near(feint_strike.break_damage, 0.0), "lights 0")
+	assert(_near(light.break_damage, 5.0) and _near(series.break_damage, 5.0) and _near(feint_strike.break_damage, 5.0), "lights 5")
 	assert(_near(_posture(dummy), 0.0) and not dummy.is_posture_broken(), "starts empty")
 
-	print("\n[TEST 2] clean hits: heavy 20, Crush 30, light 0")
+	print("\n[TEST 2] clean hits: heavy 20, Crush 30, light 5")
 	_reset()
 	_hit_dummy(heavy)
 	assert(_near(_posture(dummy), 20.0), "heavy +20, got %.1f" % _posture(dummy))
 	dummy.is_staggered = false
 	_hit_dummy(light)
-	assert(_near(_posture(dummy), 20.0), "light +0")
+	assert(_near(_posture(dummy), 25.0), "light +5, got %.1f" % _posture(dummy))
 	dummy.is_staggered = false
 	_hit_dummy(crush)
-	assert(_near(_posture(dummy), 50.0), "Crush +30")
+	assert(_near(_posture(dummy), 55.0), "Crush +30")
 
-	print("\n[TEST 3] block: heavy 0, Crush half")
+	print("\n[TEST 3] block fills the defender: light 5, heavy 10, Crush 15 (half of 30)")
 	_reset()
 	assert(dummy.cmd_block_start() and dummy.is_blocking(), "dummy blocks")
 	var r: Dictionary = _hit_dummy(heavy)
-	assert(r["was_blocked"] and _near(_posture(dummy), 0.0), "blocked heavy +0")
+	assert(r["was_blocked"] and _near(_posture(dummy), 10.0), "blocked heavy +10, got %.1f" % _posture(dummy))
 	r = _hit_dummy(crush)
-	assert(r["was_blocked"] and _near(_posture(dummy), 15.0), "blocked Crush +15, got %.1f" % _posture(dummy))
+	assert(r["was_blocked"] and _near(_posture(dummy), 25.0), "blocked Crush +15, got %.1f" % _posture(dummy))
+	r = _hit_dummy(load("res://resources/weapons/greatsword_light.tres") as WeaponData)
+	assert(r["was_blocked"] and _near(_posture(dummy), 30.0), "blocked light +5, got %.1f" % _posture(dummy))
 
 	print("\n[TEST 4] parried attacker +35")
 	_reset()
@@ -134,7 +137,7 @@ func _run_tests() -> void:
 	dummy.defense_component.penalty_timer = 0.4
 	r = _hit_dummy(feint_strike)
 	assert(r["trapped"], "trapped")
-	assert(_near(_posture(dummy), 40.0), "trap +40, got %.1f" % _posture(dummy))
+	assert(_near(_posture(dummy), 45.0), "strike 5 + trap 40, got %.1f" % _posture(dummy))
 	assert(dummy.is_staggered and not dummy.is_posture_broken(), "plain stagger, not broken")
 
 	print("\n[TEST 7] burn tick +2.5 (5 per second)")
@@ -145,17 +148,17 @@ func _run_tests() -> void:
 	dummy.status_component.update(1.5)
 	assert(_near(_posture(dummy), 10.0), "four ticks over 2 s +10, got %.1f" % _posture(dummy))
 
-	print("\n[TEST 8] decay 15/s after 2 s")
+	print("\n[TEST 8] decay 2/s after 6 s")
 	_reset()
 	dummy.posture_component.add(50.0, player)
-	dummy.posture_component.update(1.9)
-	assert(_near(_posture(dummy), 50.0), "no decay before 2 s")
+	dummy.posture_component.update(5.9)
+	assert(_near(_posture(dummy), 50.0), "no decay before 6 s")
 	dummy.posture_component.update(1.1)
-	assert(_near(_posture(dummy), 35.0), "15 after 1 s of decay, got %.1f" % _posture(dummy))
+	assert(_near(_posture(dummy), 48.0), "2 after 1 s of decay, got %.1f" % _posture(dummy))
 	dummy.posture_component.add(5.0, player)
-	dummy.posture_component.update(1.0)
-	assert(_near(_posture(dummy), 40.0), "new hit restarts the pause")
-	dummy.posture_component.update(10.0)
+	dummy.posture_component.update(5.0)
+	assert(_near(_posture(dummy), 53.0), "new hit restarts the pause")
+	dummy.posture_component.update(60.0)
 	assert(_near(_posture(dummy), 0.0), "decays to 0, not below")
 
 	print("\n[TEST 9] full bar -> broken 2.5 s, then 0")
@@ -186,13 +189,13 @@ func _run_tests() -> void:
 	assert(r["was_parried"] and dummy.is_posture_broken(), "70 + 35 -> broken")
 	assert(_near(dummy.stagger_timer, 2.5), "broken stagger overrides parry stagger")
 
-	print("\n[TEST 11] guard break by stamina does not touch the bar")
+	print("\n[TEST 11] guard break by stamina: only the blocked-hit share, no break")
 	_reset()
 	dummy.cmd_block_start()
 	dummy.stamina_component.current_stamina = 5.0
 	r = _hit_dummy(heavy)
 	assert(r["was_guard_broken"], "guard broken")
-	assert(_near(_posture(dummy), 0.0) and not dummy.is_posture_broken(), "posture untouched")
+	assert(_near(_posture(dummy), 10.0) and not dummy.is_posture_broken(), "only the blocked-hit +10, not broken, got %.1f" % _posture(dummy))
 
 	print("\n[TEST 12] reset on restore_full and on death")
 	_reset()

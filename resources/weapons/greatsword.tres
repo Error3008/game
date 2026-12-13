@@ -5,3 +5,4 @@
 [resource]
 script = ExtResource("1_weapon")
 break_damage = 20.0
+block_break_damage = 10.0

@@ -931,7 +931,7 @@ func _add_hit_posture(info: DamageInfo, was_blocked: bool, final_damage: float, 
 		return
 	var amount: float = 0.0
 	if was_blocked:
-		amount = info.break_damage * info.break_block_share
+		amount = maxf(info.break_damage * info.break_block_share, info.block_break_damage)
 	elif final_damage > 0.0:
 		amount = info.break_damage
 	if trapped:

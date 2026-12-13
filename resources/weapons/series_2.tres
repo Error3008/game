@@ -18,3 +18,5 @@ speed_scale = 1.1
 stamina_cost = 10.0
 block_stamina_damage = 20.0
 reach = 1.75
+block_break_damage = 5.0
+break_damage = 5.0
