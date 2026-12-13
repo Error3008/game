@@ -13,6 +13,7 @@ var damage_type: DamageInfo.DamageType = DamageInfo.DamageType.PHYSICAL
 var unblockable: bool = false
 var unparryable: bool = false
 var break_damage: float = 0.0
+var break_block_share: float = 0.0
 var penalty_stagger: float = 0.0
 
 ## Метка источника для DamageInfo.source (&"heavy", &"light"); MeleeAttackComponent выставляет по типу атаки.
@@ -88,6 +89,7 @@ func apply_weapon(w: WeaponData) -> void:
 	unblockable = w.unblockable
 	unparryable = w.unparryable
 	break_damage = w.break_damage
+	break_block_share = w.break_block_share
 	penalty_stagger = w.penalty_stagger
 
 
@@ -97,6 +99,7 @@ func _build_damage_info(knockback_dir: Vector3, target: Node3D = null) -> Damage
 	info.unblockable = unblockable
 	info.unparryable = unparryable
 	info.break_damage = break_damage
+	info.break_block_share = break_block_share
 	info.penalty_stagger = penalty_stagger
 	if target != null:
 		info.contact_point = _contact_point(target)

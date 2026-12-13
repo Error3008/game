@@ -15,8 +15,10 @@ var unblockable: bool = false
 var unparryable: bool = false
 ## false — удар не запускает hit-react (например, горение).
 var causes_hit_react: bool = true
-## Вклад в шкалу слома (этап 5). Пока не используется.
+## Вклад в шкалу слома цели при чистом попадании (этап 5).
 var break_damage: float = 0.0
+## Доля break_damage, которая идёт в шкалу при попадании в блок (Напролом 0.5). 0 — блок не ломает.
+var break_block_share: float = 0.0
 ## Попадание по цели в штрафе парирования оглушает на столько секунд (WeaponData.penalty_stagger). 0 — нет.
 var penalty_stagger: float = 0.0
 ## Цена блока этого удара в стамине защитника (WeaponData.block_stamina_damage). -1 = базовая цена блока.

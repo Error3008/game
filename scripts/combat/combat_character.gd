@@ -57,6 +57,7 @@ var heal_component: HealComponent = null
 var focus_component: FocusComponent = null
 var technique_component: TechniqueComponent = null
 var status_component: StatusComponent = null
+var posture_component: PostureComponent = null
 
 # Target & Combat State
 var current_target: Node3D = null
@@ -206,6 +207,13 @@ func _discover_and_setup_components() -> void:
 		add_child(status_component)
 	status_component.setup(self)
 
+	posture_component = get_node_or_null("PostureComponent") as PostureComponent
+	if not is_instance_valid(posture_component):
+		posture_component = PostureComponent.new()
+		posture_component.name = "PostureComponent"
+		add_child(posture_component)
+	posture_component.setup(self)
+
 	# Базы уже зарегистрированы компонентами — теперь накладываем билд.
 	apply_build()
 
@@ -327,6 +335,8 @@ func _physics_process(delta: float) -> void:
 		technique_component.update(delta)
 	if is_instance_valid(status_component):
 		status_component.update(delta)
+	if is_instance_valid(posture_component):
+		posture_component.update(delta)
 
 	# Always tick dash component (cooldown countdown + active dash movement)
 	if is_instance_valid(dash_component):
@@ -708,6 +718,9 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 			_react_to_hit()
 		result["reacted"] = true
 
+	# 4б. Шкала слома (этап 5): чистое попадание — break_damage, блок — его доля (Напролом), ловушка Финта — сверху.
+	_add_hit_posture(info, was_blocked, final_damage, result["trapped"])
+
 	# 5. Apply physical knockback
 	velocity.x += final_knockback.x
 	velocity.z += final_knockback.z
@@ -717,6 +730,9 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 func stagger(duration: float = 0.8, from_node: Node3D = null) -> void:
 	if not is_alive():
 		return
+	# Сломленного не выводит из слома более короткое оглушение (Контрудар, пинок).
+	if is_posture_broken():
+		duration = maxf(duration, posture_component.broken_timer)
 
 	_cancel_all_actions()
 	abort_action()
@@ -796,7 +812,26 @@ func restore_full() -> void:
 	focus_component.restore_full()
 	technique_component.reset()
 	status_component.reset()
+	posture_component.reset()
 	heal_component.init_from_stats(stats)
+
+
+## Сломлен ли актор (шкала слома полна, окно добивания).
+func is_posture_broken() -> bool:
+	return is_instance_valid(posture_component) and posture_component.is_broken
+
+
+func _add_hit_posture(info: DamageInfo, was_blocked: bool, final_damage: float, trapped: bool) -> void:
+	if not is_instance_valid(posture_component):
+		return
+	var amount: float = 0.0
+	if was_blocked:
+		amount = info.break_damage * info.break_block_share
+	elif final_damage > 0.0:
+		amount = info.break_damage
+	if trapped:
+		amount += PostureComponent.TRAP_BREAK
+	posture_component.add(amount, info.attacker)
 
 
 func is_alive() -> bool:
@@ -811,6 +846,8 @@ func _on_died(attacker: Node3D) -> void:
 	print("[%s] has DIED!" % name)
 	if is_instance_valid(status_component):
 		status_component.reset()
+	if is_instance_valid(posture_component):
+		posture_component.reset()
 	is_staggered = false
 	_cancel_all_actions()
 

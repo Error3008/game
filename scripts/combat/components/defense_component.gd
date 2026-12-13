@@ -244,6 +244,10 @@ func evaluate_hit(info: DamageInfo) -> Dictionary:
 				attacker.stagger(_stat(StatKeys.PARRY_STAGGER, parry_stagger_duration), actor)
 			elif attacker.has_method("on_attack_deflected"):
 				attacker.on_attack_deflected(actor)
+			# Шкала слома атакующего (этап 5): спарированный удар +35.
+			var att_actor := attacker as CombatCharacter3D
+			if is_instance_valid(att_actor) and is_instance_valid(att_actor.posture_component):
+				att_actor.posture_component.add(PostureComponent.PARRIED_BREAK, actor)
 
 		parry_successful.emit(attacker)
 

@@ -92,5 +92,5 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 ## Взмах клинка (след меча) от старта приёма, с.
 @export var swing_start: float = 0.167
 @export var swing_end: float = 0.35
-## Множитель вклада в шкалу слома. Шкалы пока нет (этап 4 ROADMAP): поле только хранится.
+## Множитель вклада в шкалу слома: Контрудар = break_damage тяжёлой владельца × это число (1.5 → 30).
 @export var break_multiplier: float = 1.0

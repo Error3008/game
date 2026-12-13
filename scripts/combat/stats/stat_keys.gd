@@ -27,6 +27,7 @@ const STAMINA_REGEN: StringName = &"stamina.regen"             # стамина/
 const HEALTH_MAX: StringName = &"health.max"
 const FOCUS_MAX: StringName = &"focus.max"                    # запал; 0 = у воина нет запала
 const FOCUS_REGEN: StringName = &"focus.regen"                # запал/с
+const POSTURE_MAX: StringName = &"posture.max"                # шкала слома (этап 5)
 
 ## key -> Vector2(min, max). Clamp применяется в StatBlock.get_value().
 const BOUNDS: Dictionary = {
@@ -55,6 +56,7 @@ const BOUNDS: Dictionary = {
 	HEALTH_MAX: Vector2(50.0, 300.0),
 	FOCUS_MAX: Vector2(0.0, 200.0),
 	FOCUS_REGEN: Vector2(0.0, 30.0),
+	POSTURE_MAX: Vector2(50.0, 300.0),
 }
 
 

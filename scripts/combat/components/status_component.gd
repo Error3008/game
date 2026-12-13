@@ -131,6 +131,8 @@ func _tick_burn(amount: float) -> void:
 	if is_instance_valid(actor.health_component):
 		var att: Node3D = burn_attacker if is_instance_valid(burn_attacker) else null
 		actor.health_component.take_damage(final_damage, att)
+	if is_instance_valid(actor.posture_component):
+		actor.posture_component.add(PostureComponent.BURN_TICK_BREAK, burn_attacker if is_instance_valid(burn_attacker) else null)
 	burn_ticked.emit(final_damage)
 
 
