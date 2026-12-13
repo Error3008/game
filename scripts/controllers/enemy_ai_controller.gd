@@ -386,7 +386,9 @@ func _roll_reaction_delay() -> float:
 func _plan_next_attack() -> void:
 	var light_p: float = _p(AIParams.LIGHT_ATTACK_CHANCE, light_attack_chance)
 	var dodges: float = _dodge_read()
-	var parries: float = _read(OpponentModel.Habit.PARRY)
+	# Привычка парировать вообще или доля спарированных своих тяжёлых — что больше
+	# (долгий блок размывает первую, вторая видит именно ответ на тяжёлую; 2026-12-13).
+	var parries: float = maxf(_read(OpponentModel.Habit.PARRY), opponent.parry_vs_heavy() * _skill())
 	# Против любителя дэшей — короткий замах (под него труднее уклониться, промах дешевле);
 	# против любителя парирований — тоже (длинный замах тяжёлой проще спарировать).
 	# Сдвиги не складываются: берётся больший. Без новых бросков кубика.
@@ -463,12 +465,15 @@ func _use_light_attack() -> bool:
 
 
 ## Цель свободна (ничего не делает, не в блоке), хватает стамины на лёгкую и достаёт ею —
-## значит, перебьёт замах нашей тяжёлой своей лёгкой.
+## значит, перебьёт замах нашей тяжёлой своей лёгкой. Цель в откате своего удара, который кончится
+## раньше контакта нашей тяжёлой, тоже свободна: успеет спарировать или ударить (2026-12-13).
 func _target_can_outspeed(dist: float) -> bool:
 	var t := target as CombatCharacter3D
 	if t == null:
 		return false
-	if t.is_attacking or t.is_staggered or t.is_healing or t.is_dashing or t.is_kicking or t.is_blocking():
+	if t.is_attacking and not _target_free_before_heavy(dist):
+		return false
+	if t.is_staggered or t.is_healing or t.is_dashing or t.is_kicking or t.is_blocking():
 		return false
 	var atk: MeleeAttackComponent = t.attack_component
 	if not is_instance_valid(atk) or not is_instance_valid(atk.light_weapon_data):
@@ -476,6 +481,20 @@ func _target_can_outspeed(dist: float) -> bool:
 	if is_instance_valid(t.stamina_component) and not t.stamina_component.can_afford(atk.light_weapon_data.stamina_cost):
 		return false
 	return dist <= atk.light_weapon_data.reach + REACH_MARGIN
+
+
+## Удар цели в откате и кончится раньше, чем наша тяжёлая с дистанции dist коснётся её.
+func _target_free_before_heavy(dist: float) -> bool:
+	var t := target as CombatCharacter3D
+	var tatk: MeleeAttackComponent = t.attack_component if t != null else null
+	if not is_instance_valid(tatk) or not tatk.is_in_recovery() or not is_instance_valid(tatk.weapon_data):
+		return false
+	var atk: MeleeAttackComponent = actor.attack_component
+	if not is_instance_valid(atk) or not is_instance_valid(atk.heavy_weapon_data):
+		return false
+	var target_left: float = maxf(0.0, (tatk.weapon_data.total_duration - tatk.attack_time_elapsed) / maxf(tatk.attack_speed_scale, 0.1))
+	var own_contact: float = _impact_weapon_time_at(atk.heavy_weapon_data, dist) / maxf(actor.stat(StatKeys.ATTACK_SPEED), 0.1)
+	return target_left < own_contact
 
 
 func _has_light_weapon() -> bool:

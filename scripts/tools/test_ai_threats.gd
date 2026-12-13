@@ -1055,5 +1055,39 @@ func _run_tests() -> void:
 	assert(struck25[0.0] == 0, "zero professionalism never reads the pause")
 	print(">> TEST 25 PASSED")
 
+	# ---------- TEST 26 (в конце: свои кубики не сдвигают поток случайных чисел для тестов выше) ----------
+	print("\n[TEST 26] Target's light in recovery ends before our heavy lands: veteran answers light (2026-12-13)")
+	_round_dist = 1.8
+	var res26 := {}
+	var mask26: int = player.attack_component.weapon_hitbox.collision_mask
+	player.attack_component.weapon_hitbox.collision_mask = 0 # лёгкая игрока мимо: ИИ не вздрагивает
+	for c: Array in [["pro", 1.0], ["novice", 0.0]]:
+		_setup_ai(c[1])
+		ai.can_dodge = false
+		ai.can_block = false
+		var lights26 := 0
+		for i in 10:
+			_reset_round()
+			for f in 6:
+				await physics_frame
+			assert(player.cmd_attack_light(), "player swings light")
+			for f in 120:
+				await physics_frame
+				if player.attack_component.is_in_recovery():
+					break
+			assert(player.attack_component.is_in_recovery(), "player light in recovery")
+			ai._planned_light = false
+			ai._planned_technique = &""
+			assert(ai._execute_planned_attack("test"), "enemy starts its strike")
+			if enemy.get_current_attack_profile() == enemy.attack_component.light_weapon_data:
+				lights26 += 1
+		res26[c[0]] = lights26
+		print("  %s: light %d/10" % [c[0], lights26])
+	player.attack_component.weapon_hitbox.collision_mask = mask26
+	_round_dist = 1.6
+	assert(res26["pro"] == 10, "veteran does not swing heavy into a light recovery that ends before contact")
+	assert(res26["novice"] <= 3, "novice mostly keeps the heavy")
+	print(">> TEST 26 PASSED")
+
 	print("\nALL AI THREAT TESTS PASSED 100%!")
 	quit()
