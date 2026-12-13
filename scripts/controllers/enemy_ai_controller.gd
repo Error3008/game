@@ -383,13 +383,44 @@ func _roll_reaction_delay() -> float:
 	return _roll_scaled(AIParams.REACTION_TIME, reaction_time_min, reaction_time_max) * mult
 
 
+## Насколько цель парирует: привычка парировать вообще или доля спарированных своих тяжёлых — что больше
+## (долгий блок размывает первую, вторая видит именно ответ на тяжёлую; 2026-12-13).
+func _parry_read() -> float:
+	return maxf(_read(OpponentModel.Habit.PARRY), opponent.parry_vs_heavy() * _skill())
+
+
+## Тяжёлая в того, кто её парирует (2026-12-13): Напролом (его не спарировать), если он есть и хватает
+## стамины, иначе лёгкая (короткий замах труднее поймать). Школа цели видна: её школа парирует — шанс
+## умения (решение владельца 2026-12-13: за бой всего пара тяжёлых, по привычке не научиться);
+## цель без школы (игрок) — шанс прочитанного парирования. Возвращает &"crush", &"light" или &"" (тяжёлая остаётся).
+func _heavy_vs_parrier() -> StringName:
+	var t := target as CombatCharacter3D
+	var chance: float = _parry_read()
+	if t != null and t.current_school != null:
+		chance = _skill() if t.school_allows_parry() else 0.0
+	if chance <= 0.0:
+		return &""
+	var roll: float = randf()
+	if roll >= chance:
+		return &""
+	var crush: StringName = &"crush"
+	var tc: TechniqueComponent = actor.technique_component
+	var data: TechniqueData = tc.equipped.get(crush) if is_instance_valid(tc) else null
+	# Напролом с долгим замахом цель с готовым рывком обходит (проба 2026-12-13: 4 попадания из 56) —
+	# тогда лёгкая; Напролом, когда уйти ей нечем: рывок не готов или прижата.
+	var escape: bool = t != null and is_instance_valid(t.dash_component) and t.dash_component.can_dash() \
+			and not _target_cornered(t)
+	if data != null and not escape and tc.can_use(crush) and is_instance_valid(actor.stamina_component) \
+			and actor.stamina_component.current_stamina >= AITechniqueChooser.CRUSH_STAMINA:
+		return crush
+	return &"light" if can_light_attack and _has_light_weapon() else &""
+
+
 ## Бросает кубик: лёгкая или тяжёлая атака в следующий раз.
 func _plan_next_attack() -> void:
 	var light_p: float = _p(AIParams.LIGHT_ATTACK_CHANCE, light_attack_chance)
 	var dodges: float = _dodge_read()
-	# Привычка парировать вообще или доля спарированных своих тяжёлых — что больше
-	# (долгий блок размывает первую, вторая видит именно ответ на тяжёлую; 2026-12-13).
-	var parries: float = maxf(_read(OpponentModel.Habit.PARRY), opponent.parry_vs_heavy() * _skill())
+	var parries: float = _parry_read()
 	# Против любителя дэшей — короткий замах (под него труднее уклониться, промах дешевле);
 	# против любителя парирований — тоже (длинный замах тяжёлой проще спарировать).
 	# Сдвиги не складываются: берётся больший. Без новых бросков кубика.
@@ -536,6 +567,18 @@ func _execute_planned_attack(reason: String = "") -> bool:
 		_why("приём %s не начался (откат/запал/стамина) → обычный удар" % _tech_name(id))
 	var light: bool = _use_light_attack()
 	var outspeed: bool = false
+	var vs_parrier: bool = false
+	if not light:
+		match _heavy_vs_parrier():
+			&"crush":
+				if actor.cmd_technique(&"crush"):
+					_why("АТАКА приёмом %s вместо тяжёлой (цель парирует тяжёлые), дист %.1f — %s" % [
+						_tech_name(&"crush"), dist, reason])
+					_chain_technique = &""
+					return true
+			&"light":
+				light = true
+				vs_parrier = true
 	if not light and can_light_attack and _has_light_weapon() and _target_can_outspeed(dist):
 		# Тяжёлая в упор против свободной цели — её лёгкая быстрее и сбивает замах (2026-12-09).
 		var trade_roll: float = randf()
@@ -554,6 +597,8 @@ func _execute_planned_attack(reason: String = "") -> bool:
 				kind = "лёгкая"
 			elif outspeed:
 				kind = "лёгкая (вместо тяжёлой: цель перебила бы)"
+			elif vs_parrier:
+				kind = "лёгкая (вместо тяжёлой: цель парирует тяжёлые)"
 			else:
 				kind = "лёгкая (на тяжёлую не хватает стамины)"
 		_why("АТАКА: %s, дист %.1f — %s" % [kind, dist, reason])
