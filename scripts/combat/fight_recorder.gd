@@ -72,6 +72,8 @@ func start(a: CombatCharacter3D, b: CombatCharacter3D, label_a: String = "ТЫ",
 		_connect(c.character_died, _on_died.bind(c))
 		if is_instance_valid(c.status_component):
 			_connect(c.status_component.burn_ticked, _on_burn.bind(c))
+		if is_instance_valid(c.posture_component):
+			_connect(c.posture_component.posture_broken, _on_posture_broken.bind(c))
 		var ai := c.get_node_or_null("EnemyAIController") as EnemyAIController
 		if ai != null:
 			_ai[c] = ai
@@ -207,6 +209,9 @@ func _on_action(action: StringName, data: Variant, c: CombatCharacter3D) -> void
 		&"heal":
 			_count(c, "фляг")
 			text = "пьёт флягу"
+		&"finisher":
+			_count(c, "добиваний")
+			text = "ДОБИВАНИЕ"
 		_:
 			text = String(action)
 	_line(_labels[c], "%s  (ст %.0f)" % [text, _stamina_of(c)])
@@ -218,7 +223,13 @@ func _on_hit(info: DamageInfo, result: Dictionary, victim: CombatCharacter3D) ->
 	var what: String = _hit_name(info, attacker)
 	var dmg: float = result.get("final_damage", 0.0)
 	var outcome: String
-	if result.get("dodged", false):
+	if result.get("immune", false):
+		outcome = "НЕУЯЗВИМ (добивание)"
+		_count(victim, "ударов по неуязвимому")
+	elif info.source == FinisherComponent.SOURCE:
+		outcome = "ДОБИТ −%.1f HP" % dmg
+		_count(victim, "добит раз")
+	elif result.get("dodged", false):
 		outcome = "УВЕРНУЛСЯ (неуязвимость дэша)"
 		_count(victim, "увернулся от ударов")
 	elif result.get("was_parried", false):
@@ -282,6 +293,12 @@ func _on_burn(amount: float, c: CombatCharacter3D) -> void:
 	_line(_labels[c], "горит: −%.1f HP | HP %.0f" % [amount, c.current_health])
 
 
+func _on_posture_broken(source: Node3D, c: CombatCharacter3D) -> void:
+	_count(c, "сломов шкалы")
+	_line(_labels[c], "ШКАЛА СЛОМА ПОЛНА — СЛОМЛЕН на %.1f с%s" % [c.posture_component.broken_duration,
+		(" (от %s)" % _labels.get(source, String(source.name))) if is_instance_valid(source) else ""])
+
+
 func _on_staggered(duration: float, source: Node3D, c: CombatCharacter3D) -> void:
 	_count(c, "оглушений")
 	_line(_labels[c], "ОГЛУШЁН на %.1f с%s" % [duration, (" (от %s)" % _labels.get(source, String(source.name))) if is_instance_valid(source) else ""])
@@ -326,6 +343,8 @@ func _snapshot() -> void:
 				s += " запал %.0f" % c.focus_component.current_focus
 			if is_instance_valid(c.heal_component):
 				s += " фляг %d" % c.heal_component.charges
+			if is_instance_valid(c.posture_component):
+				s += " слом %.0f" % c.posture_component.current_posture
 			s += " [%s]" % _state_of(c)
 			parts.append(s)
 	_raw("%7.2f  %s" % [_t, " | ".join(parts)])
@@ -352,6 +371,12 @@ func _stamina_of(c: CombatCharacter3D) -> float:
 func _state_of(c: CombatCharacter3D) -> String:
 	if not c.is_alive():
 		return "мёртв"
+	if c.is_finishing:
+		return "добивает"
+	if c.is_being_finished():
+		return "его добивают"
+	if c.is_posture_broken():
+		return "сломлен"
 	if c.is_staggered:
 		return "оглушён"
 	if c.is_dashing:
@@ -384,8 +409,8 @@ func _state_of(c: CombatCharacter3D) -> String:
 
 
 func _hit_name(info: DamageInfo, attacker: CombatCharacter3D) -> String:
-	var base: String = {&"heavy": "тяжёлая", &"light": "лёгкая", &"kick": "пинок"}.get(info.source, String(info.source))
-	if info.source != &"kick" and is_instance_valid(attacker) and is_instance_valid(attacker.technique_component) and attacker.technique_component.current() != null:
+	var base: String = {&"heavy": "тяжёлая", &"light": "лёгкая", &"kick": "пинок", FinisherComponent.SOURCE: "добивание"}.get(info.source, String(info.source))
+	if info.source != &"kick" and info.source != FinisherComponent.SOURCE and is_instance_valid(attacker) and is_instance_valid(attacker.technique_component) and attacker.technique_component.current() != null:
 		base = _tech_text(attacker)
 	if info.damage_type == DamageInfo.DamageType.MAGIC:
 		base += ", магия"

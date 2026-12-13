@@ -33,7 +33,12 @@ script = ExtResource("1_eff")
 param = &"heal_safe_distance"
 multiplier = 1.2
 
+[sub_resource type="Resource" id="Resource_pcaut"]
+script = ExtResource("1_eff")
+param = &"posture_caution"
+multiplier = 1.2
+
 [resource]
 script = ExtResource("2_prof")
 display_name = "Patient"
-effects = Array[ExtResource("1_eff")]([SubResource("Resource_u687f"), SubResource("Resource_5tutn"), SubResource("Resource_6dg8v"), SubResource("Resource_s9is4"), SubResource("Resource_sh36f"), SubResource("Resource_38294")])
+effects = Array[ExtResource("1_eff")]([SubResource("Resource_u687f"), SubResource("Resource_5tutn"), SubResource("Resource_6dg8v"), SubResource("Resource_s9is4"), SubResource("Resource_sh36f"), SubResource("Resource_38294"), SubResource("Resource_pcaut")])

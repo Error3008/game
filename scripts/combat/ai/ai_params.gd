@@ -26,6 +26,8 @@ const INITIATIVE: StringName = &"initiative"                      # 0–1, ша�
 # Приёмы школы (4.2): как охотно берётся за приёмы и насколько любит рискованные. Правильность выбора — профессионализм.
 const TECHNIQUE_CHANCE: StringName = &"technique_chance"          # 0–1, шанс заменить обычное действие приёмом, если он уместен
 const RISK_TAKING: StringName = &"risk_taking"                    # 0–1, тяга к рискованным приёмам (Напролом в упор, Финт, Заряд рядом)
+# Слом (5.3): стиль, умение не меняет.
+const POSTURE_CAUTION: StringName = &"posture_caution"            # множитель шанса осторожности при своей шкале слома >70% (шанс = умение × это)
 
 ## key -> Vector2(min, max). Clamp применяется к ИТОГУ в AIPersonality.resolve().
 const BOUNDS: Dictionary = {
@@ -48,6 +50,7 @@ const BOUNDS: Dictionary = {
 	INITIATIVE: Vector2(0.0, 1.0),
 	TECHNIQUE_CHANCE: Vector2(0.0, 1.0),
 	RISK_TAKING: Vector2(0.0, 1.0),
+	POSTURE_CAUTION: Vector2(0.0, 2.0),
 }
 
 

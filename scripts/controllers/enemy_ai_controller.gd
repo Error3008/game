@@ -108,6 +108,8 @@ var _mult_cache: Dictionary = {}
 @export_range(0.0, 1.0, 0.05) var technique_chance: float = 0.5
 ## Тяга к рискованным приёмам: Напролом в упор, Финт, Заряд клинка рядом с целью. Стиль, не умение.
 @export_range(0.0, 1.0, 0.05) var risk_taking: float = 0.5
+## Осторожность при своей шкале слома >70%: шанс = умение × это (этап 5.3; черты масштабируют).
+@export_range(0.0, 2.0, 0.05) var posture_caution: float = 1.0
 
 @export_group("Combat Dodge / Reactions")
 @export var can_dodge: bool = true
@@ -288,6 +290,17 @@ const CRUSH_ID: StringName = &"crush"
 const FEINT_READ_GAIN: float = 1.5
 const FEINT_READ_CAP: float = 0.8
 
+# --- Слом и добивание (этап 5.3, решения владельца 2026-12-13) ---
+const POSTURE_ENTER: float = 0.7        ## доля шкалы слома: выше — своя осторожность / давление на цель
+const POSTURE_EXIT: float = 0.4         ## доля шкалы: не выше — выход из режима (гистерезис)
+var _posture_cautious: bool = false     ## своя шкала высока: не парирует, только лёгкая и только в окно, держит дистанцию
+var _caution_rolled: bool = false       ## бросок на этот подъём шкалы уже был
+var _pressing: bool = false             ## шкала цели высока: бьёт без ожидания окна, тяжёлой / Напроломом
+var _press_rolled: bool = false
+var _finish_mode: bool = false          ## бежит добивать сломленную цель
+var _finish_delay: float = 0.0          ## задержка реакции перед рывком к цели
+var _target_was_broken: bool = false
+
 
 func _ready() -> void:
 	actor = get_parent() as CombatCharacter3D
@@ -349,6 +362,10 @@ func _situation_text(s: AITechniqueChooser.Situation) -> String:
 
 ## Почему атака начинается сейчас (после перезарядки).
 func _initiate_reason() -> String:
+	if _posture_cautious:
+		return "осторожность (своя шкала слома высока) — бьёт только в окно цели"
+	if _pressing:
+		return "давит: шкала слома цели высока — бьёт, не дожидаясь окна"
 	if not _wait_for_opening:
 		return "перезарядка прошла, бьёт первым"
 	if _target_open():
@@ -393,7 +410,8 @@ func _parry_read() -> float:
 ## стамины, иначе лёгкая (короткий замах труднее поймать). Школа цели видна: её школа парирует — шанс
 ## умения (решение владельца 2026-12-13: за бой всего пара тяжёлых, по привычке не научиться);
 ## цель без школы (игрок) — шанс прочитанного парирования. Возвращает &"crush", &"light" или &"" (тяжёлая остаётся).
-func _heavy_vs_parrier() -> StringName:
+## Давление (pressing): против парирующей цели — Напролом без оглядки на её рывок, иначе тяжёлая (не лёгкая).
+func _heavy_vs_parrier(pressing: bool = false) -> StringName:
 	var t := target as CombatCharacter3D
 	var chance: float = _parry_read()
 	if t != null and t.current_school != null:
@@ -408,11 +426,13 @@ func _heavy_vs_parrier() -> StringName:
 	var data: TechniqueData = tc.equipped.get(crush) if is_instance_valid(tc) else null
 	# Напролом с долгим замахом цель с готовым рывком обходит (проба 2026-12-13: 4 попадания из 56) —
 	# тогда лёгкая; Напролом, когда уйти ей нечем: рывок не готов или прижата.
-	var escape: bool = t != null and is_instance_valid(t.dash_component) and t.dash_component.can_dash() \
+	var escape: bool = not pressing and t != null and is_instance_valid(t.dash_component) and t.dash_component.can_dash() \
 			and not _target_cornered(t)
 	if data != null and not escape and tc.can_use(crush) and is_instance_valid(actor.stamina_component) \
 			and actor.stamina_component.current_stamina >= AITechniqueChooser.CRUSH_STAMINA:
 		return crush
+	if pressing:
+		return &""
 	return &"light" if can_light_attack and _has_light_weapon() else &""
 
 
@@ -449,6 +469,12 @@ func _plan_next_attack() -> void:
 
 ## Можно ли начинать атаку сейчас: инициативный — всегда, терпеливый — в окно цели или когда кончилось терпение.
 func _ready_to_initiate(delta: float) -> bool:
+	# Осторожность: только в окно цели, без инициативы и без «терпение кончилось».
+	if _posture_cautious:
+		return _target_open() or _target_winded()
+	# Давление: бьёт по графику, окна не ждёт.
+	if _pressing:
+		return true
 	if not _wait_for_opening or _target_open() or _target_winded():
 		return true
 	_patience_left -= delta
@@ -488,7 +514,9 @@ func _start_attack_cooldown() -> void:
 func _use_light_attack() -> bool:
 	if not can_light_attack or not _has_light_weapon():
 		return false
-	if _planned_light:
+	if _posture_cautious:
+		return true
+	if _planned_light and not _pressing:
 		return true
 	var atk: MeleeAttackComponent = actor.attack_component
 	if actor.stamina_component and is_instance_valid(atk) and is_instance_valid(atk.heavy_weapon_data):
@@ -569,7 +597,7 @@ func _execute_planned_attack(reason: String = "") -> bool:
 	var outspeed: bool = false
 	var vs_parrier: bool = false
 	if not light:
-		match _heavy_vs_parrier():
+		match _heavy_vs_parrier(_pressing):
 			&"crush":
 				if actor.cmd_technique(&"crush"):
 					_why("АТАКА приёмом %s вместо тяжёлой (цель парирует тяжёлые), дист %.1f — %s" % [
@@ -579,7 +607,7 @@ func _execute_planned_attack(reason: String = "") -> bool:
 			&"light":
 				light = true
 				vs_parrier = true
-	if not light and can_light_attack and _has_light_weapon() and _target_can_outspeed(dist):
+	if not light and not _pressing and can_light_attack and _has_light_weapon() and _target_can_outspeed(dist):
 		# Тяжёлая в упор против свободной цели — её лёгкая быстрее и сбивает замах (2026-12-09).
 		var trade_roll: float = randf()
 		if trade_roll < _skill():
@@ -591,9 +619,11 @@ func _execute_planned_attack(reason: String = "") -> bool:
 			_why("тяжёлая в свободную цель на %.1f м — не заметил, что лёгкая её перебьёт (бросок %.2f ≥ умение %.2f)" % [
 				dist, trade_roll, _skill()])
 	if explain:
-		var kind: String = "тяжёлая"
+		var kind: String = "тяжёлая (давит: ломает шкалу цели)" if _pressing else "тяжёлая"
 		if light:
-			if _planned_light:
+			if _posture_cautious:
+				kind = "лёгкая (осторожность: своя шкала слома высока)"
+			elif _planned_light:
 				kind = "лёгкая"
 			elif outspeed:
 				kind = "лёгкая (вместо тяжёлой: цель перебила бы)"
@@ -759,6 +789,10 @@ func _process_block_action() -> bool:
 ## растёт с падением профессионализма (ветеран — лучший, средний путает близкие, новичок ошибается чаще).
 ## Без школы кубик не бросается (поток случайных чисел старых тестов не меняется).
 func _roll_technique(dist: float) -> void:
+	# Осторожность (только лёгкая) и давление (тяжёлая/Напролом) приёмов не берут; бросок — после выхода из режима.
+	if _posture_cautious or _pressing:
+		_planned_technique = &""
+		return
 	if _technique_rolled:
 		return
 	_technique_rolled = true
@@ -1005,6 +1039,10 @@ func _physics_process(delta: float) -> void:
 		_track_state()
 		return
 
+	# Цель сломлена: бежать и добить, пока не встала
+	if _process_finish():
+		return
+
 	if _process_chain():
 		return
 
@@ -1248,9 +1286,13 @@ func _process_combat(delta: float) -> void:
 		return
 
 	# Tactical distance management (полоса дистанции масштабируется характером)
-	if dist < _band(ideal_combat_dist_min):
+	var band_min: float = _band(ideal_combat_dist_min)
+	var band_max: float = _band(ideal_combat_dist_max)
+	if _posture_cautious:
+		band_min = (band_min + band_max) * 0.5 # осторожность: держится в дальней половине полосы
+	if dist < band_min:
 		actor.cmd_combat_move(0.0, -1.0)
-	elif dist > _band(ideal_combat_dist_max):
+	elif dist > band_max:
 		actor.cmd_combat_move(0.0, 1.0)
 	else:
 		combat_action_timer -= delta
@@ -1728,9 +1770,10 @@ func _can_dash_now() -> bool:
 	return can_dodge and is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
 
 
-## Может ли парировать: блок разрешён настройкой и школа разрешает парирование (4.7: Натиск и Уловки — нет).
+## Может ли парировать: блок разрешён настройкой и школа разрешает парирование (4.7: Натиск и Уловки — нет);
+## в осторожности (своя шкала слома высока, 5.3) не парирует: промах окна — +35 к своей шкале.
 func _can_parry_now() -> bool:
-	return can_block and actor.school_allows_parry()
+	return can_block and actor.school_allows_parry() and not _posture_cautious
 
 
 ## Удар цели в замахе нельзя спарировать (Напролом, Колющий выпад — 4.7): в окне парирования он лишь блокируется.
@@ -1919,6 +1962,11 @@ func _target_charged() -> bool:
 func _parry_or_dodge() -> int:
 	var can_parry: bool = _can_parry_now() and not _target_swing_unparryable()
 	var can_evade: bool = _can_dash_now()
+	# Осторожность: доля парирования уходит в блок (Напролом не парируется и так — рывок, без рывка блок).
+	if _posture_cautious and can_block and actor.school_allows_parry() and not _target_swing_unparryable():
+		if can_evade and randf() >= _p(AIParams.PARRY_OVER_DODGE, parry_over_dodge):
+			return 1
+		return 2
 	if can_parry and can_evade:
 		return 3 if randf() < _p(AIParams.PARRY_OVER_DODGE, parry_over_dodge) else 1
 	if can_parry:
@@ -2026,7 +2074,7 @@ func _execute_pending_defense() -> void:
 		3:
 			# Block + active parry window (школа без парирования — просто блок, страховка от ошибки выбора).
 			actor.cmd_block_start()
-			if actor.school_allows_parry():
+			if _can_parry_now():
 				actor.cmd_parry()
 			block_hold_timer = randf_range(block_duration_min, block_duration_max)
 		6, 7:
@@ -2158,6 +2206,7 @@ func _observe_target(delta: float) -> void:
 		else:
 			_why("цель выдохлась — не заметил (бросок %.2f ≥ умение %.2f)" % [roll, _skill()])
 	_target_was_winded = winded
+	_observe_posture(t, delta)
 	# Цель начала готовиться (питьё, Заряд клинка): прикинуть, успеет ли удар.
 	if _prep_delay > 0.0:
 		_prep_delay -= delta
@@ -2215,7 +2264,7 @@ func _process_dash_punish() -> bool:
 	var dist: float = _flat_dist_to_target()
 	var lunge: StringName = &"piercing_lunge"
 	var tc: TechniqueComponent = actor.technique_component
-	var use_lunge: bool = is_instance_valid(tc) and tc.equipped.has(lunge) and tc.can_use(lunge) \
+	var use_lunge: bool = not _posture_cautious and is_instance_valid(tc) and tc.equipped.has(lunge) and tc.can_use(lunge) \
 			and dist > light_strike_reach
 	var light: bool = can_light_attack and _has_light_weapon()
 	var reach: float = technique_chooser.reach_of(lunge, strike_effective_reach) if use_lunge \
@@ -2266,11 +2315,11 @@ func _prep_strike_plan(deadline: float) -> Dictionary:
 	if is_instance_valid(atk):
 		if can_light_attack and is_instance_valid(atk.light_weapon_data):
 			options.append({"kind": &"light", "w": atk.light_weapon_data})
-		if is_instance_valid(atk.heavy_weapon_data):
+		if is_instance_valid(atk.heavy_weapon_data) and not (_posture_cautious and not options.is_empty()):
 			options.append({"kind": &"heavy", "w": atk.heavy_weapon_data})
 	var lunge: StringName = &"piercing_lunge"
 	var tc: TechniqueComponent = actor.technique_component
-	if is_instance_valid(tc) and tc.equipped.has(lunge) and tc.can_use(lunge):
+	if not _posture_cautious and is_instance_valid(tc) and tc.equipped.has(lunge) and tc.can_use(lunge):
 		var d: TechniqueData = tc.equipped[lunge]
 		if not d.attacks.is_empty():
 			options.append({"kind": &"lunge", "w": d.attacks[0]})
@@ -2407,6 +2456,125 @@ func _process_prep_punish() -> bool:
 		_prep_mode = &""
 		current_state = State.COMBAT
 		_start_attack_cooldown()
+	return true
+
+
+## Шкала слома своя и цели (каждый тик): вход в осторожность / давление по броску, выход при ≤40%,
+## цель сломлена — решение о добивании.
+func _observe_posture(t: CombatCharacter3D, delta: float) -> void:
+	if _finish_delay > 0.0:
+		_finish_delay -= delta
+	# Своя шкала: осторожность.
+	var pc: PostureComponent = actor.posture_component
+	if is_instance_valid(pc):
+		var r: float = pc.ratio()
+		if pc.is_broken or r <= POSTURE_EXIT:
+			if _posture_cautious:
+				_why("своя шкала слома %d%% — осторожность снята" % roundi(r * 100.0 if not pc.is_broken else 100.0))
+			_posture_cautious = false
+			_caution_rolled = false
+		elif r > POSTURE_ENTER and not _caution_rolled:
+			_caution_rolled = true
+			var chance: float = clampf(_skill() * _p(AIParams.POSTURE_CAUTION, posture_caution), 0.0, 1.0)
+			var roll: float = randf()
+			_posture_cautious = roll < chance
+			_why("своя шкала слома %d%% — %s (бросок %.2f %s шанс %.2f = умение %.2f × осторожность %.2f)" % [
+				roundi(r * 100.0), "ОСТОРОЖНИЧАЕТ: не парирует, только лёгкая в окно, держит дистанцию" if _posture_cautious
+				else "не заметил", roll, "<" if _posture_cautious else "≥", chance, _skill(),
+				_p(AIParams.POSTURE_CAUTION, posture_caution)])
+	# Шкала цели: давление и добивание.
+	var tpc: PostureComponent = t.posture_component if t != null and t.is_alive() else null
+	var broken: bool = is_instance_valid(tpc) and tpc.is_broken
+	if not is_instance_valid(tpc) or broken or tpc.ratio() <= POSTURE_EXIT:
+		if _pressing:
+			_why("давление снято: %s" % ("цель сломлена" if broken else "шкала слома цели упала"))
+		_pressing = false
+		_press_rolled = false
+	elif tpc.ratio() > POSTURE_ENTER and not _press_rolled:
+		_press_rolled = true
+		var roll_p: float = randf()
+		_pressing = roll_p < _skill()
+		_why("шкала слома цели %d%% — %s (бросок %.2f %s умение %.2f)" % [
+			roundi(tpc.ratio() * 100.0), "ДАВИТ: бьёт без ожидания окна, тяжёлой / Напроломом" if _pressing else "не заметил",
+			roll_p, "<" if _pressing else "≥", _skill()])
+	if broken and not _target_was_broken:
+		_on_target_broken(t)
+	_target_was_broken = broken
+
+
+## Сколько ещё сам занят (свой удар, оглушение) — раньше к цели не побежать.
+func _own_busy_left() -> float:
+	var left: float = _own_attack_left()
+	if actor.is_staggered:
+		left = maxf(left, actor.stagger_timer)
+	return left
+
+
+## Цель сломлена. Профи (бросок умения) прикидывает время: реакция (или конец своего удара) + бег до дальности
+## добивания; успевает до конца слома — бросает всё и бежит добивать. Не заметил — живёт по обычному плану.
+func _on_target_broken(t: CombatCharacter3D) -> void:
+	var roll: float = randf()
+	if roll >= _skill():
+		_why("цель СЛОМЛЕНА — не заметил (бросок %.2f ≥ умение %.2f)" % [roll, _skill()])
+		return
+	var delay: float = _roll_reaction_delay()
+	var start: float = maxf(delay, _own_busy_left())
+	var dist: float = _flat_dist_to_target()
+	var reach: float = actor.finisher_component.finisher_range if is_instance_valid(actor.finisher_component) else 2.0
+	var travel: float = maxf(0.0, dist - reach)
+	var eta: float = start + travel / DASH_PUNISH_SPEED + (PREP_ACCEL_LAG if travel > 0.0 else 0.0)
+	var left: float = t.posture_component.broken_timer
+	if eta + PREP_MARGIN > left:
+		_why("цель СЛОМЛЕНА — не успеет добить: дист %.1f м, добежит через %.2f с, слом кончится через %.2f с (бросок %.2f < умение %.2f)" % [
+			dist, eta, left, roll, _skill()])
+		return
+	_why("цель СЛОМЛЕНА — БЕЖИТ ДОБИВАТЬ: дист %.1f м, добежит через %.2f с, слом ещё %.2f с (бросок %.2f < умение %.2f)" % [
+		dist, eta, left, roll, _skill()])
+	_finish_mode = true
+	_finish_delay = delay
+	_punish_left = 0.0
+	_dash_punish_left = 0.0
+	_prep_mode = &""
+
+
+## Ведёт добивание: опустить блок, бежать до дальности и добить. Кончается добиванием или концом слома.
+## true — кадр занят.
+func _process_finish() -> bool:
+	if not _finish_mode or _finish_delay > 0.0:
+		return false
+	var t := target as CombatCharacter3D
+	if t == null or not t.is_alive() or not t.is_posture_broken() or t.is_being_finished():
+		_finish_mode = false
+		if t != null and t.is_alive() and not t.is_being_finished():
+			_why("не добежал: цель вышла из слома")
+		return false
+	is_defense_pending = false
+	is_dodge_pending = false
+	_series_guard = false
+	_feint_guard = false
+	_chain_technique = &""
+	if actor.is_blocking():
+		actor.cmd_block_release()
+	block_hold_timer = 0.0
+	actor.cmd_set_target(t)
+	var dist: float = _flat_dist_to_target()
+	if actor.cmd_finisher():
+		_why("ДОБИВАНИЕ, дист %.1f" % dist)
+		_finish_mode = false
+		current_state = State.COMBAT
+		_start_attack_cooldown()
+		return true
+	var fc: FinisherComponent = actor.finisher_component
+	var reach: float = fc.finisher_range if is_instance_valid(fc) else 2.0
+	var lateral: float = 0.0
+	var to_actor: Vector3 = actor.global_position - t.global_position
+	to_actor.y = 0.0
+	var front: Vector3 = t.get_facing_direction()
+	if is_instance_valid(fc) and dist <= reach and to_actor.length_squared() > 0.0001 \
+			and front.dot(to_actor.normalized()) < fc.front_dot:
+		# Жертва стоит спиной (добивание — только спереди): обойти её сбоку к передней стороне.
+		lateral = 1.0 if actor.get_right_basis().dot(front) >= 0.0 else -1.0
+	actor.cmd_combat_move(lateral, 1.0 if dist > reach else 0.0, DASH_PUNISH_SPEED)
 	return true
 
 

@@ -635,7 +635,8 @@ func cmd_parry() -> bool:
 func cmd_finisher() -> bool:
 	if is_staggered or is_finishing or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique or is_blocking():
 		return false
-	if not is_instance_valid(finisher_component) or not finisher_component.can_finish(current_target):
+	if not is_instance_valid(current_target) or not is_instance_valid(finisher_component) \
+			or not finisher_component.can_finish(current_target):
 		return false
 	var victim := current_target as CombatCharacter3D
 	var started := finisher_component.start(victim)

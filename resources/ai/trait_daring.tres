@@ -48,7 +48,12 @@ script = ExtResource("1_eff")
 param = &"risk_taking"
 multiplier = 1.6
 
+[sub_resource type="Resource" id="Resource_pcaut"]
+script = ExtResource("1_eff")
+param = &"posture_caution"
+multiplier = 0.5
+
 [resource]
 script = ExtResource("2_prof")
 display_name = "Daring"
-effects = Array[ExtResource("1_eff")]([SubResource("Resource_aadqy"), SubResource("Resource_fso37"), SubResource("Resource_i95fr"), SubResource("Resource_na2n2"), SubResource("Resource_uw02w"), SubResource("Resource_cy527"), SubResource("Resource_hnwv2"), SubResource("Resource_dcd09"), SubResource("Resource_risk1")])
+effects = Array[ExtResource("1_eff")]([SubResource("Resource_aadqy"), SubResource("Resource_fso37"), SubResource("Resource_i95fr"), SubResource("Resource_na2n2"), SubResource("Resource_uw02w"), SubResource("Resource_cy527"), SubResource("Resource_hnwv2"), SubResource("Resource_dcd09"), SubResource("Resource_risk1"), SubResource("Resource_pcaut")])
