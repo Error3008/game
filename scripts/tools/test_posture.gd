@@ -148,8 +148,13 @@ func _run_tests() -> void:
 	dummy.status_component.update(1.5)
 	assert(_near(_posture(dummy), 10.0), "four ticks over 2 s +10, got %.1f" % _posture(dummy))
 
-	print("\n[TEST 8] decay 2/s after 6 s")
+	print("\n[TEST 8] no decay by default; decay mechanism still works when enabled")
 	_reset()
+	dummy.posture_component.add(50.0, player)
+	dummy.posture_component.update(60.0)
+	assert(_near(_posture(dummy), 50.0), "no decay by default, got %.1f" % _posture(dummy))
+	_reset()
+	dummy.posture_component.decay_rate = 2.0
 	dummy.posture_component.add(50.0, player)
 	dummy.posture_component.update(5.9)
 	assert(_near(_posture(dummy), 50.0), "no decay before 6 s")
@@ -160,6 +165,7 @@ func _run_tests() -> void:
 	assert(_near(_posture(dummy), 53.0), "new hit restarts the pause")
 	dummy.posture_component.update(60.0)
 	assert(_near(_posture(dummy), 0.0), "decays to 0, not below")
+	dummy.posture_component.decay_rate = 0.0
 
 	print("\n[TEST 9] full bar -> broken 2.5 s, then 0")
 	_reset()

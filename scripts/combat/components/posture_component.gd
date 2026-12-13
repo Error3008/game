@@ -12,8 +12,8 @@ signal posture_recovered
 
 ## Максимум шкалы (база ключа `posture.max`).
 @export var max_posture: float = 100.0
-## Затухание, ед/с.
-@export var decay_rate: float = 2.0
+## Затухание, ед/с. 0 = шкала не спадает (решение владельца 2026-12-14: бои затянуты, слом должен копиться).
+@export var decay_rate: float = 0.0
 ## Пауза после последнего пополнения до затухания, с.
 @export var decay_delay: float = 6.0
 ## Сколько длится «сломлен», с.
