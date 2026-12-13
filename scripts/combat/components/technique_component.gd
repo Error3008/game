@@ -239,6 +239,11 @@ func feint_hold_time() -> float:
 	return (_handler as FeintHandler).hold_time() if feint_active() else -1.0
 
 
+## Пауза Финта держит этот удар без прерывания (лёгкий удар, флаг feint_hold_light_armor).
+func feint_armors_against(info: DamageInfo) -> bool:
+	return feint_active() and (_handler as FeintHandler).armors_against(info)
+
+
 ## Выбор после Финта: &"attack" или &"block". true — ввод принят приёмом.
 func feint_input(choice: StringName) -> bool:
 	return feint_active() and (_handler as FeintHandler).decide(choice)

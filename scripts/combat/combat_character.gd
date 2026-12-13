@@ -696,7 +696,7 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 		print("[%s] Took %.1f damage from %s. Remaining HP: %.1f" % [name, final_damage, att_name, health_component.current_health])
 
 	# 4. Hit reaction: чистое попадание прерывает текущее действие получателя (hyper armor не прерывается)
-	var armored := has_hyper_armor()
+	var armored := has_hyper_armor() or (is_instance_valid(technique_component) and technique_component.feint_armors_against(info))
 	if armored:
 		final_knockback *= 0.3
 	if info.causes_hit_react and not armored and is_alive() and not was_blocked and final_damage > 0.0 and not is_staggered:

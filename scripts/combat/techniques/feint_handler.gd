@@ -58,6 +58,18 @@ func hold_time() -> float:
 	return _hold_since if _holding and not _decided else -1.0
 
 
+## Пауза держит этот удар (feint_hold_light_armor): замах завис, выбор не сделан, удар лёгкий —
+## обычная лёгкая (source light) или приём на основе лёгкой владельца (Серия, удар Финта).
+func armors_against(info: DamageInfo) -> bool:
+	if not (data != null and data.feint_hold_light_armor and _holding and not _decided):
+		return false
+	if info.source == &"light":
+		return true
+	var attacker := info.attacker as CombatCharacter3D
+	var profile: WeaponData = attacker.get_current_attack_profile() if is_instance_valid(attacker) else null
+	return profile != null and profile.damage_base == WeaponData.DamageBase.OWNER_LIGHT
+
+
 ## Идёт откат замаха после блефа.
 func is_rewinding() -> bool:
 	return _decided and not _done and _rewind_left > 0.0

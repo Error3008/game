@@ -17,3 +17,4 @@ cooldown = 3.0
 feint_time = 0.45
 feint_rewind_speed = 2.0
 feint_strike = ExtResource("3_strike")
+feint_hold_light_armor = true

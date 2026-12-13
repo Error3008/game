@@ -315,5 +315,37 @@ func _run_tests() -> void:
 	drill.free()
 	print(">> TEST 10 PASSED")
 
+	print("\n[TEST 11] pause armor: a light hit wounds but does not interrupt the paused swing, heavy does")
+	assert(tech.feint_hold_light_armor, "feint: pause armored against light hits")
+	var series_w := load("res://resources/weapons/series_1.tres") as WeaponData
+	for kind: String in ["light", "series", "heavy", "before_pause"]:
+		_reset()
+		dummy.attack_component.cancel_attack()
+		assert(player.cmd_technique(&"feint"), "feint starts")
+		if kind != "before_pause":
+			_run(ft + 0.05)
+			assert(player.technique_component.feint_hold_time() >= 0.0, "%s: swing paused" % kind)
+		else:
+			_run(0.1)
+		var src: StringName = &"light" if kind == "light" else &"heavy"
+		if kind == "series":
+			assert(dummy.attack_component.start_attack(false, series_w), "series swing for the attacker profile")
+		var hp0: float = player.health_component.current_health
+		var r: Dictionary = player.take_hit(DamageInfo.make(10.0, Vector3.ZERO, dummy, src))
+		dummy.attack_component.cancel_attack()
+		assert(player.health_component.current_health < hp0, "%s: damage goes through" % kind)
+		var kept: bool = kind == "light" or kind == "series"
+		assert(r["reacted"] != kept, "%s: hit-react only without armor" % kind)
+		assert(player.is_attacking == kept and (player.technique_component.current() != null) == kept,
+			"%s: feint %s" % [kind, "keeps going" if kept else "interrupted"])
+		if kept:
+			assert(player.technique_component.feint_input(&"attack"), "%s: strike still available" % kind)
+			var struck := false
+			for i in 60:
+				_run(1.0 / 60.0)
+				struck = struck or player.attack_component.phase == &"active"
+			assert(struck, "%s: the Feint strike lands after the trade" % kind)
+	print(">> TEST 11 PASSED")
+
 	print("\n--- ALL FEINT TESTS PASSED ---")
 	quit()

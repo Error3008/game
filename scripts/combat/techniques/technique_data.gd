@@ -77,6 +77,9 @@ const TRIGGER_BLOCK_KICK: StringName = &"block_kick"   # пинок в блок�
 ## скорость удара ×feint_strike_speed. Клип не сменяется, поэтому стыка нет.
 @export var feint_strike: WeaponData = null
 @export var feint_strike_speed: float = 2.0
+## Пауза защищена от лёгких (4.7, 2026-12-13): лёгкий удар (лёгкая, Серия, удар Финта) по замаху,
+## застывшему в паузе, ранит, но не прерывает его — как броня Напролома. Тяжёлые и пинок прерывают.
+@export var feint_hold_light_armor: bool = false
 
 @export_group("Riposte")
 ## PARRY_FOLLOWUP (Контрудар): сколько секунд после удачного парирования приём доступен.
