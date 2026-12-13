@@ -1,7 +1,8 @@
-[gd_resource type="Resource" script_class="SchoolData" format=3]
+[gd_resource type="Resource" script_class="SchoolData" format=3 uid="uid://l7mai3tw812k"]
 
 [ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
-[ext_resource type="Resource" path="res://resources/techniques/crush.tres" id="2_crush"]
+[ext_resource type="Resource" uid="uid://b6jxcqlgsil0y" path="res://resources/techniques/crush.tres" id="2_crush"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="3_b8j0c"]
 [ext_resource type="Resource" path="res://resources/techniques/series.tres" id="3_series"]
 [ext_resource type="Script" uid="uid://ij5yqlcct6vd" path="res://scripts/combat/stats/stat_modifier.gd" id="9_mod"]
 
@@ -22,9 +23,9 @@ script = ExtResource("1_school")
 id = &"onslaught"
 display_name = "Натиск"
 native_stats = Array[StringName]([&"strength", &"agility"])
-techniques = Array[Object]([ExtResource("2_crush"), ExtResource("3_series")])
+techniques = Array[ExtResource("3_b8j0c")]([ExtResource("2_crush"), ExtResource("3_series")])
+stat_modifiers = Array[ExtResource("9_mod")]([SubResource("Mod_block_stamina"), SubResource("Mod_block_reduction")])
 can_parry = false
 can_kick = false
 dash_first_defense = true
 dash_back_share = 0.2
-stat_modifiers = Array[ExtResource("9_mod")]([SubResource("Mod_block_stamina"), SubResource("Mod_block_reduction")])

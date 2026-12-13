@@ -18,5 +18,5 @@ unparryable = true
 hyper_armor = true
 break_damage = 30.0
 break_block_share = 0.5
-telegraph = &"uninterruptible"
 block_break_damage = 10.0
+telegraph = &"uninterruptible"
