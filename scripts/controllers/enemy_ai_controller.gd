@@ -196,6 +196,7 @@ var _chain_misread: float = 0.0        ## ошибка оценки на эту 
 ## Ошибка оценки вариантов продолжения Финта (attack/block/bluff), бросается при старте Финта.
 var _feint_misread: Dictionary = {}
 var _feint_bluff: bool = false         ## решил блефовать: больше ничего не жмёт
+var _feint_trade_seen: bool = false    ## уже записал в лог «принимает лёгкую в паузу» (одна запись на Финт)
 var technique_chooser: AITechniqueChooser = AITechniqueChooser.new()
 ## Действие из блока (Отбив): решение одно на эпизод блока. 0 — не решено, 1 — ждём момента
 ## (с ошибкой оценки _block_misread), 3 — не будет (или уже было).
@@ -526,6 +527,7 @@ func _execute_planned_attack(reason: String = "") -> bool:
 			_chain_misread = AITechniqueChooser.misread(_skill())
 			if data != null and data.kind == TechniqueData.Kind.FEINT:
 				_feint_bluff = false
+				_feint_trade_seen = false
 				_feint_misread = {}
 				for c: StringName in FEINT_CHOICES:
 					_feint_misread[c] = AITechniqueChooser.misread(_skill())
@@ -809,15 +811,63 @@ func _feint_scores(tc: TechniqueComponent) -> Dictionary:
 	if not (target is CombatCharacter3D):
 		return {}
 	var s := _situation(_flat_dist_to_target())
+	var data: TechniqueData = tc.current()
 	if s.target_attacking and not s.target_open:
+		# Пауза держит лёгкие (2026-12-13): лёгкую цели, что придёт в паузу, принять и ответить ударом.
+		match _feint_trade(tc, data):
+			FEINT_TRADE_WAIT:
+				if not _feint_trade_seen:
+					_feint_trade_seen = true
+					_why("Финт: цель бьёт лёгкой в паузу — размен, ждёт её удара (контакт через %.2f с)" % _time_to_impact())
+				return {}
+			FEINT_TRADE_STRIKE:
+				return {FeintHandler.CHOICE_ATTACK: 1.0}
 		return {FeintHandler.CHOICE_BLOCK: 1.0}
 	if s.target_parrying or s.target_dashing:
 		return {FeintHandler.CHOICE_ATTACK: 1.0}
-	var data: TechniqueData = tc.current()
 	var hold: float = tc.feint_hold_time()
 	if data == null or hold < 0.0 or hold < data.feint_hold_min:
 		return {}
 	return {FEINT_BLUFF: 1.0} if s.target_blocking else {FeintHandler.CHOICE_ATTACK: 1.0}
+
+
+const FEINT_TRADE_NONE: int = 0
+const FEINT_TRADE_WAIT: int = 1    ## лёгкая цели придёт в паузу: стоять, не выбирать
+const FEINT_TRADE_STRIKE: int = 2  ## лёгкая цели уже прошла контакт: бить
+## Запас по времени, чтобы контакт лёгкой цели точно пришёлся в паузу, а не до/после неё, с.
+const FEINT_TRADE_MARGIN: float = 0.05
+
+
+## Размен в паузе Финта: пауза держит лёгкие (feint_hold_light_armor), цель бьёт лёгкой.
+## Лёгкая уже попала/прошла → бить (цель в доборе/откате); контакт придёт внутри паузы → ждать его;
+## иначе (до паузы или после её конца) → NONE, закрываться блоком.
+func _feint_trade(tc: TechniqueComponent, data: TechniqueData) -> int:
+	var t := target as CombatCharacter3D
+	if data == null or not data.feint_hold_light_armor or t == null or not _light_swing(t):
+		return FEINT_TRADE_NONE
+	# Бить только когда лёгкая уже попала или прошла: выбор снимает броню паузы.
+	if _target_swing_spent():
+		return FEINT_TRADE_STRIKE
+	var impact: float = _time_to_impact()
+	var hold: float = tc.feint_hold_time()
+	if hold >= 0.0:
+		# Уже в паузе: контакт должен успеть до её конца.
+		return FEINT_TRADE_WAIT if impact <= data.feint_hold_max - hold - FEINT_TRADE_MARGIN else FEINT_TRADE_NONE
+	# Замах ещё идёт: контакт должен прийти уже в паузе, не раньше.
+	var own: MeleeAttackComponent = actor.attack_component
+	var start: float = maxf(0.0, (data.feint_time - own.attack_time_elapsed) / maxf(own.attack_speed_scale, 0.1))
+	if impact >= start + FEINT_TRADE_MARGIN and impact <= start + data.feint_hold_max - FEINT_TRADE_MARGIN:
+		return FEINT_TRADE_WAIT
+	return FEINT_TRADE_NONE
+
+
+## Цель бьёт лёгким ударом: обычная лёгкая или приём на основе лёгкой (Серия, удар Финта).
+func _light_swing(t: CombatCharacter3D) -> bool:
+	var atk: MeleeAttackComponent = t.attack_component
+	var profile: WeaponData = t.get_current_attack_profile()
+	if not is_instance_valid(atk) or profile == null or not is_instance_valid(atk.weapon_data):
+		return false
+	return profile == atk.light_weapon_data or profile.damage_base == WeaponData.DamageBase.OWNER_LIGHT
 
 
 ## Хочет ли ИИ сейчас лечиться: HP ниже порога, есть заряд, нет паузы после неудачного отступления.

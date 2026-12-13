@@ -525,7 +525,7 @@ func _run_tests() -> void:
 	print(">> TEST 10 PASSED")
 
 	# ---------- TEST 11 ----------
-	print("\n[TEST 11] Feint continuation: strike the one who bit, block a counter, bluff a calm guard")
+	print("\n[TEST 11] Feint continuation: strike the one who bit, trade a light into the hold, block a heavy, bluff a calm guard")
 	var hits11: Array[Dictionary] = []
 	var on_hit11 := func(_info: DamageInfo, result: Dictionary) -> void: hits11.append(result)
 	player.hit_received.connect(on_hit11)
@@ -559,19 +559,37 @@ func _run_tests() -> void:
 	player.cmd_block_release()
 	e11.queue_free()
 	await _wait_physics(40)
-	# в) цель бьёт в паузу -> бот закрывается блоком.
+	# в) цель бьёт лёгкой в паузу -> пауза держит лёгкую (2026-12-13): бот принимает удар и бьёт в ответ.
 	e11 = await _fighter(scene, &"tricks", 1.5)
 	player.restore_full()
 	await _wait_physics(3)
+	hits11.clear()
 	var blocked11: Array[Dictionary] = []
 	var on_e_hit := func(_info: DamageInfo, result: Dictionary) -> void: blocked11.append(result)
 	e11.hit_received.connect(on_e_hit)
 	_start_feint(e11, true)
 	assert(await _wait_feint_hold(e11), "feint reaches the hold")
 	player.cmd_attack_light()
+	await _wait_physics(60)
+	print("   light into the hold: bot hit results %s, player hit results %s" % [blocked11, hits11])
+	assert(blocked11.size() == 1 and not blocked11[0].was_blocked and not blocked11[0].reacted,
+			"light into the hold: the bot takes it without flinching")
+	assert(hits11.size() == 1 and not hits11[0].was_blocked and hits11[0].final_damage > 0.0,
+			"light into the hold: the feint strike answers (trade)")
+	e11.queue_free()
 	await _wait_physics(40)
-	print("   counter into the hold: bot hit results %s" % [blocked11])
-	assert(blocked11.size() == 1 and blocked11[0].was_blocked, "counter into the hold: the bot blocks it")
+	# в2) цель бьёт тяжёлой в паузу -> тяжёлую пауза не держит, бот закрывается блоком.
+	e11 = await _fighter(scene, &"tricks", 1.5)
+	player.restore_full()
+	await _wait_physics(3)
+	blocked11.clear()
+	e11.hit_received.connect(on_e_hit)
+	_start_feint(e11, true)
+	assert(await _wait_feint_hold(e11), "feint reaches the hold")
+	player.cmd_attack()
+	await _wait_physics(60)
+	print("   heavy into the hold: bot hit results %s" % [blocked11])
+	assert(blocked11.size() == 1 and blocked11[0].was_blocked, "heavy into the hold: the bot blocks it")
 	e11.queue_free()
 	await _wait_physics(40)
 	# г) новичок переоценил удар: бьёт вслепую в спокойный блок.
