@@ -127,6 +127,9 @@ func update(delta: float) -> void:
 
 
 func _tick_burn(amount: float) -> void:
+	# Добивание: оба неуязвимы, горение тоже не жжёт.
+	if actor.is_finisher_immune():
+		return
 	var final_damage: float = amount * actor.damage_multiplier(DamageInfo.DamageType.MAGIC)
 	if is_instance_valid(actor.health_component):
 		var att: Node3D = burn_attacker if is_instance_valid(burn_attacker) else null

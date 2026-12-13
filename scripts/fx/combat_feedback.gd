@@ -101,8 +101,8 @@ func _on_hit_received(info: DamageInfo, result: Dictionary, victim: CombatCharac
 	if player_only and not (victim is Player or info.attacker is Player):
 		return
 	var kind: int = Moment.NONE
-	if not victim.is_alive():
-		kind = Moment.KILL
+	if not victim.is_alive() or info.source == FinisherComponent.SOURCE:
+		kind = Moment.KILL  # добивание — тот же сильнейший момент, даже если цель выжила
 	elif info.source == &"riposte" and not result.get("was_blocked", false) and not result.get("was_parried", false):
 		# Попадание: перезапуск поверх замаха Контрудара (тот же вид, поэтому мимо begin()).
 		if _moment != Moment.KILL:

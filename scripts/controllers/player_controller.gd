@@ -157,6 +157,9 @@ func _try_attack(light: bool) -> void:
 		if light:
 			_buffer.push(&"attack_light", _now())
 		return
+	# Сломленная цель спереди вблизи: любая атака = добивание (раньше контекстных приёмов).
+	if actor.cmd_finisher():
+		return
 	if light:
 		_light_attack()
 	elif not _try_contextual(TechniqueData.TRIGGER_HEAVY_HOLD):

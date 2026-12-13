@@ -58,6 +58,9 @@ var focus_component: FocusComponent = null
 var technique_component: TechniqueComponent = null
 var status_component: StatusComponent = null
 var posture_component: PostureComponent = null
+var finisher_component: FinisherComponent = null
+## Кто добивает этого актора сейчас (null — никто).
+var _finished_by: CombatCharacter3D = null
 
 # Target & Combat State
 var current_target: Node3D = null
@@ -84,6 +87,11 @@ var attack_active_end_time: float:
 		if is_instance_valid(attack_component) and is_instance_valid(attack_component.weapon_data):
 			return attack_component.weapon_data.active_end_time
 		return 0.75
+
+## Идёт своё добивание (актор неуязвим и стоит на месте).
+var is_finishing: bool:
+	get:
+		return finisher_component.is_finishing if is_instance_valid(finisher_component) else false
 
 var is_kicking: bool:
 	get:
@@ -213,6 +221,13 @@ func _discover_and_setup_components() -> void:
 		posture_component.name = "PostureComponent"
 		add_child(posture_component)
 	posture_component.setup(self)
+
+	finisher_component = get_node_or_null("FinisherComponent") as FinisherComponent
+	if not is_instance_valid(finisher_component):
+		finisher_component = FinisherComponent.new()
+		finisher_component.name = "FinisherComponent"
+		add_child(finisher_component)
+	finisher_component.setup(self)
 
 	# Базы уже зарегистрированы компонентами — теперь накладываем билд.
 	apply_build()
@@ -350,6 +365,14 @@ func _physics_process(delta: float) -> void:
 		if stagger_timer <= 0.0:
 			is_staggered = false
 
+	# 1.5. Своё добивание: стоим на месте, компонент ведёт удар
+	elif is_finishing:
+		finisher_component.update(delta)
+		target_combat_mode = 1.0
+		target_combat_movement = Vector2.ZERO
+		velocity.x = lerp(velocity.x, 0.0, stats.decel * delta)
+		velocity.z = lerp(velocity.z, 0.0, stats.decel * delta)
+
 	# 2. Process dash state
 	elif is_dashing:
 		target_combat_mode = 1.0
@@ -432,7 +455,7 @@ func _physics_process(delta: float) -> void:
 # --- Command Interface (API for Controllers) ---
 
 func cmd_move(world_dir: Vector3, is_running: bool) -> void:
-	if is_staggered or is_attacking or is_dashing or is_kicking or is_healing or is_using_technique or is_blocking():
+	if is_staggered or is_finishing or is_attacking or is_dashing or is_kicking or is_healing or is_using_technique or is_blocking():
 		return
 
 	target_combat_mode = 0.0
@@ -449,7 +472,7 @@ func cmd_move(world_dir: Vector3, is_running: bool) -> void:
 
 
 func cmd_combat_move(lateral: float, forward: float, speed_override: float = -1.0) -> void:
-	if is_staggered or is_attacking or is_dashing or is_kicking or is_healing or is_using_technique or is_blocking():
+	if is_staggered or is_finishing or is_attacking or is_dashing or is_kicking or is_healing or is_using_technique or is_blocking():
 		return
 
 	target_combat_mode = 1.0
@@ -500,11 +523,14 @@ func cmd_attack_light() -> bool:
 
 
 func _start_attack(light: bool) -> bool:
-	if is_staggered or is_dashing or is_kicking or is_healing or is_using_technique:
+	if is_staggered or is_finishing or is_dashing or is_kicking or is_healing or is_using_technique:
 		return false
 	if is_blocking():
 		# Атака в блоке = парирование; школа без парирования из блока не бьёт.
 		return cmd_parry() if school_allows_parry() else false
+	# Атака по сломленной цели спереди вблизи = добивание.
+	if not is_attacking and cmd_finisher():
+		return true
 	if is_instance_valid(attack_component):
 		target_combat_movement = Vector2.ZERO
 		target_combat_mode = 1.0
@@ -517,7 +543,7 @@ func _start_attack(light: bool) -> bool:
 
 ## Запуск приёма по id. Условия (экипирован, откат, цена, запреты) проверяет TechniqueComponent.
 func cmd_technique(id: StringName) -> bool:
-	if not is_instance_valid(technique_component):
+	if is_finishing or not is_instance_valid(technique_component):
 		return false
 	var data: TechniqueData = technique_component.equipped.get(id)
 	target_combat_movement = Vector2.ZERO
@@ -529,7 +555,7 @@ func cmd_technique(id: StringName) -> bool:
 
 
 func cmd_heal() -> bool:
-	if is_staggered or is_dashing or is_attacking or is_kicking or is_using_technique or is_blocking() or not is_instance_valid(heal_component):
+	if is_staggered or is_finishing or is_dashing or is_attacking or is_kicking or is_using_technique or is_blocking() or not is_instance_valid(heal_component):
 		return false
 	target_combat_movement = Vector2.ZERO
 	var started := heal_component.start_heal()
@@ -539,7 +565,7 @@ func cmd_heal() -> bool:
 
 
 func cmd_kick() -> bool:
-	if is_staggered or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique:
+	if is_staggered or is_finishing or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique:
 		return false
 	if is_blocking() or not school_allows_kick():
 		return false
@@ -554,7 +580,7 @@ func cmd_kick() -> bool:
 
 
 func cmd_dash(chosen_dir: DashComponent.DashDirection) -> bool:
-	if is_staggered or is_dashing or is_healing or is_using_technique or not is_instance_valid(dash_component):
+	if is_staggered or is_finishing or is_dashing or is_healing or is_using_technique or not is_instance_valid(dash_component):
 		return false
 
 	# Cannot dash while blocking or holding guard
@@ -582,7 +608,7 @@ func cmd_dash(chosen_dir: DashComponent.DashDirection) -> bool:
 
 
 func cmd_block_start() -> bool:
-	if is_staggered or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique or not is_instance_valid(defense_component):
+	if is_staggered or is_finishing or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique or not is_instance_valid(defense_component):
 		return false
 	var started := defense_component.start_block()
 	if started:
@@ -596,13 +622,26 @@ func cmd_block_release() -> void:
 
 
 func cmd_parry() -> bool:
-	if is_using_technique or not school_allows_parry() or not is_instance_valid(defense_component):
+	if is_using_technique or is_finishing or not school_allows_parry() or not is_instance_valid(defense_component):
 		return false
 	var success := defense_component.trigger_parry()
 	if success:
 		play_parry_success()
 		action_started.emit(&"parry", null)
 	return success
+
+
+## Добивание текущей цели (сломлена, спереди, вблизи). Обычно вызывается атакой (_start_attack).
+func cmd_finisher() -> bool:
+	if is_staggered or is_finishing or is_dashing or is_attacking or is_kicking or is_healing or is_using_technique or is_blocking():
+		return false
+	if not is_instance_valid(finisher_component) or not finisher_component.can_finish(current_target):
+		return false
+	var victim := current_target as CombatCharacter3D
+	var started := finisher_component.start(victim)
+	if started:
+		action_started.emit(&"finisher", victim)
+	return started
 
 
 func cmd_set_target(target: Node3D) -> void:
@@ -649,7 +688,8 @@ func _new_hit_result() -> Dictionary:
 		"was_guard_broken": false,
 		"final_damage": 0.0,
 		"reacted": false,
-		"trapped": false
+		"trapped": false,
+		"immune": false
 	}
 
 
@@ -658,6 +698,13 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 
 	var attacker_node: Node3D = info.attacker
 	var att_name := String(attacker_node.name) if is_instance_valid(attacker_node) else "Attacker"
+
+	# 0. Добивание: оба неуязвимы; сам удар добивания идёт мимо защиты, брони и шкалы слома.
+	if info.source == FinisherComponent.SOURCE and is_being_finished():
+		return _resolve_finisher_hit(info, result)
+	if is_finisher_immune():
+		result["immune"] = true
+		return result
 
 	# 1. I-frame check via DashComponent
 	if is_dashing and is_instance_valid(dash_component) and dash_component.is_in_iframe():
@@ -728,7 +775,7 @@ func _resolve_hit(info: DamageInfo) -> Dictionary:
 
 
 func stagger(duration: float = 0.8, from_node: Node3D = null) -> void:
-	if not is_alive():
+	if not is_alive() or is_finisher_immune():
 		return
 	# Сломленного не выводит из слома более короткое оглушение (Контрудар, пинок).
 	if is_posture_broken():
@@ -802,6 +849,7 @@ func on_attack_deflected(by_node: Node3D) -> void:
 func restore_full() -> void:
 	if not is_alive():
 		return
+	_end_finisher_links()
 	_cancel_all_actions()
 	abort_action()
 	is_staggered = false
@@ -819,6 +867,62 @@ func restore_full() -> void:
 ## Сломлен ли актор (шкала слома полна, окно добивания).
 func is_posture_broken() -> bool:
 	return is_instance_valid(posture_component) and posture_component.is_broken
+
+
+## Этого актора сейчас добивают.
+func is_being_finished() -> bool:
+	return is_instance_valid(_finished_by)
+
+
+## Неуязвим из-за добивания (своего или по себе).
+func is_finisher_immune() -> bool:
+	return is_finishing or is_being_finished()
+
+
+## Жертва добивания: действия отменены, стоит на месте до конца добивания.
+func hold_for_finisher(duration: float, by: CombatCharacter3D) -> void:
+	_finished_by = by
+	_cancel_all_actions()
+	is_staggered = true
+	stagger_timer = maxf(stagger_timer, duration)
+	velocity.x = 0.0
+	velocity.z = 0.0
+
+
+## Конец добивания: жертва свободна, слом снят (шкала в 0).
+func release_finisher(by: CombatCharacter3D) -> void:
+	if _finished_by != by:
+		return
+	_finished_by = null
+	if not is_alive():
+		return
+	is_staggered = false
+	stagger_timer = 0.0
+	if is_instance_valid(posture_component):
+		posture_component.reset()
+
+
+func _resolve_finisher_hit(info: DamageInfo, result: Dictionary) -> Dictionary:
+	result["final_damage"] = info.amount
+	if is_instance_valid(health_component):
+		health_component.take_damage(info.amount, info.attacker)
+		print("[%s] FINISHER by %s: %.1f damage. Remaining HP: %.1f" % [name, info.attacker.name if is_instance_valid(info.attacker) else "?", info.amount, health_component.current_health])
+	if is_alive():
+		abort_action()
+		play_action(ACTION_HIT_REACT, 1.0)
+		result["reacted"] = true
+	return result
+
+
+## Сброс/смерть: обрывает своё добивание и отпускает от чужого.
+func _end_finisher_links() -> void:
+	if is_instance_valid(finisher_component):
+		finisher_component.cancel()
+	if is_instance_valid(_finished_by) and is_instance_valid(_finished_by.finisher_component) \
+			and _finished_by.finisher_component.victim == self:
+		# Добивающий доигрывает свой клип; жертва лишь перестаёт быть удержанной.
+		_finished_by.finisher_component.victim = null
+	_finished_by = null
 
 
 func _add_hit_posture(info: DamageInfo, was_blocked: bool, final_damage: float, trapped: bool) -> void:
@@ -848,6 +952,7 @@ func _on_died(attacker: Node3D) -> void:
 		status_component.reset()
 	if is_instance_valid(posture_component):
 		posture_component.reset()
+	_end_finisher_links()
 	is_staggered = false
 	_cancel_all_actions()
 

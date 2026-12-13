@@ -997,7 +997,7 @@ func _physics_process(delta: float) -> void:
 	_process_feint()
 
 	if actor.is_staggered or actor.is_dashing or actor.is_attacking or actor.is_kicking or actor.is_healing \
-			or actor.is_using_technique:
+			or actor.is_using_technique or actor.is_finishing:
 		if is_defense_pending or is_dodge_pending:
 			_why("реакция (%s) сорвалась: сам занят — %s" % [ACTION_NAMES[pending_defense_action], _busy_text()])
 		is_dodge_pending = false
@@ -1115,6 +1115,8 @@ func _track_state() -> void:
 func _busy_text() -> String:
 	if actor.is_staggered:
 		return "оглушён"
+	if actor.is_finishing:
+		return "добивает"
 	if actor.is_dashing:
 		return "в дэше"
 	if actor.is_using_technique:
