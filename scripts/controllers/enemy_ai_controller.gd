@@ -35,7 +35,8 @@ signal prep_read(kind: StringName, plan: StringName)
 var explain: bool = false
 
 const THREAT_NAMES: Array[String] = ["обычный удар", "НЕБЛОКИРУЕМЫЙ", "Напролом (не прервать)", "Серия", "тяжёлая", "лёгкая"]
-const ACTION_NAMES: Array[String] = ["ничего", "уклон", "блок", "парирование", "уклон вбок", "уклон назад"]
+const ACTION_NAMES: Array[String] = ["ничего", "уклон", "блок", "парирование", "уклон вбок", "уклон назад",
+	"сбить лёгкой", "размен Напроломом", "шаг назад"]
 const STATE_NAMES: Array[String] = ["покой", "погоня", "бой", "подход к удару"]
 var _logged_state: State = State.IDLE
 
@@ -235,6 +236,12 @@ var _kick_seen: bool = false
 var _kick_evading: bool = false
 ## Решил, что текущий замах цели не достанет: стоит на месте до конца активной фазы, не защищаясь.
 var _watching_whiff: bool = false
+## Отходит шагом от неблокируемого удара (рывка нет): до конца его активной фазы.
+var _unblockable_backstep: bool = false
+## Рискнул блоком против возможного Финта: держит блок до конца замаха цели (удар Финта приходит после паузы).
+var _feint_guard: bool = false
+## Пауза Финта этого замаха уже замечена (решение «бить лёгкой или нет» — одно на паузу).
+var _feint_pause_seen: bool = false
 ## Наказание после своего парирования: пауза до удара и остаток окна (≤0 — нет наказания).
 var _punish_delay: float = 0.0
 var _punish_left: float = 0.0
@@ -272,6 +279,13 @@ const PREP_MARGIN: float = 0.05
 const PREP_ACCEL_LAG: float = 0.3
 ## Досягаемость по стоящей цели — замеренная WeaponData.reach минус этот запас.
 const PREP_REACH_SAFETY: float = 0.15
+## Ответ на неблокируемый удар без рывка (ROADMAP 4.6 шаг 9, правка В).
+const UNBLOCKABLE_STRIKE_MARGIN: float = 0.05 ## с: своя лёгкая должна попасть раньше контакта выпада на столько
+const UNBLOCKABLE_TRADE_HP: float = 1.5       ## размен Напроломом — только если здоровья ≥ урон выпада × это
+const CRUSH_ID: StringName = &"crush"
+## Чтение Финтов (правка Г): шанс рискнуть блоком на тяжёлый замах = доля Финтов × умение × GAIN, не выше CAP.
+const FEINT_READ_GAIN: float = 1.5
+const FEINT_READ_CAP: float = 0.8
 
 
 func _ready() -> void:
@@ -323,8 +337,12 @@ func _situation_text(s: AITechniqueChooser.Situation) -> String:
 	parts.append("своя ст %.0f" % s.own_stamina)
 	if s.self_blocking:
 		parts.append("сам в блоке")
+	if s.target_cornered > 0.0:
+		parts.append("цели некуда уйти")
 	if s.foe_blocks > 0.05 or s.foe_dodges_back > 0.05 or s.foe_parries > 0.05:
 		parts.append("читает: блок %.2f дэш назад %.2f парир %.2f" % [s.foe_blocks, s.foe_dodges_back, s.foe_parries])
+	if s.foe_parries_heavy > 0.05:
+		parts.append("парирует тяжёлые %.2f" % s.foe_parries_heavy)
 	return ", ".join(parts)
 
 
@@ -583,7 +601,32 @@ func _situation(dist: float) -> AITechniqueChooser.Situation:
 	s.foe_blocks = _read(OpponentModel.Habit.BLOCK)
 	s.foe_dodges_back = _read(OpponentModel.Habit.DODGE_BACK)
 	s.foe_parries = _read(OpponentModel.Habit.PARRY)
+	s.foe_parries_heavy = opponent.parry_vs_heavy() * _skill()
+	if t != null:
+		var cornered: bool = _target_cornered(t)
+		s.target_cornered = _skill() if cornered else 0.0
+		s.target_escape_ready = 0.0 if cornered else _skill()
 	return s
+
+
+## Цель не успеет уйти рывком от удара, начатого сейчас: рывок на откате дольше LUNGE_ESCAPE_WINDOW, нет стамины
+## на рывок, оглушена, пьёт, сама в рывке, в замахе/ударе своего удара или пинка (рывок только из восстановления).
+const LUNGE_ESCAPE_WINDOW: float = 0.3
+func _target_cornered(t: CombatCharacter3D) -> bool:
+	if t.is_staggered or t.is_healing or t.is_dashing:
+		return true
+	if t.is_attacking and is_instance_valid(t.attack_component) and not t.attack_component.is_in_recovery():
+		return true
+	if t.is_kicking and is_instance_valid(t.kick_component) and not t.kick_component.is_in_recovery():
+		return true
+	var dash: DashComponent = t.dash_component
+	if not is_instance_valid(dash):
+		return true
+	if dash.dash_cooldown_timer > LUNGE_ESCAPE_WINDOW:
+		return true
+	if is_instance_valid(t.stamina_component) and not t.stamina_component.can_afford(t.stat(StatKeys.DASH_STAMINA_COST)):
+		return true
+	return false
 
 
 ## Ответ после своего парирования (Контрудар), если он есть и уместен; иначе null.
@@ -884,6 +927,17 @@ func _physics_process(delta: float) -> void:
 		else:
 			_series_guard = false
 
+	# Рискнул блоком против Финта: держим блок, пока цель в замахе (пауза Финта, удар после неё).
+	if _feint_guard and not is_defense_pending:
+		if actor.is_blocking() and is_instance_valid(target) and target.is_attacking:
+			block_hold_timer = maxf(block_hold_timer, SERIES_GUARD_TAIL)
+		else:
+			_feint_guard = false
+
+	# Цель застыла в паузе Финта: с шансом умения ударить лёгкой в её замах
+	if _process_feint_pause():
+		return
+
 	# Действие из блока (Отбив): против Серии, замаха, когда прижали
 	if _process_block_action():
 		return
@@ -1176,7 +1230,16 @@ func _check_dodge_reaction(dist: float) -> bool:
 		_has_reacted_to_attack = false
 		_ideal_this_swing = false
 		_watching_whiff = false
+		_unblockable_backstep = false
+		_feint_guard = false
 		return false
+
+	# Отходит шагом от неблокируемого удара (рывка нет) — до конца его активной фазы.
+	if _unblockable_backstep:
+		if _target_swing_dangerous():
+			actor.cmd_combat_move(0.0, -1.0)
+			return true
+		_unblockable_backstep = false
 
 	# Серия: уже стоим в блоке до её конца — на следующие удары Серии не дёргаемся.
 	# Но новая угроза (выпад, Напролом, обычный удар после Серии) — это новый замах: реагируем заново.
@@ -1233,7 +1296,18 @@ func _check_dodge_reaction(dist: float) -> bool:
 	var skill_roll: float = randf() if _current_threat != Threat.NORMAL else -1.0
 	_ideal_this_swing = skill_roll >= 0.0 and skill_roll < _skill()
 	var delay := _roll_reaction_delay()
-	var action: int = _ideal_action(_current_threat) if _ideal_this_swing else _habit_action()
+	var action: int = _ideal_action(_current_threat, delay) if _ideal_this_swing else _habit_action()
+	# Цель часто финтит: на тяжёлый замах рискнуть блоком (честная тяжёлая — без наказания и −стамина,
+	# зато Финт не поймает на парировании/рывке). Шанс — доля Финтов × умение, отдельно от броска выше.
+	if _current_threat == Threat.HEAVY and can_block and action != 2:
+		var fchance: float = minf(FEINT_READ_CAP, opponent.feint_rate() * _skill() * FEINT_READ_GAIN)
+		if fchance > 0.0:
+			var froll: float = randf()
+			if froll < fchance:
+				_why("читает Финты %.2f — рискнул блоком против Финта вместо «%s» (бросок %.2f < шанс %.2f)" % [
+					opponent.feint_rate(), ACTION_NAMES[action], froll, fchance])
+				action = 2
+				_feint_guard = true
 	defense_reaction.emit(_current_threat, _ideal_this_swing, action)
 	var dodge_off: float = 0.0
 	if action == 3:
@@ -1537,11 +1611,12 @@ func _can_dash_now() -> bool:
 
 
 ## Идеальный ответ по таблице 4.1 (0 = ничего: правильнее не делать ничего, чем сделать неверно).
-func _ideal_action(threat: Threat) -> int:
+## delay — через сколько секунд ответ начнётся (задержка реакции): нужен для расчёта времени удара на опережение.
+func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
 	match threat:
 		Threat.UNBLOCKABLE:
-			# Только уйти, вбок: выпад прямой и длинный. Дэша нет — блок всё равно бесполезен.
-			return 4 if _can_dash_now() else 0
+			# Только уйти, вбок: выпад прямой и длинный. Дэша нет — сбить, разменяться или отойти шагом.
+			return 4 if _can_dash_now() else _unblockable_answer_no_dash(delay)
 		Threat.HYPER_ARMOR:
 			# Парирование сбивает Напролом, уклон уводит; простой блок — нет.
 			return _parry_or_dodge()
@@ -1563,6 +1638,112 @@ func _ideal_action(threat: Threat) -> int:
 				return _parry_or_dodge()
 			return 2 if can_block else 0
 	return _habit_action()
+
+
+## Цель застыла в паузе Финта (замах заморожен, ждёт выбора): профи бьёт лёгкой в замах, если достаёт
+## (по стоящей цели) и хватает стамины на лёгкую. Решение одно на паузу. true — кадр занят ударом.
+func _process_feint_pause() -> bool:
+	var t := target as CombatCharacter3D
+	if is_dummy or t == null or not t.is_attacking:
+		_feint_pause_seen = false
+		return false
+	if _feint_pause_seen or not is_instance_valid(t.technique_component) or t.technique_component.feint_hold_time() < 0.0:
+		return false
+	_feint_pause_seen = true
+	var atk: MeleeAttackComponent = actor.attack_component
+	if not can_light_attack or not is_instance_valid(atk) or not is_instance_valid(atk.light_weapon_data):
+		return false
+	var w: WeaponData = atk.light_weapon_data
+	var dist: float = _flat_dist_to_target()
+	var reach: float = _prep_reach(w)
+	var paid: bool = is_instance_valid(actor.stamina_component) and actor.stamina_component.can_afford(w.stamina_cost)
+	var roll: float = randf()
+	if roll >= _skill():
+		_why("цель в паузе Финта — не заметил (бросок %.2f ≥ умение %.2f)" % [roll, _skill()])
+		return false
+	if dist > reach or not paid:
+		_why("цель в паузе Финта — не бьёт: %s (дист %.1f / досягаемость лёгкой %.1f)" % [
+			"нет стамины" if not paid else "не достаёт", dist, reach])
+		return false
+	if actor.is_blocking():
+		actor.cmd_block_release()
+	if actor.is_blocking():
+		_why("цель в паузе Финта — бить нечем: блок не опустить (штраф парирования)")
+		return false
+	is_defense_pending = false
+	is_dodge_pending = false
+	_series_guard = false
+	_feint_guard = false
+	block_hold_timer = 0.0
+	if actor.cmd_attack_light():
+		_why("цель в паузе Финта — БЬЁТ лёгкой в замах, дист %.1f (бросок %.2f < умение %.2f)" % [dist, roll, _skill()])
+		_start_attack_cooldown()
+		return true
+	return false
+
+
+## Неблокируемый удар (выпад), а рывка нет (откат, стамина). Порядок (решение владельца 2026-12-13):
+## 1) сбить лёгкой в его замахе — есть стамина на лёгкую, цель в досягаемости и удар приходит раньше контакта;
+## 2) Напролом в размен — приём готов, достаёт цель после её шага выпадом, начнётся до контакта (защита от
+##    прерывания с первого кадра) и здоровья хватит пережить выпад с запасом UNBLOCKABLE_TRADE_HP;
+## 3) иначе шаг назад (из досягаемости или хотя бы позже контакт).
+func _unblockable_answer_no_dash(delay: float) -> int:
+	var t := target as CombatCharacter3D
+	if t == null or not is_instance_valid(t.attack_component) or not t.attack_component.is_attacking:
+		return 8
+	var tatk: MeleeAttackComponent = t.attack_component
+	var lw: WeaponData = tatk.weapon_data
+	var to_impact: float = _time_to_impact()
+	if lw == null or to_impact < 0.0:
+		return 8
+	var dist: float = _flat_dist_to_target()
+	var speed: float = maxf(actor.stat(StatKeys.ATTACK_SPEED), 0.1)
+	var atk: MeleeAttackComponent = actor.attack_component
+	var stam: StaminaComponent = actor.stamina_component
+	# 1) Сбить лёгкой: цель стоит в замахе, удар должен прийти раньше контакта выпада.
+	if can_light_attack and is_instance_valid(atk) and is_instance_valid(atk.light_weapon_data):
+		var w: WeaponData = atk.light_weapon_data
+		var reach: float = _prep_reach(w)
+		var hit_at: float = delay + _impact_weapon_time_at(w, minf(dist, reach)) / maxf(speed * w.speed_scale, 0.1)
+		var paid: bool = is_instance_valid(stam) and stam.can_afford(w.stamina_cost)
+		if paid and dist <= reach and hit_at + UNBLOCKABLE_STRIKE_MARGIN <= to_impact:
+			_why("без рывка: собьёт выпад лёгкой — удар через %.2f с, контакт выпада через %.2f с, дист %.1f" % [
+				hit_at, to_impact, dist])
+			return 6
+		_why("без рывка: лёгкой не сбить (%s; удар через %.2f с, контакт выпада через %.2f с, дист %.1f / досягаемость %.1f)" % [
+			"нет стамины" if not paid else ("далеко" if dist > reach else "не успевает"), hit_at, to_impact, dist, reach])
+	# 2) Напролом в размен: принять выпад и ударить, пока цель в его откате.
+	var crush: TechniqueData = _crush_ready()
+	if crush != null:
+		var cw: WeaponData = crush.attacks[0]
+		var lunge_step: float = lw.lunge_speed * (lw.active_end_time - lw.windup_time)
+		var dist_after: float = maxf(0.0, dist - lunge_step)
+		var crush_reach: float = _prep_reach(cw)
+		var crush_hit: float = delay + _impact_weapon_time_at(cw, minf(dist_after, crush_reach)) / maxf(speed * cw.speed_scale, 0.1)
+		var target_free: float = (lw.total_duration - tatk.attack_time_elapsed) / maxf(tatk.attack_speed_scale, 0.1)
+		var lunge_dmg: float = tatk.damage_for(lw) * actor.damage_multiplier(lw.damage_type)
+		var hp_ok: bool = actor.current_health >= lunge_dmg * UNBLOCKABLE_TRADE_HP
+		var ok: bool = hp_ok and delay < to_impact and dist_after <= crush_reach and crush_hit <= target_free
+		_why("без рывка: размен Напроломом %s (здоровье %.0f, выпад ≈%.0f; дист после выпада %.1f / досягаемость %.1f; удар через %.2f с, цель свободна через %.2f с)" % [
+			"ДА" if ok else "нет", actor.current_health, lunge_dmg, dist_after, crush_reach, crush_hit, target_free])
+		if ok:
+			return 7
+	return 8
+
+
+## Напролом готов к размену (экипирован, не на откате, хватает стамины и запала; блок можно снять). null — нет.
+func _crush_ready() -> TechniqueData:
+	var tc: TechniqueComponent = actor.technique_component
+	if not is_instance_valid(tc) or not tc.equipped.has(CRUSH_ID) or tc.cooldown_left(CRUSH_ID) > 0.0:
+		return null
+	var d: TechniqueData = tc.equipped[CRUSH_ID]
+	if d.attacks.is_empty():
+		return null
+	if d.stamina_cost > 0.0 and not (is_instance_valid(actor.stamina_component) and actor.stamina_component.can_afford(d.stamina_cost)):
+		return null
+	if d.focus_cost > 0.0 and not (is_instance_valid(actor.focus_component) and actor.focus_component.can_afford(d.focus_cost)):
+		return null
+	return d
 
 
 ## У цели заряжен клинок (Заряд клинка): её удары поджигают даже через блок.
@@ -1684,6 +1865,27 @@ func _execute_pending_defense() -> void:
 			actor.cmd_block_start()
 			actor.cmd_parry()
 			block_hold_timer = randf_range(block_duration_min, block_duration_max)
+		6, 7:
+			# Сбить неблокируемый удар лёгкой / размен Напроломом: из блока удар = парирование — сначала опустить.
+			if actor.is_blocking():
+				actor.cmd_block_release()
+				block_hold_timer = 0.0
+			# Штраф парирования не даёт опустить блок: удар из блока ушёл бы в парирование — стоим.
+			var started: bool = false
+			if not actor.is_blocking():
+				started = actor.cmd_attack_light() if pending_defense_action == 6 else actor.cmd_technique(CRUSH_ID)
+			if started:
+				if pending_defense_action == 7:
+					technique_chosen.emit(CRUSH_ID, true)
+				_start_attack_cooldown()
+			else:
+				_why("ответ (%s) не вышел: %s" % [ACTION_NAMES[pending_defense_action], _busy_text()])
+		8:
+			if actor.is_blocking():
+				actor.cmd_block_release()
+				block_hold_timer = 0.0
+			_unblockable_backstep = true
+			actor.cmd_combat_move(0.0, -1.0)
 
 
 func _execute_random_dodge() -> void:
@@ -1716,14 +1918,37 @@ func _read(habit: OpponentModel.Habit) -> float:
 ## Отладочная строка: что ИИ прочитал о привычках цели (подпись над врагом, оверлей bot_duel).
 func reads_text() -> String:
 	var H := OpponentModel.Habit
-	return "читает (умение %.2f): блок %.2f  парир %.2f\nдэш назад %.2f  вбок %.2f  лёгк %.2f  тяж %.2f" % [
-		_skill(), _read(H.BLOCK), _read(H.PARRY), _read(H.DODGE_BACK), _read(H.DODGE_SIDE),
+	return "читает (умение %.2f): блок %.2f  парир %.2f  финты %.2f\nдэш назад %.2f  вбок %.2f  лёгк %.2f  тяж %.2f" % [
+		_skill(), _read(H.BLOCK), _read(H.PARRY), opponent.feint_rate() * _skill(), _read(H.DODGE_BACK), _read(H.DODGE_SIDE),
 		_read(H.LIGHT), _read(H.HEAVY)]
 
 
 ## Прочитанная тяга к дэшам (назад и вбок).
 func _dodge_read() -> float:
 	return minf(1.0, _read(OpponentModel.Habit.DODGE_BACK) + _read(OpponentModel.Habit.DODGE_SIDE))
+
+
+## Свои парируемые тяжёлые замахи для памяти «парирует ли цель тяжёлые» (Финт тоже: он выглядит как тяжёлая).
+var _own_heavy_counted: bool = false
+func _track_own_heavy() -> void:
+	if not actor.is_attacking:
+		if _own_heavy_counted:
+			opponent.close_own_swing()
+		_own_heavy_counted = false
+		return
+	if _own_heavy_counted:
+		return
+	var atk: MeleeAttackComponent = actor.attack_component
+	var profile: WeaponData = actor.get_current_attack_profile()
+	if profile == null or not is_instance_valid(atk) or profile == atk.light_weapon_data:
+		return
+	if profile.unparryable or profile.unblockable:
+		return
+	var td: TechniqueData = actor.technique_component.current() if is_instance_valid(actor.technique_component) else null
+	if td != null and td.attacks.size() > 1:
+		return
+	_own_heavy_counted = true
+	opponent.note_own_heavy()
 
 
 ## Цели не хватает стамины на дэш: уклониться она сейчас не может.
@@ -1739,6 +1964,7 @@ func _observe_target(delta: float) -> void:
 	var t := target as CombatCharacter3D
 	opponent.watch(t)
 	opponent.tick(delta)
+	_track_own_heavy()
 	if _dash_punish_delay > 0.0:
 		_dash_punish_delay -= delta
 	if _dash_punish_left > 0.0:

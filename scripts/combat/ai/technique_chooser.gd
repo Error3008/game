@@ -30,6 +30,10 @@ class Situation:
 	var foe_blocks: float = 0.0
 	var foe_dodges_back: float = 0.0
 	var foe_parries: float = 0.0
+	var foe_parries_heavy: float = 0.0    ## доля своих тяжёлых замахов, которые цель парирует (× умение)
+	# Может ли цель уйти рывком от удара, который начнётся сейчас (× профессионализм: новичок этого не замечает).
+	var target_cornered: float = 0.0      ## рывок ей не доступен: откат, нет стамины, оглушена, пьёт, в своём ударе
+	var target_escape_ready: float = 0.0  ## рывок готов и она свободна (из блока тоже уйдёт)
 
 
 ## Правило приёма.
@@ -143,6 +147,9 @@ const LUNGE_VS_BACK: float = 0.6      ## дэш назад: выпад бьёт 
 const LUNGE_VS_BLOCK: float = 0.4     ## вечный блок: неблокируемое
 const FEINT_VS_PARRY: float = 0.6     ## любитель парировать ловится на паузе Финта
 const FEINT_VS_BLOCK: float = 0.3
+const FEINT_VS_PARRY_HEAVY: float = 0.8  ## парирует именно тяжёлые замахи — пауза Финта ловит её прямо
+const LUNGE_CORNERED: float = 0.5     ## цели некуда уйти: неблокируемый выпад дойдёт
+const LUNGE_ESCAPE: float = 0.3       ## рывок у цели готов: выпад, скорее всего, уйдёт мимо
 
 
 func _register_rules() -> void:
@@ -208,13 +215,18 @@ func _series(_d: TechniqueData, s: Situation) -> float:
 
 ## Колющий выпад (неблокируемый): главный ответ на постоянный блок; иначе просто сильный удар издали.
 ## Привычки: дэшит назад или вечно блокирует — выпад чаще.
+## Уйти от него можно только рывком: цель без рывка (откат, стамина, оглушение, свой удар) — выпад уместнее,
+## рывок готов — реже (замечает профессионал, новичок бьёт как раньше; вечного блокировщика штраф почти не трогает).
 func _lunge(_d: TechniqueData, s: Situation) -> float:
+	# Привычка блокировать гасит штраф: кто встречает удары блоком, от выпада скорее не уйдёт.
+	var escape: float = LUNGE_CORNERED * s.target_cornered \
+			- LUNGE_ESCAPE * s.target_escape_ready * (1.0 - minf(1.0, s.foe_blocks))
 	if s.target_blocking:
-		return 1.0
+		return clampf(1.0 + escape, 0.0, 1.0)
 	var habit: float = LUNGE_VS_BACK * s.foe_dodges_back + LUNGE_VS_BLOCK * s.foe_blocks
 	if s.target_open or s.target_staggered:
-		return minf(1.0, 0.5 + habit)
-	return minf(1.0, 0.3 + habit)
+		return clampf(0.5 + habit + escape, 0.0, 1.0)
+	return clampf(0.3 + habit + escape, 0.0, 1.0)
 
 
 ## Финт: против защитника, который ждёт удар (в блоке, будет парировать или уходить); в нейтрали — изредка.
@@ -222,7 +234,8 @@ func _lunge(_d: TechniqueData, s: Situation) -> float:
 func _feint(_d: TechniqueData, s: Situation) -> float:
 	if s.target_open or s.target_staggered:
 		return 0.0
-	var habit: float = FEINT_VS_PARRY * s.foe_parries + FEINT_VS_BLOCK * s.foe_blocks
+	var parry: float = maxf(FEINT_VS_PARRY * s.foe_parries, FEINT_VS_PARRY_HEAVY * s.foe_parries_heavy)
+	var habit: float = parry + FEINT_VS_BLOCK * s.foe_blocks
 	if fresh_guard(s):
 		return minf(1.0, 0.7 + habit)
 	return minf(1.0, 0.25 + habit)

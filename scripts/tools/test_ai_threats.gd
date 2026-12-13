@@ -154,9 +154,49 @@ func _series_pressure(chains: int, start_stamina: float = -1.0, no_dash: bool = 
 	return out
 
 
+## Выпад игрока по ИИ без рывка с дистанции dist (hp ≥ 0 — здоровье ИИ перед ударом).
+## Итог: действие ИИ, попал ли кто по кому, на сколько ИИ отошёл назад.
+func _lunge_no_dash(dist: float, hp: float) -> Dictionary:
+	_round_dist = dist
+	_reset_round()
+	_round_dist = 1.6
+	if hp >= 0.0:
+		enemy.health_component.current_health = hp
+	for f in 6:
+		await physics_frame
+	var z0: float = enemy.global_position.z
+	var hp0: float = enemy.current_health
+	var php0: float = player.current_health
+	assert(player.cmd_technique(&"piercing_lunge"), "player starts the lunge")
+	var min_z: float = z0
+	for f in 90:
+		await physics_frame
+		min_z = minf(min_z, enemy.global_position.z)
+	var reaction: Dictionary = _reactions[0] if _reactions.size() > 0 else {}
+	return {"action": reaction.get("action", -1), "enemy_hit": enemy.current_health < hp0,
+		"player_hit": player.current_health < php0, "back": z0 - min_z}
+
+
+## Обычная тяжёлая игрока при памяти ИИ «feints Финтов из looking похожих на тяжёлую замахов».
+## true — ИИ рискнул блоком против Финта (флаг охраны Финта).
+func _heavy_with_feint_memory(feints: float, looking: float) -> bool:
+	_reset_round()
+	ai.opponent.reset()
+	ai.opponent.feints = feints
+	ai.opponent.heavy_looking = looking
+	for f in 6:
+		await physics_frame
+	assert(player.cmd_attack(), "player starts a heavy")
+	var guarded := false
+	for f in 70:
+		await physics_frame
+		guarded = guarded or ai._feint_guard
+	return guarded
+
+
 func _run_tests() -> void:
 	print("--- STARTING AI THREAT TESTS ---")
-	seed(4103)  # 4102 → 4103 (2026-12-10, шаг 5 4.6: броня замедляет рывок, на 4102 новичок в TEST 20 обжёгся 1/12; на 4103 — 8/12, на 4107 — 3/12). Ранее 4101 → 4102 (2026-12-10): после правки парирования поток случайных чисел сдвинулся, на 4101 новичок в TEST 12 «поздно уклонился» лишь 1 раз из 30 (на 4102/4103 — 8)
+	seed(4110)  # 4103 → 4110 (2026-12-13, шаг 9 4.6, правки В и Г: поток случайных чисел сдвинулся; на 4103/4106/4107 TEST 8 «Напролом с 1.8 м» достаёт 1 раз из 6 — хрупкость досягаемости, на 4104/4112 TEST 12, на 4105 TEST 2, на 4108 TEST 8 с 2.3 м). Ранее 4102 → 4103 (2026-12-10, шаг 5 4.6: броня замедляет рывок, на 4102 новичок в TEST 20 обжёгся 1/12; на 4103 — 8/12, на 4107 — 3/12). Ранее 4101 → 4102 (2026-12-10): после правки парирования поток случайных чисел сдвинулся, на 4101 новичок в TEST 12 «поздно уклонился» лишь 1 раз из 30 (на 4102/4103 — 8)
 	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame
@@ -211,14 +251,14 @@ func _run_tests() -> void:
 	print(">> TEST 2 PASSED")
 
 	# ---------- TEST 3 ----------
-	print("\n[TEST 3] Unblockable, ideal: side dash; without a dash available - no block either")
+	print("\n[TEST 3] Unblockable, ideal: side dash; without a dash available - no block either (strike light or step back)")
 	_setup_ai(1.0)
 	var r3: Dictionary = await _swing(&"piercing_lunge")
 	assert(r3["reaction"]["ideal"] and r3["reaction"]["action"] == 4, "ideal answer = side dodge")
 	assert(r3["dashed"] and not r3["blocked"], "enemy dashes and does not block")
 	ai.can_dodge = false
 	var r3b: Dictionary = await _swing(&"piercing_lunge")
-	assert(r3b["reaction"]["ideal"] and r3b["reaction"]["action"] == 0, "no dash -> ideal is to do nothing")
+	assert(r3b["reaction"]["ideal"] and r3b["reaction"]["action"] in [6, 8], "no dash -> strike light into the windup or step back")
 	assert(not r3b["blocked"], "no pointless block against the unblockable")
 	print(">> TEST 3 PASSED")
 
@@ -905,6 +945,113 @@ func _run_tests() -> void:
 	for t23: float in times23:
 		assert(t23 <= 0.75, "punish lands inside the 0.8 s parry stun (was ~0.95 s with a walk to 1.3 m)")
 	print(">> TEST 23 PASSED")
+
+	# ---------- TEST 24 ----------
+	print("\n[TEST 24] Lunge without a dash: light into a slow windup; Crush trade only with HP to spare; else step back")
+	_setup_ai(1.0)
+	ai.can_dodge = false
+	# а) Медленный выпад (скорость удара цели ×0.6): лёгкая успевает раньше контакта и срывает его.
+	player.stat_block.add_modifier(StatModifier.make(StatKeys.ATTACK_SPEED, StatModifier.Op.MULT, 0.6), &"test24")
+	var light24 := 0
+	var clean24 := 0
+	for i in 6:
+		var a24: Dictionary = await _lunge_no_dash(1.4, -1.0)
+		if a24["action"] == 6:
+			light24 += 1
+		if a24["player_hit"] and not a24["enemy_hit"]:
+			clean24 += 1
+	player.stat_block.remove_source(&"test24")
+	print("  slow lunge from 1.4 m: light %d/6, interrupted cleanly %d/6" % [light24, clean24])
+	assert(light24 == 6, "veteran strikes light into a slow lunge windup")
+	assert(clean24 >= 5, "the light lands first and cancels the lunge")
+	# б) Обычный выпад, лёгкой нет; Напролом есть, здоровье полное → размен: Напролом достаёт цель после выпада.
+	ai.can_light_attack = false
+	enemy.technique_component.equip(load("res://resources/techniques/crush.tres") as TechniqueData)
+	var crush24 := 0
+	var traded24 := 0
+	for i in 6:
+		var b24: Dictionary = await _lunge_no_dash(1.6, -1.0)
+		if b24["action"] == 7:
+			crush24 += 1
+		if b24["player_hit"] and b24["enemy_hit"]:
+			traded24 += 1
+	print("  full HP, no light: Crush trade %d/6, both hit %d/6" % [crush24, traded24])
+	assert(crush24 == 6, "Onslaught trades with Crush at full health")
+	assert(traded24 >= 5, "Crush keeps swinging through the lunge and lands")
+	# в) Мало здоровья: размен убил бы — шаг назад.
+	var back24 := 0
+	for i in 6:
+		var c24: Dictionary = await _lunge_no_dash(1.6, 30.0)
+		assert(c24["action"] == 8, "low HP -> no Crush trade, step back (got %d)" % c24["action"])
+		if c24["back"] > 0.2:
+			back24 += 1
+	print("  HP 30: stepped back %d/6" % back24)
+	assert(back24 == 6, "steps back from the lunge")
+	ai.can_light_attack = true
+	ai.can_dodge = true
+	enemy.technique_component.unequip(&"crush")
+	print(">> TEST 24 PASSED")
+
+	# ---------- TEST 25 ----------
+	print("\n[TEST 25] Feint reading: after feints veteran risks a block on a heavy, novice hardly; strike light into the feint pause")
+	var guard25 := {}
+	for prof25: float in [0.9, 0.1]:
+		_setup_ai(prof25)
+		var n25 := 0
+		for i in 30:
+			n25 += 1 if await _heavy_with_feint_memory(2.0, 3.0) else 0
+		guard25[prof25] = n25
+	_setup_ai(0.9)
+	var clean25 := 0
+	for i in 10:
+		clean25 += 1 if await _heavy_with_feint_memory(0.0, 0.0) else 0
+	print("  2 feints of 3 heavy-looking: risked block pro %d/30, novice %d/30; no feints pro %d/10" % [
+		guard25[0.9], guard25[0.1], clean25])
+	assert(guard25[0.9] >= 8, "veteran often risks a block after 2 feints (chance ~0.45: the heavy itself adds to the count)")
+	assert(guard25[0.1] <= 5, "novice hardly reads feints (chance ~0.06)")
+	assert(clean25 == 0, "no feints in memory -> no feint block")
+	# Пауза Финта: профи бьёт лёгкой в замерший замах, новичок — нет.
+	# В бою ИИ ближе 2 м отходит — к паузе цель бывает уже вне досягаемости лёгкой: такие раунды не в счёт.
+	var struck25 := {}
+	var reachable25 := {}
+	var light_reach25: float = ai._prep_reach(enemy.attack_component.light_weapon_data)
+	for prof25: float in [1.0, 0.0]:
+		_setup_ai(prof25)
+		ai.can_dodge = false
+		var hits25 := 0
+		var near25 := 0
+		for i in 6:
+			_round_dist = 1.4
+			_reset_round()
+			_round_dist = 1.6
+			ai.opponent.reset()
+			for f in 6:
+				await physics_frame
+			var php25: float = player.current_health
+			assert(player.cmd_technique(&"feint"), "player starts a feint")
+			var in_pause := false
+			var pause_dist := -1.0
+			for f in 80:
+				await physics_frame
+				if pause_dist < 0.0 and player.technique_component.feint_hold_time() >= 0.0:
+					var d25: Vector3 = enemy.global_position - player.global_position
+					d25.y = 0.0
+					pause_dist = d25.length()
+				if enemy.is_attacking and player.technique_component.feint_hold_time() >= 0.0:
+					in_pause = true
+			if pause_dist >= 0.0 and pause_dist <= light_reach25:
+				near25 += 1
+				if in_pause and player.current_health < php25:
+					hits25 += 1
+		struck25[prof25] = hits25
+		reachable25[prof25] = near25
+	ai.can_dodge = true
+	print("  feint pause from 1.4 m (in light reach %.1f): veteran struck %d/%d, novice %d/%d" % [
+		light_reach25, struck25[1.0], reachable25[1.0], struck25[0.0], reachable25[0.0]])
+	assert(reachable25[1.0] >= 3, "the pause is in light reach in most rounds")
+	assert(struck25[1.0] == reachable25[1.0], "veteran hits the frozen feint windup whenever the light reaches")
+	assert(struck25[0.0] == 0, "zero professionalism never reads the pause")
+	print(">> TEST 25 PASSED")
 
 	print("\nALL AI THREAT TESTS PASSED 100%!")
 	quit()

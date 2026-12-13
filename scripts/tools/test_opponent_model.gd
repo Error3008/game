@@ -178,6 +178,61 @@ func _test_reading(scene: Node) -> void:
 	print("TEST 8 OK: rules read habits (lunge %.2f -> back %.2f / blk %.2f; feint %.2f -> par %.2f / blk %.2f)" % [
 		lunge0, lunge_back, lunge_blk, feint0, feint_par, feint_blk])
 
+	# TEST 8b (4.6 шаг 9): выпад уместнее, когда цели некуда уйти рывком, и реже, когда рывок готов.
+	s.foe_parries = 0.0
+	var lunge_cor: float = 0.0
+	var lunge_esc: float = 0.0
+	s.target_cornered = 0.75
+	lunge_cor = chooser.utility(lunge, s)
+	s.target_cornered = 0.0
+	s.target_escape_ready = 0.75
+	lunge_esc = chooser.utility(lunge, s)
+	s.target_escape_ready = 0.0
+	assert(lunge_cor > lunge0 and lunge_esc < lunge0, "lunge: cornered %.2f > base %.2f > escape ready %.2f" % [lunge_cor, lunge0, lunge_esc])
+	print("TEST 8b OK: lunge cornered %.2f / base %.2f / escape ready %.2f" % [lunge_cor, lunge0, lunge_esc])
+
+	# TEST 8c: память «парирует мои тяжёлые»: парирование засчитывается только во время своего замаха, раз на замах.
+	var pm := OpponentModel.new()
+	pm.watch(player)
+	pm.note_own_heavy()
+	player.action_started.emit(&"parry", null)
+	player.action_started.emit(&"parry", null)   # второй раз за тот же замах — не считается
+	pm.close_own_swing()
+	pm.note_own_heavy()
+	pm.close_own_swing()
+	player.action_started.emit(&"parry", null)   # после замаха — не к нему
+	assert(_near(pm.heavy_faced, 2.0) and _near(pm.heavy_parried, 1.0), "parried 1 of 2 swings")
+	assert(_near(pm.parry_vs_heavy(), 1.0 / 4.0), "share with prior")
+	for i in 4:
+		pm.note_own_heavy()
+		player.action_started.emit(&"parry", null)
+		pm.close_own_swing()
+	var ph: float = pm.parry_vs_heavy()
+	s.foe_parries_heavy = ph * 0.75
+	var feint_ph: float = chooser.utility(feint, s)
+	s.foe_parries_heavy = 0.0
+	assert(feint_ph > feint0 + 0.25, "feint rises vs heavy parrier (%.2f -> %.2f)" % [feint0, feint_ph])
+	pm.watch(null)
+	print("TEST 8c OK: parry vs heavy %.2f, feint %.2f -> %.2f" % [ph, feint0, feint_ph])
+
+	# TEST 8d: доля Финтов среди замахов, похожих на тяжёлый; лёгкие и другие приёмы не в счёт.
+	var fm := OpponentModel.new()
+	fm.watch(player)
+	var feint_td := load("res://resources/techniques/feint.tres") as TechniqueData
+	var crush_td := load("res://resources/techniques/crush.tres") as TechniqueData
+	player.action_started.emit(&"technique", feint_td)
+	assert(_near(fm.feint_rate(), 1.0 / 3.0), "1 feint of 1 -> 0.33 (got %.2f)" % fm.feint_rate())
+	player.action_started.emit(&"attack_heavy", null)
+	player.action_started.emit(&"technique", feint_td)
+	assert(_near(fm.feint_rate(), 2.0 / 5.0), "2 feints of 3 -> 0.40")
+	player.action_started.emit(&"attack_light", null)
+	player.action_started.emit(&"technique", crush_td)
+	assert(_near(fm.feint_rate(), 2.0 / 5.0), "light and Crush do not count")
+	fm.tick(10.0)
+	assert(_near(fm.feints, 2.0 * exp(-1.0)), "feints decay like other habits")
+	fm.watch(null)
+	print("TEST 8d OK: feint rate 1/1 -> 0.33, 2/3 -> 0.40")
+
 	# TEST 9: чтение = привычка × профессионализм; ветеран видит больше новичка.
 	var vet := await _spawn(scene, &"", 1.0)
 	var nov := await _spawn(scene, &"", 0.1)

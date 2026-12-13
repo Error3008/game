@@ -14,6 +14,7 @@ extends SceneTree
 ##                      Разброс архетипа выключен, профессионализм из архетипа (0.75).
 ##                      onslaught_build= / stance_build= / tricks_build= (balanced|armored|agile) —
 ##                      билд одной школы (важнее build=); остальные школы как без ключа.
+##                      prof=X — профессионализм у всех архетипов (по умолчанию из архетипа, 0.75).
 ##   rounds=N           раундов на каждый состав и каждый слот (по умолчанию 10)
 ##   scale=X            Engine.time_scale (по умолчанию 1). НЕ поднимать выше 2: шаг физики растёт вместе
 ##                      с time_scale, и короткие активные окна ударов (Напролом 0.2 с, тяжёлая 0.17 с)
@@ -61,9 +62,11 @@ func _run() -> void:
 	var school_build: int = int(args.get("build", "-1"))
 	if mode == "schools":
 		var per_school: Dictionary = _school_build_overrides(args)
-		_prepare_school_archetypes(duel, school_build, per_school)
-		print("MATRIX|schools: personality=%s build=%s overrides=%s" % [school_pers,
-			"archetype" if school_build < 0 else BUILD_NAMES[school_build], per_school])
+		var prof: float = float(args.get("prof", "-1"))
+		_prepare_school_archetypes(duel, school_build, per_school, prof)
+		print("MATRIX|schools: personality=%s build=%s overrides=%s prof=%s" % [school_pers,
+			"archetype" if school_build < 0 else BUILD_NAMES[school_build], per_school,
+			"archetype" if prof < 0.0 else "%.2f" % prof])
 
 	print("MATRIX|mode=%s rounds=%d scale=%.1f maxtime=%.0f margin=%.0f%%" % [mode, rounds, scale, max_time, _margin * 100.0])
 	print("MATRIX|%s" % "A | B | A KO | B KO | A points | B points | draws | unfinished | avg time, s | avg winner HP (KO) | avg HP A / B at end")
@@ -156,9 +159,9 @@ var _arch_titles: Array[String] = []
 
 
 ## Копии архетипов для прогона: разброс выключен у дуэли, при build >= 0 билд у всех один,
-## `per_school` (id школы → индекс билда) перекрывает билд отдельной школы.
-## Общие .tres не меняются (копии).
-func _prepare_school_archetypes(duel: Node, build: int, per_school: Dictionary) -> void:
+## `per_school` (id школы → индекс билда) перекрывает билд отдельной школы,
+## `prof` >= 0 — профессионализм всех архетипов. Общие .tres не меняются (копии).
+func _prepare_school_archetypes(duel: Node, build: int, per_school: Dictionary, prof: float = -1.0) -> void:
 	duel.archetype_variation = false
 	var copies: Array[EnemyArchetype] = []
 	for arch: EnemyArchetype in duel.archetypes:
@@ -167,6 +170,8 @@ func _prepare_school_archetypes(duel: Node, build: int, per_school: Dictionary) 
 			c.stats = duel.builds[build]
 		if c.school != null and per_school.has(String(c.school.id)):
 			c.stats = duel.builds[per_school[String(c.school.id)]]
+		if prof >= 0.0:
+			c.professionalism = clampf(prof, 0.0, 1.0)
 		copies.append(c)
 		var stats_name: String = c.stats.resource_path.get_file().get_basename().trim_prefix("enemy_")
 		_arch_titles.append("%s/%s" % [arch.resource_path.get_file().get_basename(), stats_name])
