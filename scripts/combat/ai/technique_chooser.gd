@@ -131,6 +131,7 @@ const PINNED_STAMINA: float = 40.0
 ## Натиск.
 const CRUSH_RISK: float = 0.5         ## Напролом читается и парируется — рискованный
 const CRUSH_STAMINA: float = 30.0     ## меньше — удар выйдет «уставшим», не берём
+const CRUSH_ESCAPE: float = 0.3       ## рывок у цели готов: Напролом, скорее всего, уйдёт мимо (решение 2026-12-13)
 const SERIES_REACH: float = 1.3       ## как обычная лёгкая
 const SERIES_RISK: float = 0.2
 const SERIES_STAMINA: float = 20.0    ## хотя бы на два удара
@@ -190,14 +191,16 @@ static func fresh_guard(s: Situation) -> bool:
 
 ## Напролом (тяжёлый, не прерывается): размен ударами. Лучше всего в замах цели (его удар не собьёт),
 ## годится как основной тяжёлый; в свежий блок — нет. Рискованный (парирование сбивает) — risk_taking решает.
+## Рывок у цели готов — реже: долгий замах читается, и цель уходит рывком (как у выпада, замечает профессионал).
 func _crush(_d: TechniqueData, s: Situation) -> float:
 	if s.own_stamina < CRUSH_STAMINA or fresh_guard(s):
 		return 0.0
+	var escape: float = CRUSH_ESCAPE * s.target_escape_ready
 	if s.target_attacking and not s.target_open:
-		return 0.8
+		return clampf(0.8 - escape, 0.0, 1.0)
 	if s.target_blocking:
-		return 0.2
-	return 0.5
+		return clampf(0.2 - escape, 0.0, 1.0)
+	return clampf(0.5 - escape, 0.0, 1.0)
 
 
 ## Серия (три лёгких): добивает открытую цель (восстановление, оглушение, питьё) и выжимает

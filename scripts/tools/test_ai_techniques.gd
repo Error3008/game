@@ -424,6 +424,12 @@ func _run_tests() -> void:
 	assert(oc.best(on_cands, _sit(1.5, 0.0)) == &"series", "cautious: Series over Crush")
 	assert(oc.best(on_cands, _sit(1.5, 1.0)) == &"crush", "daring: Crush")
 	assert(oc.reach_of(&"series", 1.85) == 1.3 and oc.reach_of(&"crush", 1.85) == 1.85, "reach: Series light, Crush heavy")
+	# Рывок у цели готов: Напролом уйдёт мимо — в нейтрали ветеран берёт Серию; в замах цели Напролом остаётся.
+	s7 = _sit(1.5)
+	s7.target_escape_ready = 0.75
+	assert(oc.best(on_cands, s7) == &"series", "target's dash ready: no Crush into a free target")
+	s7.target_attacking = true
+	assert(oc.best(on_cands, s7) == &"crush", "target swings: Crush still trades through it")
 	print(">> TEST 7 PASSED")
 
 	# ---------- TEST 8 ----------
