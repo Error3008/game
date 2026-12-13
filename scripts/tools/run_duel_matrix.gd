@@ -72,8 +72,13 @@ func _run() -> void:
 	print("MATRIX|%s" % "A | B | A KO | B KO | A points | B points | draws | unfinished | avg time, s | avg winner HP (KO) | avg HP A / B at end")
 	var started_ms: int = Time.get_ticks_msec()
 	if mode == "schools":
+		# only=tricks-stance — одна пара школ (порядок неважен).
+		var only: PackedStringArray = String(args.get("only", "")).split("-", false)
 		for a in SCHOOL_NAMES.size():
 			for b in range(a, SCHOOL_NAMES.size()):
+				if only.size() == 2 and not ((SCHOOL_NAMES[a] == only[0] and SCHOOL_NAMES[b] == only[1]) \
+						or (SCHOOL_NAMES[a] == only[1] and SCHOOL_NAMES[b] == only[0])):
+					continue
 				await _run_pair(duel, [0, NEUTRAL_PERS, _archetype_index(duel, a, school_pers)],
 					[0, NEUTRAL_PERS, _archetype_index(duel, b, school_pers)], rounds, scale, max_time)
 	elif mode == "personalities":
