@@ -19,6 +19,7 @@ const PARRY_WINDOW: StringName = &"defense.parry_window"        # с
 const PARRY_STAGGER: StringName = &"defense.parry_stagger"      # с: оглушение того, кого спарировали
 const PARRY_STAMINA: StringName = &"defense.parry_stamina"      # стамина защитнику за удачное парирование
 const BLOCK_STAMINA_COST: StringName = &"defense.block_stamina_cost"  # стамина
+const BLOCK_DAMAGE_REDUCTION: StringName = &"defense.block_damage_reduction"  # доля урона, которую режет блок (база 0.85; Натиск 0.70)
 const DAMAGE_TAKEN: StringName = &"damage.taken"                # множитель входящего урона
 const DAMAGE_TAKEN_PHYSICAL: StringName = &"damage.taken_physical"  # множитель входящего физического урона (броня)
 const STAMINA_MAX: StringName = &"stamina.max"
@@ -46,6 +47,7 @@ const BOUNDS: Dictionary = {
 	PARRY_STAGGER: Vector2(0.2, 1.5),
 	PARRY_STAMINA: Vector2(0.0, 50.0),
 	BLOCK_STAMINA_COST: Vector2(5.0, 60.0),
+	BLOCK_DAMAGE_REDUCTION: Vector2(0.5, 0.95),
 	DAMAGE_TAKEN: Vector2(0.6, 1.5),
 	DAMAGE_TAKEN_PHYSICAL: Vector2(0.6, 1.5),
 	STAMINA_MAX: Vector2(50.0, 200.0),

@@ -14,5 +14,6 @@ active_end_time = 0.8
 total_duration = 1.5417
 stamina_cost = 30.0
 block_stamina_damage = 50.0
+unparryable = true
 hyper_armor = true
 telegraph = &"uninterruptible"

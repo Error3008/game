@@ -65,26 +65,26 @@ func _run_tests() -> void:
 	var w: WeaponData = tech.attacks[0]
 	assert(w.damage_base == WeaponData.DamageBase.OWNER_HEAVY and _near(w.damage_scale, 0.7), "damage = 0.7 x owner's heavy")
 	assert(_near(player.attack_component.damage_for(w), 24.5) and _near(dummy.attack_component.damage_for(w), 14.0), "player 24.5, enemy 14")
-	assert(w.unblockable and w.unparryable and w.telegraph == &"unblockable", "weapon flags")
+	assert(not w.unblockable and w.unparryable and w.telegraph == &"unblockable", "weapon flags: blockable, unparryable (4.7)")
 	assert(w.action_anim_name == CombatCharacter3D.ACTION_THRUST, "clip name is the ActionSelect contract")
 	assert(_near(w.windup_time, 0.458, 0.001) and _near(w.active_end_time, 0.625, 0.001) and _near(w.total_duration, 1.125, 0.001), "timings from clip")
 	assert(player.animation_tree != null and "parameters/ActionSelect/current_state" in player.animation_tree, "tree has ActionSelect")
 	print(">> TEST 1 PASSED")
 
 	# ---------- TEST 2: сквозь вечный блок и парирование ----------
-	print("\n[TEST 2] ignores block and parry")
+	print("\n[TEST 2] block holds it, parry does not (4.7)")
 	_reset()
 	dummy.cmd_block_start()
 	var pdmg: float = 24.5 * dummy.damage_multiplier(DamageInfo.DamageType.PHYSICAL)
 	var stam: float = dummy.stamina_component.current_stamina
 	var r1: Dictionary = dummy.take_hit(_lunge_info(w))
-	assert(not r1["was_blocked"] and not r1["was_parried"] and _near(r1["final_damage"], pdmg), "block ignored")
-	assert(_near(dummy.stamina_component.current_stamina, stam), "no block stamina spent")
+	assert(r1["was_blocked"] and not r1["was_parried"] and _near(r1["final_damage"], pdmg * 0.15), "block holds it")
+	assert(dummy.stamina_component.current_stamina < stam, "block stamina spent")
 	_reset()
 	dummy.cmd_block_start()
 	assert(dummy.defense_component.trigger_parry(), "parry window open")
 	var r2: Dictionary = dummy.take_hit(_lunge_info(w))
-	assert(not r2["was_parried"] and not r2["was_blocked"] and _near(r2["final_damage"], pdmg), "parry ignored")
+	assert(not r2["was_parried"] and r2["was_blocked"] and _near(r2["final_damage"], pdmg * 0.15), "parry window = plain block")
 	assert(not player.is_staggered, "attacker not staggered")
 	print(">> TEST 2 PASSED")
 

@@ -13,7 +13,6 @@ windup_time = 0.458
 active_end_time = 0.625
 total_duration = 1.125
 lunge_speed = 3.5
-unblockable = true
 unparryable = true
 telegraph = &"unblockable"
 telegraph_length = 2.3

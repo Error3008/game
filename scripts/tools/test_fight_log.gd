@@ -47,6 +47,12 @@ func _run_tests() -> void:
 	root.add_child(scene)
 	await process_frame
 	await process_frame
+	# Враги стенда не должны вмешиваться: DynamicEnemy в 14 м агрится, если бой сносит игрока к нему.
+	for n in ["DynamicEnemy", "Enemy_Bully", "Enemy_Turtle", "ObstacleRooms"]:
+		var x := scene.get_node_or_null(n)
+		if x != null:
+			x.queue_free()
+	await process_frame
 	player = scene.get_node("Player") as Player
 	_freeze_controller(player)
 	var files: Array[String] = []

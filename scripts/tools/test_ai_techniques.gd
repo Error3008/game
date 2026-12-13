@@ -470,7 +470,7 @@ func _run_tests() -> void:
 	print(">> TEST 8 PASSED")
 
 	# ---------- TEST 9 ----------
-	print("\n[TEST 9] Tricks rules: Lunge through a block, Feint against a waiting guard, Blade charge from range")
+	print("\n[TEST 9] Tricks rules: no Lunge into a block (4.7: blockable), Feint against a waiting guard, Blade charge from range")
 	var tr_school := load("res://resources/schools/tricks.tres") as SchoolData
 	var tr: Array[TechniqueData] = []
 	for d: TechniqueData in tr_school.techniques:
@@ -478,9 +478,9 @@ func _run_tests() -> void:
 	var no_lunge: Array[TechniqueData] = tr.filter(func(d: TechniqueData) -> bool: return d.id != &"piercing_lunge")
 	var s9 := _sit(2.0)
 	s9.target_blocking = true
-	assert(oc.best(tr, s9) == &"piercing_lunge", "target blocks: Lunge")
+	assert(oc.utility(tr_school.techniques[0], s9) == 0.0 and oc.best(tr, s9) == &"feint", "target blocks: Feint, no Lunge into the guard")
 	s9.target_stamina = 0.2
-	assert(oc.best(tr, s9) == &"piercing_lunge", "tired guard: still Lunge")
+	assert(oc.best(tr, s9) != &"piercing_lunge", "tired guard: still no Lunge")
 	s9.target_stamina = 1.0
 	assert(oc.best(no_lunge, s9) == &"feint", "Lunge on cooldown, fresh guard: Feint")
 	s9 = _sit(3.5)
@@ -496,7 +496,7 @@ func _run_tests() -> void:
 	print(">> TEST 9 PASSED")
 
 	# ---------- TEST 10 ----------
-	print("\n[TEST 10] Tricks veteran against a permanent block: Piercing lunge goes through")
+	print("\n[TEST 10] Tricks veteran against a permanent block: no Lunge into the guard (4.7: blockable)")
 	var e10: Enemy = await _fighter(scene, &"tricks", 2.0)
 	var ai10 := e10.ai_controller
 	ai10.professionalism = 1.0
@@ -512,9 +512,7 @@ func _run_tests() -> void:
 	ai10.attack_cooldown_timer = 0.0
 	await _wait_physics(90)
 	print("   started %s chosen %s hits %s" % [_started, _chosen, hits10])
-	assert(not _started.is_empty() and _started[0] == &"piercing_lunge" and _chosen[0] == [&"piercing_lunge", true],
-			"veteran picks the Lunge against a block")
-	assert(hits10.size() >= 1 and not hits10[0].was_blocked and hits10[0].final_damage > 0.0, "the Lunge goes through the block")
+	assert(not _started.has(&"piercing_lunge"), "veteran does not lunge into a block")
 	player.hit_received.disconnect(on_hit10)
 	player.cmd_block_release()
 	e10.queue_free()

@@ -3,6 +3,19 @@
 [ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
 [ext_resource type="Resource" path="res://resources/techniques/crush.tres" id="2_crush"]
 [ext_resource type="Resource" path="res://resources/techniques/series.tres" id="3_series"]
+[ext_resource type="Script" uid="uid://ij5yqlcct6vd" path="res://scripts/combat/stats/stat_modifier.gd" id="9_mod"]
+
+[sub_resource type="Resource" id="Mod_block_stamina"]
+script = ExtResource("9_mod")
+stat_key = &"defense.block_stamina_cost"
+op = 2
+value = 1.5
+
+[sub_resource type="Resource" id="Mod_block_reduction"]
+script = ExtResource("9_mod")
+stat_key = &"defense.block_damage_reduction"
+op = 0
+value = -0.15
 
 [resource]
 script = ExtResource("1_school")
@@ -10,3 +23,7 @@ id = &"onslaught"
 display_name = "Натиск"
 native_stats = Array[StringName]([&"strength", &"agility"])
 techniques = Array[Object]([ExtResource("2_crush"), ExtResource("3_series")])
+can_parry = false
+can_kick = false
+dash_first_defense = true
+stat_modifiers = Array[ExtResource("9_mod")]([SubResource("Mod_block_stamina"), SubResource("Mod_block_reduction")])

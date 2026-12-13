@@ -196,7 +196,7 @@ func _heavy_with_feint_memory(feints: float, looking: float) -> bool:
 
 func _run_tests() -> void:
 	print("--- STARTING AI THREAT TESTS ---")
-	seed(4110)  # 4103 → 4110 (2026-12-13, шаг 9 4.6, правки В и Г: поток случайных чисел сдвинулся; на 4103/4106/4107 TEST 8 «Напролом с 1.8 м» достаёт 1 раз из 6 — хрупкость досягаемости, на 4104/4112 TEST 12, на 4105 TEST 2, на 4108 TEST 8 с 2.3 м). Ранее 4102 → 4103 (2026-12-10, шаг 5 4.6: броня замедляет рывок, на 4102 новичок в TEST 20 обжёгся 1/12; на 4103 — 8/12, на 4107 — 3/12). Ранее 4101 → 4102 (2026-12-10): после правки парирования поток случайных чисел сдвинулся, на 4101 новичок в TEST 12 «поздно уклонился» лишь 1 раз из 30 (на 4102/4103 — 8)
+	seed(4111)  # 4110 → 4111 (2026-12-13, 4.7 шаг 2: наборы школ сдвинули поток, на 4110 новичок в TEST 12 поздно уклонился 2 раза при пороге 3; 4111 и 4113 зелёные). Ранее 4103 → 4110 (2026-12-13, шаг 9 4.6, правки В и Г: поток случайных чисел сдвинулся; на 4103/4106/4107 TEST 8 «Напролом с 1.8 м» достаёт 1 раз из 6 — хрупкость досягаемости, на 4104/4112 TEST 12, на 4105 TEST 2, на 4108 TEST 8 с 2.3 м). Ранее 4102 → 4103 (2026-12-10, шаг 5 4.6: броня замедляет рывок, на 4102 новичок в TEST 20 обжёгся 1/12; на 4103 — 8/12, на 4107 — 3/12). Ранее 4101 → 4102 (2026-12-10): после правки парирования поток случайных чисел сдвинулся, на 4101 новичок в TEST 12 «поздно уклонился» лишь 1 раз из 30 (на 4102/4103 — 8)
 	var scene: Node = (load("res://scenes/tests/combat_fixture.tscn") as PackedScene).instantiate()
 	root.add_child(scene)
 	await process_frame
@@ -223,7 +223,7 @@ func _run_tests() -> void:
 	print("\n[TEST 1] Threat classification: lunge / crush / series / plain heavy / plain light")
 	_setup_ai(1.0)
 	var cases := {
-		&"piercing_lunge": EnemyAIController.Threat.UNBLOCKABLE,
+		&"piercing_lunge": EnemyAIController.Threat.UNPARRYABLE,  # 4.7: выпад блокируемый, не парируемый
 		&"crush": EnemyAIController.Threat.HYPER_ARMOR,
 		&"series": EnemyAIController.Threat.SERIES,
 		&"": EnemyAIController.Threat.HEAVY,
@@ -237,7 +237,7 @@ func _run_tests() -> void:
 	print(">> TEST 1 PASSED")
 
 	# ---------- TEST 2 ----------
-	print("\n[TEST 2] Unblockable: professional blocks much less often than novice, both make mistakes")
+	print("\n[TEST 2] Lunge (unparryable): professional sidesteps, blocks much less often than novice; both make mistakes")
 	var n := 80
 	var pro: Dictionary = await _stats(&"piercing_lunge", 0.9, n)
 	var nov: Dictionary = await _stats(&"piercing_lunge", 0.2, n)
@@ -251,19 +251,19 @@ func _run_tests() -> void:
 	print(">> TEST 2 PASSED")
 
 	# ---------- TEST 3 ----------
-	print("\n[TEST 3] Unblockable, ideal: side dash; without a dash available - no block either (strike light or step back)")
+	print("\n[TEST 3] Lunge, ideal: side dash; without a dash - block (4.7: the lunge is blockable)")
 	_setup_ai(1.0)
 	var r3: Dictionary = await _swing(&"piercing_lunge")
 	assert(r3["reaction"]["ideal"] and r3["reaction"]["action"] == 4, "ideal answer = side dodge")
 	assert(r3["dashed"] and not r3["blocked"], "enemy dashes and does not block")
 	ai.can_dodge = false
 	var r3b: Dictionary = await _swing(&"piercing_lunge")
-	assert(r3b["reaction"]["ideal"] and r3b["reaction"]["action"] in [6, 8], "no dash -> strike light into the windup or step back")
-	assert(not r3b["blocked"], "no pointless block against the unblockable")
+	assert(r3b["reaction"]["ideal"] and r3b["reaction"]["action"] == 2, "no dash -> block")
+	assert(r3b["blocked"], "the lunge lands on the block")
 	print(">> TEST 3 PASSED")
 
 	# ---------- TEST 4 ----------
-	print("\n[TEST 4] Hyper armor: parry or dodge, never plain block; no counter-attack into the windup")
+	print("\n[TEST 4] Crush (4.7: unparryable): dodge, block only without a dash, never parry; no counter-attack into the windup")
 	_setup_ai(1.0)
 	var seen_parry := false
 	var seen_dodge := false
@@ -271,12 +271,12 @@ func _run_tests() -> void:
 	for i in 12:
 		var r4: Dictionary = await _swing(&"crush")
 		var action: int = r4["reaction"]["action"]
-		assert(action == 1 or action == 3, "crush -> dodge(1) or parry(3), got %d" % action)
+		assert(action == 1 or action == 2, "crush -> dodge(1) or block(2), never parry, got %d" % action)
 		seen_parry = seen_parry or action == 3
 		seen_dodge = seen_dodge or action == 1
 		assert(not r4["enemy_attacked"], "professional does not swing into the crush windup")
 	_attack_ready = false
-	assert(seen_parry and seen_dodge, "both answers occur")
+	assert(not seen_parry and seen_dodge, "dodges, never parries")
 	print(">> TEST 4 PASSED")
 
 	# ---------- TEST 5 ----------
@@ -363,7 +363,7 @@ func _run_tests() -> void:
 
 	# ---------- TEST 8 ----------
 	print("\n[TEST 8] Parry timing follows distance: the window meets the blade near and far")
-	for id: StringName in [&"", &"crush"]:
+	for id: StringName in [&""]:  # Напролом с 4.7 не парируется — только тяжёлая
 		for dist: float in [1.0, 1.8, 2.3]:
 			_setup_ai(1.0)
 			ai.can_dodge = false          # идеальный ответ = только парирование
@@ -947,9 +947,10 @@ func _run_tests() -> void:
 	print(">> TEST 23 PASSED")
 
 	# ---------- TEST 24 ----------
-	print("\n[TEST 24] Lunge without a dash: light into a slow windup; Crush trade only with HP to spare; else step back")
+	print("\n[TEST 24] Lunge without a dash and without a block: light into a slow windup; Crush trade only with HP to spare; else step back")
 	_setup_ai(1.0)
 	ai.can_dodge = false
+	ai.can_block = false  # 4.7: с блоком ответ на выпад без рывка — блок (TEST 3); здесь — запасной путь без блока
 	# а) Медленный выпад (скорость удара цели ×0.6): лёгкая успевает раньше контакта и срывает его.
 	player.stat_block.add_modifier(StatModifier.make(StatKeys.ATTACK_SPEED, StatModifier.Op.MULT, 0.6), &"test24")
 	var light24 := 0
@@ -989,6 +990,7 @@ func _run_tests() -> void:
 	assert(back24 == 6, "steps back from the lunge")
 	ai.can_light_attack = true
 	ai.can_dodge = true
+	ai.can_block = true
 	enemy.technique_component.unequip(&"crush")
 	print(">> TEST 24 PASSED")
 

@@ -16,3 +16,5 @@ extends Resource
 ## Натиск и Уловки не парируют; пинок только у Уловок. Отбив Стойки (пинок в блоке) — приём, флаг его не трогает.
 @export var can_parry: bool = true
 @export var can_kick: bool = true
+## Подсказка ИИ (4.7): защищаться сначала рывком (лёгкая, тяжёлая, Серия), блок — если рывка нет. Натиск: блок дорогой.
+@export var dash_first_defense: bool = false

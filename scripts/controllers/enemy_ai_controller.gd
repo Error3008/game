@@ -10,7 +10,7 @@ enum State {
 
 ## Тип угрозы в замахе цели (4.1): от него зависит идеальный ответ.
 ## NORMAL — неизвестный удар (без оружия/профиля): реакция по старым шансам без броска профессионализма.
-enum Threat { NORMAL, UNBLOCKABLE, HYPER_ARMOR, SERIES, HEAVY, LIGHT }
+enum Threat { NORMAL, UNBLOCKABLE, HYPER_ARMOR, SERIES, HEAVY, LIGHT, UNPARRYABLE }
 
 ## Реакция на замах выбрана: угроза, идеальный ли ответ (бросок профессионализма) и действие
 ## (pending_defense_action: 0 = ничего, 1 = уклон, 2 = блок, 3 = парирование, 4 = уклон вбок).
@@ -34,7 +34,7 @@ signal kick_read(read: bool)
 signal prep_read(kind: StringName, plan: StringName)
 var explain: bool = false
 
-const THREAT_NAMES: Array[String] = ["обычный удар", "НЕБЛОКИРУЕМЫЙ", "Напролом (не прервать)", "Серия", "тяжёлая", "лёгкая"]
+const THREAT_NAMES: Array[String] = ["обычный удар", "НЕБЛОКИРУЕМЫЙ", "Напролом (не прервать)", "Серия", "тяжёлая", "лёгкая", "не спарировать"]
 const ACTION_NAMES: Array[String] = ["ничего", "уклон", "блок", "парирование", "уклон вбок", "уклон назад",
 	"сбить лёгкой", "размен Напроломом", "шаг назад"]
 const STATE_NAMES: Array[String] = ["покой", "погоня", "бой", "подход к удару"]
@@ -1358,6 +1358,8 @@ func _classify_threat() -> Threat:
 			return Threat.UNBLOCKABLE
 		if w != null and w.hyper_armor:
 			return Threat.HYPER_ARMOR
+		if w != null and w.unparryable:
+			return Threat.UNPARRYABLE
 	if _target_in_series():
 		return Threat.SERIES
 	if "attack_component" in target and target.has_method("get_current_attack_profile"):
@@ -1615,6 +1617,20 @@ func _can_parry_now() -> bool:
 	return can_block and actor.school_allows_parry()
 
 
+## Удар цели в замахе нельзя спарировать (Напролом, Колющий выпад — 4.7): в окне парирования он лишь блокируется.
+func _target_swing_unparryable() -> bool:
+	if not is_instance_valid(target) or not target.has_method("get_current_attack_profile"):
+		return false
+	var w: WeaponData = target.get_current_attack_profile()
+	return w != null and w.unparryable
+
+
+## Школа велит защищаться сначала рывком (SchoolData.dash_first_defense: Натиск, блок дорогой).
+func _dash_first() -> bool:
+	var sc: SchoolData = actor.current_school
+	return sc != null and sc.dash_first_defense
+
+
 ## Идеальный ответ по таблице 4.1 (0 = ничего: правильнее не делать ничего, чем сделать неверно).
 ## delay — через сколько секунд ответ начнётся (задержка реакции): нужен для расчёта времени удара на опережение.
 func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
@@ -1623,8 +1639,14 @@ func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
 			# Только уйти, вбок: выпад прямой и длинный. Дэша нет — сбить, разменяться или отойти шагом.
 			return 4 if _can_dash_now() else _unblockable_answer_no_dash(delay)
 		Threat.HYPER_ARMOR:
-			# Парирование сбивает Напролом, уклон уводит; простой блок — нет.
+			# 4.7: Напролом нельзя спарировать — уклон, без рывка блок (_parry_or_dodge видит unparryable).
 			return _parry_or_dodge()
+		Threat.UNPARRYABLE:
+			# Колющий выпад (4.7): блокируемый, но не парируемый. Уйти вбок (прямой и длинный), без рывка — блок,
+			# блока нет — сбить, разменяться или отойти шагом.
+			if _can_dash_now():
+				return 4
+			return 2 if can_block else _unblockable_answer_no_dash(delay)
 		Threat.HEAVY:
 			# Длинный замах легко поймать: парирование (с наказанием) или уклон.
 			return _parry_or_dodge()
@@ -1633,7 +1655,9 @@ func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
 			# удар вовсе — парирование (бесплатно) или уклон, если на него хватает стамины.
 			if _target_charged():
 				return _parry_or_dodge()
-			# Блок лёгкого стоит 15 стамины, уклон 25 и откат: блок выгоднее.
+			# Блок лёгкого стоит 15 стамины, уклон 25 и откат: блок выгоднее. Натиск (блок дорогой) — сначала рывок.
+			if _dash_first() and _can_dash_now():
+				return 1
 			if can_block:
 				return 2
 			return 1 if _can_dash_now() else 0
@@ -1641,6 +1665,8 @@ func _ideal_action(threat: Threat, delay: float = 0.0) -> int:
 			# Серия заряженным клинком: каждый блок поджигает заново — сбить её парированием или уйти.
 			if _target_charged():
 				return _parry_or_dodge()
+			if _dash_first() and _can_dash_now():
+				return 1
 			return 2 if can_block else 0
 	return _habit_action()
 
@@ -1760,9 +1786,9 @@ func _target_charged() -> bool:
 
 
 ## Парирование или уклон (доля — parry_over_dodge, база 50/50); что-то одно, если второе недоступно (0 — ничего).
-## Школа без парирования: уклон, а без дэша — блок (лучше, чем принять удар открытым).
+## Школа без парирования или удар не парируется: уклон, а без дэша — блок (лучше, чем принять удар открытым).
 func _parry_or_dodge() -> int:
-	var can_parry: bool = _can_parry_now()
+	var can_parry: bool = _can_parry_now() and not _target_swing_unparryable()
 	var can_evade: bool = _can_dash_now()
 	if can_parry and can_evade:
 		return 3 if randf() < _p(AIParams.PARRY_OVER_DODGE, parry_over_dodge) else 1
@@ -1770,7 +1796,7 @@ func _parry_or_dodge() -> int:
 		return 3
 	if can_evade:
 		return 1
-	return 2 if can_block and not actor.school_allows_parry() else 0
+	return 2 if can_block else 0
 
 
 ## Привычная реакция по шансам (старая логика): на обычный удар — норма, на особую угрозу — ошибка.

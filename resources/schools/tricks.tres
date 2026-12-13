@@ -11,3 +11,4 @@ id = &"tricks"
 display_name = "Уловки"
 native_stats = Array[StringName]([&"dexterity", &"agility"])
 techniques = Array[Object]([ExtResource("2_piercing_lunge"), ExtResource("3_feint"), ExtResource("4_blade_charge")])
+can_parry = false

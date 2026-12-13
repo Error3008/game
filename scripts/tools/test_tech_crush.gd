@@ -84,7 +84,7 @@ func _run_tests() -> void:
 	assert(not player.has_hyper_armor(), "no armor in recovery")
 	print(">> TEST 3 PASSED")
 
-	print("\n[TEST 4] parry breaks it (stagger 0.8)")
+	print("\n[TEST 4] unparryable (4.7): the parry window only blocks it, 50 stamina, no stagger")
 	_reset()
 	assert(player.cmd_technique(&"crush") and player.has_hyper_armor(), "crush started")
 	dummy.cmd_block_start()
@@ -92,8 +92,9 @@ func _run_tests() -> void:
 	var hb: Hitbox = player.attack_component.weapon_hitbox
 	hb.apply_weapon(w)
 	var r: Dictionary = dummy.take_hit(hb._build_damage_info(Vector3(0, 0, -1)))
-	assert(r["was_parried"], "parried")
-	assert(player.is_staggered and not player.is_attacking and _near(player.stagger_timer, 0.5, 0.05), "attacker staggered 0.5 (base parry, no school)")
+	assert(w.unparryable and not w.unblockable, "crush is unparryable but blockable")
+	assert(not r["was_parried"] and r["was_blocked"], "parry window = plain block")
+	assert(not player.is_staggered and player.is_attacking, "attacker keeps swinging")
 	print(">> TEST 4 PASSED")
 
 	print("\n--- ALL CRUSH TESTS PASSED ---")

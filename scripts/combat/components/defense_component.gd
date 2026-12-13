@@ -51,6 +51,7 @@ func setup(parent_actor: Node3D) -> void:
 	if sb != null:
 		sb.set_base(StatKeys.PARRY_WINDOW, parry_window_duration)
 		sb.set_base(StatKeys.PARRY_STAGGER, parry_stagger_duration)
+		sb.set_base(StatKeys.BLOCK_DAMAGE_REDUCTION, block_damage_reduction)
 		var s := _stats()
 		sb.set_base(StatKeys.PARRY_STAMINA, s.parry_bonus_stamina if s != null else 0.0)
 		if s != null:
@@ -260,7 +261,7 @@ func evaluate_hit(info: DamageInfo) -> Dictionary:
 	var can_block := block_state == BlockState.PASSIVE_BLOCK or (block_state == BlockState.ACTIVE_PARRY and info.unparryable)
 	if can_block and in_front:
 		result["handled"] = true
-		result["damage_taken"] = amount * (1.0 - block_damage_reduction)
+		result["damage_taken"] = amount * (1.0 - _stat(StatKeys.BLOCK_DAMAGE_REDUCTION, block_damage_reduction))
 		result["knockback_taken"] = knockback * (1.0 - block_knockback_reduction)
 		result["was_blocked"] = true
 

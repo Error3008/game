@@ -104,7 +104,7 @@ func _run_tests() -> void:
 	assert(dummy.current_health == dummy.health_component.max_health, "no damage")
 	print(">> TEST 3 PASSED")
 
-	print("\n[TEST 4] hyper armor / unblockable / blocking are not interrupted")
+	print("\n[TEST 4] hyper armor / blocking are not interrupted; the blockable lunge is (4.7)")
 	_reset()
 	assert(dummy.attack_component.start_attack(false, load("res://resources/weapons/crush.tres") as WeaponData), "crush started")
 	assert(_start_block_push(), "push")
@@ -114,7 +114,7 @@ func _run_tests() -> void:
 	assert(dummy.attack_component.start_attack(false, load("res://resources/weapons/piercing_lunge.tres") as WeaponData), "thrust started")
 	assert(_start_block_push(), "push")
 	_run(0.2)
-	assert(dummy.is_attacking and not dummy.is_staggered, "unblockable ignores the shove")
+	assert(dummy.is_staggered and not dummy.is_attacking, "blockable lunge is shoved off (4.7)")
 	_reset()
 	dummy.cmd_block_start()
 	assert(_start_block_push(), "push")

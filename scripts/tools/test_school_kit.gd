@@ -83,11 +83,23 @@ func _run_tests() -> void:
 	print("\n[TEST 1] defaults: no school and every school resource allow parry and kick")
 	player.apply_school(null)
 	assert(player.current_school == null and player.school_allows_parry() and player.school_allows_kick(), "no school = everything")
-	for path in ["res://resources/schools/onslaught.tres", "res://resources/schools/stance.tres", "res://resources/schools/tricks.tres"]:
-		var s := load(path) as SchoolData
-		assert(s.can_parry and s.can_kick, "%s: flags untouched on step 1" % path)
-	player.apply_school(load("res://resources/schools/stance.tres") as SchoolData)
-	assert(player.current_school != null and player.school_allows_parry() and player.school_allows_kick(), "stance remembered, allows both")
+	# Наборы школ (4.7 шаг 2): парирует только Стойка, пинает только Уловки, Натиск защищается рывком.
+	var on := load("res://resources/schools/onslaught.tres") as SchoolData
+	var st := load("res://resources/schools/stance.tres") as SchoolData
+	var tr := load("res://resources/schools/tricks.tres") as SchoolData
+	assert(not on.can_parry and not on.can_kick and on.dash_first_defense, "onslaught: no parry, no kick, dash first")
+	assert(st.can_parry and not st.can_kick and not st.dash_first_defense, "stance: parry, no kick")
+	assert(not tr.can_parry and tr.can_kick and not tr.dash_first_defense, "tricks: kick, no parry")
+	var base_dash_speed: float = player.stat(StatKeys.DASH_SPEED)
+	var base_block_cost: float = player.stat(StatKeys.BLOCK_STAMINA_COST)
+	assert(_near(player.stat(StatKeys.BLOCK_DAMAGE_REDUCTION), 0.85), "base block cuts 85%")
+	player.apply_school(st)
+	assert(player.current_school != null and player.school_allows_parry() and not player.school_allows_kick(), "stance remembered: parries, no kick")
+	assert(_near(player.stat(StatKeys.DASH_SPEED), base_dash_speed * 0.85) and _near(player.stat(StatKeys.DASH_COOLDOWN), 1.2), "stance dash: speed x0.85, cooldown 1.2")
+	player.apply_school(on)
+	assert(_near(player.stat(StatKeys.BLOCK_DAMAGE_REDUCTION), 0.70) and _near(player.stat(StatKeys.BLOCK_STAMINA_COST), base_block_cost * 1.5), "onslaught block: cuts 70%, stamina x1.5")
+	assert(_near(player.stat(StatKeys.DASH_COOLDOWN), 0.55), "onslaught dash untouched")
+	player.apply_school(null)
 	print(">> TEST 1 PASSED")
 
 	print("\n[TEST 2] no-parry school: cmd_parry and attack-in-block refused, block stays, no penalty")
@@ -178,5 +190,43 @@ func _run_tests() -> void:
 		assert(enemy.is_kicking == allow, "kick allowed=%s -> kicking=%s" % [allow, enemy.is_kicking])
 	print(">> TEST 6 PASSED")
 
+	print("\n[TEST 7] AI vs unparryable swings and the dash-first Onslaught (4.7 step 2)")
+	_reset()
+	enemy.apply_school(_school("res://resources/schools/stance.tres", true, true))
+	ai.target = player
+	player.apply_school(load("res://resources/schools/onslaught.tres") as SchoolData)
+	assert(player.cmd_technique(&"crush"), "player swings Crush")
+	assert(ai._classify_threat() == EnemyAIController.Threat.HYPER_ARMOR, "crush = hyper armor threat")
+	ai.can_dodge = true
+	for i in 40:
+		assert(ai._ideal_action(EnemyAIController.Threat.HYPER_ARMOR) == 1, "stance vs crush with dash: dodge, never parry")
+	ai.can_dodge = false
+	assert(ai._ideal_action(EnemyAIController.Threat.HYPER_ARMOR) == 2, "stance vs crush without dash: block")
+	_reset()
+	enemy.apply_school(_school("res://resources/schools/stance.tres", true, true))
+	ai.target = player
+	player.apply_school(load("res://resources/schools/tricks.tres") as SchoolData)
+	assert(player.cmd_technique(&"piercing_lunge"), "player lunges")
+	assert(ai._classify_threat() == EnemyAIController.Threat.UNPARRYABLE, "lunge = unparryable threat")
+	ai.can_dodge = true
+	assert(ai._ideal_action(EnemyAIController.Threat.UNPARRYABLE) == 4, "lunge with dash: sidestep")
+	ai.can_dodge = false
+	assert(ai._ideal_action(EnemyAIController.Threat.UNPARRYABLE) == 2, "lunge without dash: block")
+	_reset()
+	player.apply_school(null)
+	enemy.apply_school(load("res://resources/schools/onslaught.tres") as SchoolData)
+	ai.target = player
+	ai.can_dodge = true
+	assert(ai._ideal_action(EnemyAIController.Threat.LIGHT) == 1 and ai._ideal_action(EnemyAIController.Threat.SERIES) == 1, "onslaught: dash first vs light and Series")
+	ai.can_dodge = false
+	assert(ai._ideal_action(EnemyAIController.Threat.LIGHT) == 2 and ai._ideal_action(EnemyAIController.Threat.SERIES) == 2, "onslaught without dash: block")
+	ai.can_dodge = true
+	enemy.apply_school(null)
+	print(">> TEST 7 PASSED")
+
 	print("\nALL SCHOOL KIT TESTS PASSED 100%!")
 	quit()
+
+
+func _near(a: float, b: float, eps: float = 0.001) -> bool:
+	return absf(a - b) <= eps

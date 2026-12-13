@@ -173,7 +173,7 @@ func _test_reading(scene: Node) -> void:
 	s.foe_blocks = 0.0
 	s.foe_parries = 0.6
 	var feint_par: float = chooser.utility(feint, s)
-	assert(lunge_back > lunge0 and lunge_blk > lunge0, "lunge rises vs dodge-back/block habit")
+	assert(lunge_back > lunge0 and _near(lunge_blk, lunge0), "lunge rises vs dodge-back habit, not vs block (4.7: blockable)")
 	assert(feint_par > feint0 and feint_blk > feint0 and feint_par > feint_blk, "feint rises vs parry > block habit")
 	print("TEST 8 OK: rules read habits (lunge %.2f -> back %.2f / blk %.2f; feint %.2f -> par %.2f / blk %.2f)" % [
 		lunge0, lunge_back, lunge_blk, feint0, feint_par, feint_blk])
@@ -357,7 +357,7 @@ func _count_picks(ai: EnemyAIController, id: StringName, dist: float, n: int) ->
 	return c
 
 
-## Критерий 4.3: цель всё время в блоке → профи заметно чаще выбирает неблокируемое, чем новичок.
+## Было (4.3): против вечного блока профи чаще выбирал неблокируемое. С 4.7 выпад блокируемый — проверяем, что память блока его не толкает.
 ## Выборка в момент, когда цель опустила блок (иначе выпад уместен всем и без памяти) и на 3 м,
 ## где без памяти лучше Заряд клинка: разницу даёт именно прочитанная привычка.
 func _test_always_block(scene: Node) -> void:
@@ -381,16 +381,15 @@ func _test_always_block(scene: Node) -> void:
 	assert(blk_vet > 0.5, "veteran read the block habit (%.2f)" % blk_vet)
 
 	var n: int = 400
-	var lunge := &"piercing_lunge"
-	var c_vet: int = _count_picks(vet.ai_controller, lunge, 3.0, n)
-	var c_nov: int = _count_picks(nov.ai_controller, lunge, 3.0, n)
-	var c_fresh: int = _count_picks(fresh.ai_controller, lunge, 3.0, n)
+	# 4.7: выпад блокируемый — неблокируемого у Уловок больше нет. Против вечного блока у них пинок (решается
+	# отдельно) и Финт (рост Финта от привычки блокировать проверяет TEST 8); здесь — память не толкает к выпаду.
+	var l_vet: int = _count_picks(vet.ai_controller, &"piercing_lunge", 3.0, n)
+	var l_nov: int = _count_picks(nov.ai_controller, &"piercing_lunge", 3.0, n)
+	var l_fresh: int = _count_picks(fresh.ai_controller, &"piercing_lunge", 3.0, n)
 	print("  lunge picks of %d: veteran %d (read %.2f), novice %d (read %.2f), veteran w/o memory %d" % [
-		n, c_vet, blk_vet, c_nov, blk_nov, c_fresh])
-	assert(c_vet > c_nov + n / 10, "veteran picks unblockable notably more than novice")
-	assert(c_vet > c_fresh + n / 5, "memory, not skill alone, drives the choice")
-	print("TEST 15 OK: always-block target gets more unblockable from veteran (%d vs novice %d, no memory %d)" % [
-		c_vet, c_nov, c_fresh])
+		n, l_vet, blk_vet, l_nov, blk_nov, l_fresh])
+	assert(l_vet <= l_fresh + n / 20, "block habit does not push the blockable Lunge")
+	print("TEST 15 OK: always-block memory read (%.2f), no extra Lunge (%d vs no memory %d)" % [blk_vet, l_vet, l_fresh])
 	# TEST 16: отладочная подпись над врагом показывает прочитанное.
 	vet.show_ai_debug = true
 	await _wait_physics(3)

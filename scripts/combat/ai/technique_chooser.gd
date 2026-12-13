@@ -144,7 +144,6 @@ const CHARGE_RISK: float = 0.4        ## подготовка уязвима
 const CHARGE_SAFE_DIST: float = 2.5   ## ближе — подготовку перебьют
 ## Привычки цели (4.3): прибавка к оценке за прочитанную привычку.
 const LUNGE_VS_BACK: float = 0.6      ## дэш назад: выпад бьёт дальше обычного удара
-const LUNGE_VS_BLOCK: float = 0.4     ## вечный блок: неблокируемое
 const FEINT_VS_PARRY: float = 0.6     ## любитель парировать ловится на паузе Финта
 const FEINT_VS_BLOCK: float = 0.3
 const FEINT_VS_PARRY_HEAVY: float = 0.8  ## парирует именно тяжёлые замахи — пауза Финта ловит её прямо
@@ -213,24 +212,20 @@ func _series(_d: TechniqueData, s: Situation) -> float:
 	return 0.35
 
 
-## Колющий выпад (неблокируемый): главный ответ на постоянный блок; иначе просто сильный удар издали.
-## Привычки: дэшит назад или вечно блокирует — выпад чаще.
-## Уйти от него можно только рывком: цель без рывка (откат, стамина, оглушение, свой удар) — выпад уместнее,
-## рывок готов — реже (замечает профессионал, новичок бьёт как раньше; вечного блокировщика штраф почти не трогает).
+## Колющий выпад (4.7: блокируемый, но не парируемый): ловит цель без рывка — откат рывка, нет стамины,
+## оглушение, свой удар — и бьёт дальше обычного удара по тем, кто отскакивает назад.
+## В поднятый блок бесполезен: против защиты у Уловок пинок, горение сквозь блок и Финт.
+## Рывок у цели готов — реже (замечает профессионал, новичок бьёт как раньше).
 func _lunge(_d: TechniqueData, s: Situation) -> float:
-	# Привычка блокировать гасит штраф: кто встречает удары блоком, от выпада скорее не уйдёт.
-	var escape: float = LUNGE_CORNERED * s.target_cornered \
-			- LUNGE_ESCAPE * s.target_escape_ready * (1.0 - minf(1.0, s.foe_blocks))
 	if s.target_blocking:
-		return clampf(1.0 + escape, 0.0, 1.0)
-	var habit: float = LUNGE_VS_BACK * s.foe_dodges_back + LUNGE_VS_BLOCK * s.foe_blocks
+		return 0.0
+	var escape: float = LUNGE_CORNERED * s.target_cornered - LUNGE_ESCAPE * s.target_escape_ready
+	var habit: float = LUNGE_VS_BACK * s.foe_dodges_back
 	if s.target_open or s.target_staggered:
 		return clampf(0.5 + habit + escape, 0.0, 1.0)
 	return clampf(0.3 + habit + escape, 0.0, 1.0)
 
 
-## Финт: против защитника, который ждёт удар (в блоке, будет парировать или уходить); в нейтрали — изредка.
-## Против уставшего блока лучше давить (Серия), а не обманывать. Привычка парировать или блокировать — чаще.
 func _feint(_d: TechniqueData, s: Situation) -> float:
 	if s.target_open or s.target_staggered:
 		return 0.0
