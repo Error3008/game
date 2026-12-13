@@ -65,6 +65,36 @@ func _run_hud_tests() -> void:
 	assert(hud._target_status_label.visible == true, "Guard broken status label must be visible on exhausted stagger")
 	print(">> TEST 4 PASSED")
 
+	# Test 4b: Posture bars (player and target)
+	print("\n[TEST 4b] Posture bars")
+	hud.smooth_bars = false
+	assert(hud._player_posture_bar != null and hud._target_posture_bar != null, "Posture bars must exist")
+	dummy.restore_full()
+	dummy.is_staggered = false
+	hud._process(0.016)
+	assert(hud._target_posture_bar.visible, "Target posture bar must be visible")
+	assert(is_zero_approx(hud._target_posture_bar.value), "Target posture starts at 0")
+	assert(not hud._target_status_label.visible, "No banner after restore")
+	dummy.posture_component.add(40.0, player)
+	player.posture_component.add(20.0, dummy)
+	hud._process(0.016)
+	print("Target posture: ", hud._target_posture_bar.value, " / ", hud._target_posture_bar.max_value)
+	assert(is_equal_approx(hud._target_posture_bar.value, 40.0), "Target posture bar shows 40")
+	assert(is_equal_approx(hud._target_posture_bar.max_value, 100.0), "Target posture max 100")
+	assert(is_equal_approx(hud._player_posture_bar.value, 20.0), "Player posture bar shows 20")
+	dummy.posture_component.add(100.0, player)
+	hud._process(0.016)
+	assert(dummy.is_posture_broken(), "Dummy must be posture-broken")
+	assert(is_equal_approx(hud._target_posture_bar.value, 100.0), "Broken: bar full")
+	var fill := hud._target_posture_bar.get_theme_stylebox("fill") as StyleBoxFlat
+	assert(fill.bg_color == hud.posture_broken_color, "Broken: bar uses broken color")
+	assert(hud._target_status_label.visible and "POSTURE" in hud._target_status_label.text, "Posture broken banner")
+	dummy.restore_full()
+	hud._process(0.016)
+	assert(is_zero_approx(hud._target_posture_bar.value), "Reset after restore_full")
+	assert(fill.bg_color == hud.posture_fill_color, "Normal color after recovery")
+	print(">> TEST 4b PASSED")
+
 	# Test 5: Clearing target hides HUD
 	print("\n[TEST 5] Clearing target hides overhead HUD")
 	player.cmd_clear_target()

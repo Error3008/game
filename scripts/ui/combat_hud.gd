@@ -5,6 +5,7 @@ extends CanvasLayer
 ## Displays:
 ## - Bottom of screen: Player Health bar (with numbers) and Stamina bar (blue, with numbers).
 ## - Overhead in 3D/2D: Floating Target Health and Stamina bars when locked onto an enemy.
+## - Thin posture (break) bar under stamina for both; bright while the owner is posture-broken.
 
 @export_group("Target Actor")
 @export var player_actor: CombatCharacter3D = null
@@ -15,6 +16,7 @@ extends CanvasLayer
 @export var player_bar_height: float = 20.0
 @export var player_bottom_margin: float = 40.0
 @export var player_bar_spacing: float = 8.0
+@export var player_posture_height: float = 6.0
 
 @export_group("Target Overhead Layout")
 @export var show_overhead_target_hud: bool = true
@@ -22,6 +24,7 @@ extends CanvasLayer
 @export var target_bar_width: float = 190.0
 @export var target_bar_height: float = 13.0
 @export var target_bar_spacing: float = 5.0
+@export var target_posture_height: float = 5.0
 
 @export_group("Colors")
 @export var health_fill_color: Color = Color(0.88, 0.18, 0.22, 1.0)
@@ -29,6 +32,9 @@ extends CanvasLayer
 @export var stamina_fill_color: Color = Color(0.18, 0.58, 0.98, 1.0) # Vibrant blue
 @export var stamina_bg_color: Color = Color(0.04, 0.10, 0.22, 0.85)
 @export var guard_break_color: Color = Color(1.0, 0.82, 0.15, 1.0)
+@export var posture_fill_color: Color = Color(0.95, 0.55, 0.12, 1.0)
+@export var posture_broken_color: Color = Color(1.0, 0.95, 0.75, 1.0)
+@export var posture_bg_color: Color = Color(0.16, 0.08, 0.02, 0.85)
 @export var border_color: Color = Color(0.0, 0.0, 0.0, 0.8)
 @export var text_outline_color: Color = Color(0.0, 0.0, 0.0, 0.95)
 
@@ -45,6 +51,7 @@ var _player_hp_bar: ProgressBar = null
 var _player_hp_label: Label = null
 var _player_stamina_bar: ProgressBar = null
 var _player_stamina_label: Label = null
+var _player_posture_bar: ProgressBar = null
 var _player_flask_label: Label = null
 
 # Target Overhead UI Nodes
@@ -54,6 +61,7 @@ var _target_hp_bar: ProgressBar = null
 var _target_hp_label: Label = null
 var _target_stamina_bar: ProgressBar = null
 var _target_stamina_label: Label = null
+var _target_posture_bar: ProgressBar = null
 var _target_status_label: Label = null
 
 # Smoothed values
@@ -61,6 +69,9 @@ var _displayed_player_hp: float = 100.0
 var _displayed_player_stamina: float = 100.0
 var _displayed_target_hp: float = 100.0
 var _displayed_target_stamina: float = 100.0
+var _displayed_player_posture: float = 0.0
+var _displayed_target_posture: float = 0.0
+var _last_target: Node3D = null
 
 
 func _ready() -> void:
@@ -95,7 +106,7 @@ func _build_player_hud() -> void:
 	_player_panel.anchor_top = 1.0
 	_player_panel.anchor_bottom = 1.0
 
-	var total_panel_height: float = player_bar_height * 3.0 + player_bar_spacing * 2.0
+	var total_panel_height: float = player_bar_height * 3.0 + player_posture_height + player_bar_spacing * 3.0
 	_player_panel.offset_left = -player_bar_width * 0.5
 	_player_panel.offset_right = player_bar_width * 0.5
 	_player_panel.offset_top = -player_bottom_margin - total_panel_height
@@ -112,6 +123,10 @@ func _build_player_hud() -> void:
 	_player_stamina_bar = stam_pair["bar"]
 	_player_stamina_label = stam_pair["label"]
 	_player_panel.add_child(_player_stamina_bar)
+
+	_player_posture_bar = _create_posture_bar(player_bar_width, player_posture_height)
+	_player_posture_bar.name = "PlayerPostureBar"
+	_player_panel.add_child(_player_posture_bar)
 
 	# Flask charges (heal, key H)
 	_player_flask_label = Label.new()
@@ -155,6 +170,10 @@ func _build_target_hud() -> void:
 	_target_stamina_bar = stam_pair["bar"]
 	_target_stamina_label = stam_pair["label"]
 	_target_panel.add_child(_target_stamina_bar)
+
+	_target_posture_bar = _create_posture_bar(target_bar_width, target_posture_height)
+	_target_posture_bar.name = "TargetPostureBar"
+	_target_panel.add_child(_target_posture_bar)
 
 	# Target Guard Break Alert
 	_target_status_label = Label.new()
@@ -204,6 +223,36 @@ func _create_custom_bar(width: float, height: float, fill_col: Color, bg_col: Co
 	return {"bar": bar, "label": label}
 
 
+## Тонкая шкала слома без подписи (цвет заливки меняется при сломе).
+func _create_posture_bar(width: float, height: float) -> ProgressBar:
+	var pair := _create_custom_bar(width, height, posture_fill_color, posture_bg_color)
+	var bar: ProgressBar = pair["bar"]
+	(pair["label"] as Label).queue_free()
+	return bar
+
+
+## Обновляет шкалу слома бойца; возвращает новое сглаженное значение.
+func _update_posture_bar(bar: ProgressBar, actor: Node3D, displayed: float, delta: float) -> float:
+	var posture: PostureComponent = null
+	if actor is CombatCharacter3D:
+		posture = (actor as CombatCharacter3D).posture_component
+	if not is_instance_valid(posture):
+		bar.visible = false
+		return 0.0
+	bar.visible = true
+	var max_p := posture.get_max()
+	var broken := posture.is_broken
+	# Пока сломлен — шкала полная (шкала обнулится по выходу из слома).
+	var value := max_p if broken else posture.current_posture
+	displayed = lerpf(displayed, value, bar_lerp_speed * delta) if smooth_bars else value
+	bar.max_value = max_p
+	bar.value = displayed
+	var fill := bar.get_theme_stylebox("fill") as StyleBoxFlat
+	if fill != null:
+		fill.bg_color = posture_broken_color if broken else posture_fill_color
+	return displayed
+
+
 func _process(delta: float) -> void:
 	if not is_instance_valid(player_actor):
 		return
@@ -239,6 +288,8 @@ func _update_player_hud(delta: float) -> void:
 	_player_stamina_bar.value = _displayed_player_stamina
 	_player_stamina_label.text = "STAMINA  %d / %d" % [roundi(_displayed_player_stamina), roundi(max_stam)]
 
+	_displayed_player_posture = _update_posture_bar(_player_posture_bar, player_actor, _displayed_player_posture, delta)
+
 	if is_instance_valid(player_actor.heal_component):
 		_player_flask_label.text = "FLASK [H]  x%d" % player_actor.heal_component.charges
 
@@ -272,6 +323,12 @@ func _update_target_hud(delta: float) -> void:
 	var panel_size := _target_panel.size
 	_target_panel.position = screen_pos - Vector2(panel_size.x * 0.5, panel_size.y)
 	_target_panel.visible = true
+
+	# Новая цель — шкала слома без «доезда» от прошлой.
+	if target != _last_target:
+		_last_target = target
+		var tp: PostureComponent = (target as CombatCharacter3D).posture_component if target is CombatCharacter3D else null
+		_displayed_target_posture = tp.current_posture if is_instance_valid(tp) else 0.0
 
 	# Target Name
 	_target_name_label.text = String(target.name).replace("_", " ")
@@ -315,9 +372,16 @@ func _update_target_hud(delta: float) -> void:
 	_target_stamina_bar.value = _displayed_target_stamina
 	_target_stamina_label.text = "STAMINA  %d / %d" % [roundi(_displayed_target_stamina), roundi(target_max_stam)]
 
-	# Check Guard Broken / Stagger state
+	_displayed_target_posture = _update_posture_bar(_target_posture_bar, target, _displayed_target_posture, delta)
+
+	# Posture broken takes priority over the stamina guard break banner.
+	var is_posture_broken := target is CombatCharacter3D and (target as CombatCharacter3D).is_posture_broken()
 	var is_guard_broken := false
 	if "is_staggered" in target and target.is_staggered and target_stam <= 0.05:
 		is_guard_broken = true
 
-	_target_status_label.visible = is_guard_broken
+	if is_posture_broken:
+		_target_status_label.text = "✖ POSTURE BROKEN ✖"
+	elif is_guard_broken:
+		_target_status_label.text = "⚡ GUARD BROKEN ⚡"
+	_target_status_label.visible = is_posture_broken or is_guard_broken
