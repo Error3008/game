@@ -1,3 +1,4 @@
+@tool
 class_name GrassBuilder
 extends RefCounted
 ## Трава чанка: текстура (высота, маска травы) и травинки (буфер MultiMesh).
@@ -13,6 +14,8 @@ var water_level : float = 0.0
 var density_step : float = 0.5
 ## Максимальный уклон с травой (градусы)
 var max_slope : float = 38.0
+## Где доля камня и снега (TerrainSampler.bare_amount) больше этого — травы нет; край мягкий ±0.1.
+var bare_limit : float = 0.5
 ## Шаг пикселя текстуры травы (м)
 var texture_step : float = 0.25
 ## Меш травинки и материал травы — после setup() не null (материал может быть null, если файла нет).
@@ -35,10 +38,12 @@ func setup(source_mesh: Mesh, source_material: ShaderMaterial) -> void:
 
 
 ## Текстура травы чанка c: R — высота, G — маска травы (вода, уклон, препятствия).
-## heights_cache — финальные высоты (h*scale + micro), raw_h_cache — «сырые» (до scale, для water_level).
+## heights_cache — финальные высоты (с мелким шумом), raw_h_cache — без мелкого шума (для уровня воды), м;
+## bare_cache — доля камня и снега 0…1 (ChunkBuilder.grid).
 ## Оба кэша имеют размер grid_size*grid_size, где grid_size = chunk_size + 1.
 func terrain_image(c : Vector2, local_obstacles : Array,
-		heights_cache : Array[float], raw_h_cache : Array[float], cache_gs : int) -> Dictionary:
+		heights_cache : Array[float], raw_h_cache : Array[float], bare_cache : Array[float],
+		cache_gs : int) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
 	var chunk_world_min_x := c.x * chunk_world_size
 	var chunk_world_min_z := c.y * chunk_world_size
@@ -70,7 +75,7 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 
 			# Финальная высота (с масштабом и микрорельефом) из кэша
 			var world_y := _bilerp_cache(heights_cache, local_x, local_z, cache_gs)
-			# Сырая высота для проверки water_level
+			# Высота без мелкого шума для проверки уровня воды
 			var raw := _bilerp_cache(raw_h_cache, local_x, local_z, cache_gs)
 
 			if world_y < min_h:
@@ -91,6 +96,9 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 						   / (2.0 * slope_step)
 				var slope_deg := rad_to_deg(atan(sqrt(h_dx * h_dx + h_dz * h_dz)))
 				mask = clampf(1.0 - smoothstep(max_slope - 6.0, max_slope, slope_deg), 0.0, 1.0)
+				# Голая гора (камень, снег) — без травы.
+				var bare := _bilerp_cache(bare_cache, local_x, local_z, cache_gs)
+				mask *= 1.0 - smoothstep(bare_limit - 0.1, bare_limit + 0.1, bare)
 
 			img.set_pixel(px, py, Color(world_y, mask, 0.0, 1.0))
 

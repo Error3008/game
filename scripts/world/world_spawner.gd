@@ -12,6 +12,8 @@ const SPAWN_CLEARANCE_HEIGHT : float = 1.2
 ## Поиск места для игрока спиралью вокруг стартовой точки: радиус и шаг (м).
 const PLAYER_SPAWN_SEARCH_RADIUS : float = 80.0
 const PLAYER_SPAWN_SEARCH_STEP : float = 4.0
+## Высота, с которой луч ищет землю: выше самых высоких гор (~1,5 км).
+const RAY_TOP_Y : float = 5000.0
 
 const ENEMY_BUILDS : Array[String] = [
 	"res://resources/stats/enemy_armored.tres",
@@ -145,7 +147,7 @@ func _make_clearance_query() -> PhysicsShapeQueryParameters3D:
 ## и сфера над землёй — на слое 1 с ней может пересечься только ствол (или будущее препятствие).
 func _ground_point(space: PhysicsDirectSpaceState3D, x: float, z: float,
 		clearance_query: PhysicsShapeQueryParameters3D) -> Variant:
-	var query := PhysicsRayQueryParameters3D.create(Vector3(x, 400.0, z), Vector3(x, -100.0, z), 1)
+	var query := PhysicsRayQueryParameters3D.create(Vector3(x, RAY_TOP_Y, z), Vector3(x, -100.0, z), 1)
 	var hit := space.intersect_ray(query)
 	# Луч сверху может попасть в верхнюю крышку цилиндра ствола (у деревьев конечная высота) —
 	# тогда пропускаем это тело и ищем дальше вниз настоящую землю.

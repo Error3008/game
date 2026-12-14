@@ -1,3 +1,4 @@
+@tool
 class_name WorldGenStats
 extends RefCounted
 ## Замер генерации мира (этап 0 roadmap мира): время по частям в потоках и в основном потоке,

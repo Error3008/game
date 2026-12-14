@@ -15,3 +15,5 @@ CLAUDE.md
 
 # Записи боёв (FightRecorder)
 /logs/
+saves/maps/
+__pycache__/

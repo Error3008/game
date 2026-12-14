@@ -1,3 +1,4 @@
+@tool
 class_name ObjectScatter
 extends RefCounted
 ## Расстановка объектов (деревья и пр.) по сетке со сдвигом по хэшу ячейки.
@@ -12,7 +13,6 @@ const TRUNK_COLLISION_SINK : float = 1.0
 var sampler : TerrainSampler
 var chunk_size : int = 16
 var cell_size : float = 1.0
-var height_scale : float = 100.0
 var water_level : float = 0.0
 var objects_seed : int = 1337
 ## Без окна MultiMesh не строятся (заглушка рисования не потокобезопасна).
@@ -166,15 +166,18 @@ func scatter(c: Vector2) -> Dictionary:
 				var world_z := center_z + offset_z_pos
 				
 				var pos2d := Vector2(world_x, world_z)
-				var h_center := sampler.height(pos2d)
+				var h_center := sampler.height_m(pos2d)
 				if h_center <= water_level:
+					continue
+				# Голая гора (камень, снег) — без деревьев.
+				if TerrainSampler.bare_amount(sampler.mountain_cover(pos2d, h_center)) > sampler.bare_cover_limit:
 					continue
 				
 				# 4. Проверка крутизны склона
 				if item.check_slope:
 					var step := 0.5
-					var h_dx := (sampler.height(Vector2(world_x + step, world_z)) - sampler.height(Vector2(world_x - step, world_z))) / (2.0 * step) * height_scale
-					var h_dz := (sampler.height(Vector2(world_x, world_z + step)) - sampler.height(Vector2(world_x, world_z - step))) / (2.0 * step) * height_scale
+					var h_dx := (sampler.height_m(Vector2(world_x + step, world_z)) - sampler.height_m(Vector2(world_x - step, world_z))) / (2.0 * step)
+					var h_dz := (sampler.height_m(Vector2(world_x, world_z + step)) - sampler.height_m(Vector2(world_x, world_z - step))) / (2.0 * step)
 					var slope_tan := sqrt(h_dx * h_dx + h_dz * h_dz)
 					var slope_deg := rad_to_deg(atan(slope_tan))
 					if slope_deg > item.max_slope:
@@ -236,7 +239,7 @@ func scatter(c: Vector2) -> Dictionary:
 				if not is_inside_chunk:
 					continue
 				
-				var world_y := h_center * height_scale + sampler.micro_height(pos2d)
+				var world_y := h_center + sampler.micro_height(pos2d)
 				var local_pos := Vector3(
 					world_x - chunk_world_min_x,
 					world_y,

@@ -7,10 +7,12 @@
 extends Node3D
 
 @export_group("Triggers")
+## Карта по настройкам «Map 2D Debug» → res://saves/map.png (строится в фоне, ход работы — в консоль).
 @export var get_map_image : bool = false:
 	set(value):
 		if value:
-			get_map_image_f()
+			_apply_config()
+			_start_map_job(_render_map_image)
 			
 @export var generate : bool = false:
 	set(value):
@@ -22,6 +24,13 @@ extends Node3D
 		if value:
 			clear_generated_chunks()
 
+## Три карты (мир / регион / окрестность точки старта) в режимах «биомы» и «по высоте» → res://saves/maps/.
+@export var get_world_maps : bool = false:
+	set(value):
+		if value:
+			_apply_config()
+			_start_map_job(_render_world_maps.bind("res://saves/maps"))
+
 @export_group("Map 2D Debug")
 @export var debug_map_mode : WorldDebugMap.Mode = WorldDebugMap.Mode.BIOMES_SHADED
 @export var draw_chunk_bounds : bool = true
@@ -29,41 +38,95 @@ extends Node3D
 @export var offset_x : int = 0
 @export var offset_y : int = 0
 @export var zoom : float = 128.0
+## Карты мира в трёх масштабах (кнопка get_world_maps): размер картинки, охват региона и окрестности
+## (весь мир — по размеру мира из config).
+@export var maps_image_size : int = 1024
+@export_range(100.0, 100000.0, 1.0, "exp", "suffix:m") var region_map_size : float = 10000.0
+@export_range(100.0, 100000.0, 1.0, "exp", "suffix:m") var local_map_size : float = 1000.0
 
 @export_group("3D World Settings")
 ## Общие настройки мира (сид мира, размер чанка и клетки, масштаб высот, уровень воды).
 ## Пусто — значения по умолчанию WorldConfig (сегодняшний мир).
 @export var config : WorldConfig
-@export var generate_point : Vector2 = Vector2(0, 0)
 @export var generate_radius : int = 1
 @export var micro_noise: FastNoiseLite
 ## Размер пятна каждого шума в метрах (частота = 1 / размер; частота в самом шуме не используется).
 @export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var micro_noise_size : float = 66.66667
 
-@export_group("Base Continent / Sea")
-@export var base_noise : FastNoiseLite
-@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var base_noise_size : float = 50000.0
+@export_group("Материк")
+## Шум материка (пусто — гладкий симплекс, 5 октав). Сид и частота задаются кодом.
+@export var continent_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var continent_noise_size : float = 20000.0
+## Шум искажения координат — рваный берег (пусто — гладкий симплекс, 3 октавы).
+@export var continent_warp_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var continent_warp_noise_size : float = 3000.0
+## Сила искажения берега, м.
+@export_range(0.0, 20000.0, 1.0, "suffix:m") var continent_warp_m : float = 1500.0
+## Сколько суши: больше — материк крупнее.
+@export_range(-1.0, 1.0, 0.01) var continent_land_bias : float = 0.25
+## Насколько суша тянется к центру мира.
+@export_range(0.0, 3.0, 0.01) var continent_dome : float = 0.8
+## Ширина края мира, где суша гарантированно уходит в океан.
+@export_range(0.0, 100000.0, 1.0, "suffix:m") var continent_edge_width_m : float = 8000.0
+## Высота суши в глубине материка и глубина океана.
+@export_range(0.0, 500.0, 0.1, "suffix:m") var continent_land_height_m : float = 50.0
+@export_range(0.0, 1000.0, 0.1, "suffix:m") var continent_ocean_depth_m : float = 60.0
 
-@export_group("Plains (Biome)")
-# Шум микрорельефа равнин (пологий, спокойный)
-@export var plains_gen_noise : FastNoiseLite
-@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var plains_gen_noise_size : float = 200.0
-@export var plains_amplitude : float = 0.04
-@export var plains_curve : Curve
+@export_group("Горы")
+## Шум маски «где горы» (пусто — гладкий симплекс, 3 октавы).
+@export var mountain_mask_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var mountain_mask_noise_size : float = 12000.0
+## Порог маски (больше — гор меньше) и ширина мягкого края (предгорья).
+@export_range(-1.0, 1.0, 0.01) var mountain_mask_threshold : float = 0.1
+@export_range(0.0, 1.0, 0.01) var mountain_mask_margin : float = 0.15
+## Глубина суши, где горы начинают расти и где выходят в полную силу.
+@export_range(-1.0, 2.0, 0.01) var mountain_inland_from : float = 0.05
+@export_range(-1.0, 2.0, 0.01) var mountain_inland_to : float = 0.3
+## Гребневый шум хребтов (пусто — гребневый симплекс, 3 октавы).
+@export var mountain_ridge_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var mountain_ridge_noise_size : float = 12000.0
+## Шум изгиба хребтов (пусто — гладкий симплекс, 2 октавы) и его сила.
+@export var mountain_warp_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var mountain_warp_noise_size : float = 2500.0
+@export_range(0.0, 20000.0, 1.0, "suffix:m") var mountain_warp_m : float = 700.0
+## Подъём всей горной области и высота хребтов над ним.
+@export_range(0.0, 3000.0, 1.0, "suffix:m") var mountain_base_m : float = 150.0
+@export_range(0.0, 5000.0, 1.0, "suffix:m") var mountain_ridge_height_m : float = 1210.0
+## Острота вершин: больше — вершины острее, долины шире.
+@export_range(0.5, 6.0, 0.01) var mountain_sharpness : float = 3.0
+## Временный цвет гор: камень выше высоты или круче угла, снег выше высоты.
+@export_range(0.0, 5000.0, 1.0, "suffix:m") var rock_height_m : float = 400.0
+@export_range(0.0, 90.0, 0.1, "suffix:°") var rock_slope_deg : float = 35.0
+@export_range(0.0, 5000.0, 1.0, "suffix:m") var snow_height_m : float = 1100.0
+## Где доля камня и снега в цвете больше этого — деревьев и травы нет.
+@export_range(0.0, 1.0, 0.01) var bare_cover_limit : float = 0.5
+## Отладка: начинать на ближайшей высокой вершине (ищется в 8 км от обычного старта).
+@export var start_on_peak : bool = false
 
-@export_group("Hills (Biome)")
-# Шум спавна (где появляются холмы)
-@export var hills_spawn_noise : FastNoiseLite
-@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var hills_spawn_noise_size : float = 66666.67
-@export var hills_threshold : float = 0.25
-@export var hills_blend_margin : float = 0.1 # Ширина зоны плавного перехода в равнину
-
-# Шум генерации рельефа холмов (хребты, лощины и высота)
-@export var hills_gen_noise : FastNoiseLite
-@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var hills_gen_noise_size : float = 133.3333
-@export var hills_amplitude : float = 0.35
-@export var hills_curve : Curve
-@export var hills_inland_curve : Curve # Усиление холмов в глубине материка
+@export_group("Холмы")
+## Шум холмистых областей (пусто — гладкий симплекс, 3 октавы): где холмы, а где равнина.
+@export var hill_area_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var hill_area_noise_size : float = 8000.0
+## Порог (больше — холмов меньше) и ширина мягкого края между равниной и холмами.
+@export_range(-1.0, 1.0, 0.01) var hill_area_threshold : float = 0.05
+@export_range(0.0, 1.0, 0.01) var hill_area_margin : float = 0.25
+## Шум холмов (пусто — гладкий симплекс, 3 октавы).
+@export var hill_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var hill_noise_size : float = 1200.0
+## Высота холмов в холмистых областях и волн на равнинах.
+@export_range(0.0, 1000.0, 0.1, "suffix:m") var hill_height_m : float = 80.0
+@export_range(0.0, 1000.0, 0.1, "suffix:m") var hill_plains_height_m : float = 5.0
+## Шум отрогов на горах (пусто — гребневый симплекс, 3 октавы) и их высота (растёт с маской гор).
+@export var spur_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var spur_noise_size : float = 2000.0
+@export_range(0.0, 2000.0, 1.0, "suffix:m") var spur_height_m : float = 200.0
+## Мелкий рельеф по всей суше (пусто — гладкий симплекс, 3 октавы): размер и неровность ± м.
+@export var detail_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var detail_noise_size : float = 150.0
+@export_range(0.0, 100.0, 0.1, "suffix:m") var detail_height_m : float = 1.5
+## Затухание у берега: от какой глубины суши холмы начинают расти и где выходят в полную силу.
+@export_range(-1.0, 2.0, 0.01) var hill_coast_from : float = 0.0
+@export_range(-1.0, 2.0, 0.01) var hill_coast_to : float = 0.15
 
 @export_group("Forest (Vegetation Cover)")
 # Шум спавна лесного покрова поверх рельефа
@@ -146,8 +209,7 @@ var _render_enabled : bool = true
 # Рабочие копии полей WorldConfig (заполняет _apply_config); читаются потоками.
 var chunk_size : int = 16
 var cell_size : float = 1.0
-var height_scale : float = 100.0
-var water_level : float = 0.0
+var water_level : float = 0.0  # м
 var objects_seed : int = 1337  # сид объектов и травы
 var _cfg : WorldConfig = null
 ## Выборка рельефа (высота, веса, цвет); собирается из полей инспектора в _build_sampler().
@@ -161,6 +223,10 @@ var spawner : WorldSpawner = null
 
 var _pending_clear_task_id : int = -1
 var _waiting_to_clear : bool = false
+## Поток кнопок карт (get_map_image, get_world_maps): карты строятся в фоне, редактор не замирает.
+var _map_thread : Thread = null
+## Точка старта (считается в _apply_config).
+var _start : Vector2 = Vector2.ZERO
 
 func _ready() -> void:
 	_configure_spawner()
@@ -177,6 +243,9 @@ func _ready() -> void:
 ## по cancel_generation, так что ждём только те, что уже считаются (десятки мс).
 func _exit_tree() -> void:
 	cancel_generation = true
+	if _map_thread != null:
+		_map_thread.wait_to_finish()
+		_map_thread = null
 	for id: int in [task_id, _pending_clear_task_id]:
 		if id != -1:
 			WorkerThreadPool.wait_for_group_task_completion(id)
@@ -342,10 +411,12 @@ func _apply_config() -> void:
 	_cfg = cfg
 	chunk_size = cfg.chunk_size
 	cell_size = cfg.cell_size
-	height_scale = cfg.height_scale
 	water_level = cfg.water_level
 	objects_seed = cfg.objects_seed()
 	_sampler = _build_sampler(cfg)
+	_start = _sampler.find_start_point()
+	if start_on_peak:
+		_start = _sampler.find_peak_near(_start)
 
 ## Расстановка объектов с текущими настройками; звать после _apply_config().
 func _build_scatter() -> ObjectScatter:
@@ -353,7 +424,6 @@ func _build_scatter() -> ObjectScatter:
 	sc.sampler = _sampler
 	sc.chunk_size = chunk_size
 	sc.cell_size = cell_size
-	sc.height_scale = height_scale
 	sc.water_level = water_level
 	sc.objects_seed = objects_seed
 	sc.render_enabled = _render_enabled
@@ -365,7 +435,6 @@ func _build_chunk_builder() -> ChunkBuilder:
 	cb.sampler = _sampler
 	cb.chunk_size = chunk_size
 	cb.cell_size = cell_size
-	cb.height_scale = height_scale
 	return cb
 
 ## Трава с текущими настройками; загрузка ресурсов — здесь, в основном потоке.
@@ -376,6 +445,7 @@ func _build_grass_builder() -> GrassBuilder:
 	gb.water_level = water_level
 	gb.density_step = grass_density_step
 	gb.max_slope = grass_max_slope
+	gb.bare_limit = _sampler.bare_cover_limit
 	gb.texture_step = grass_texture_step
 	gb.setup(grass_mesh, grass_material)
 	return gb
@@ -384,31 +454,93 @@ func _build_sampler(cfg: WorldConfig) -> TerrainSampler:
 	var s := TerrainSampler.new()
 	s.micro_noise = micro_noise
 	s.micro_noise_size = micro_noise_size
-	s.base_noise = base_noise
-	s.base_noise_size = base_noise_size
-	s.plains_gen_noise = plains_gen_noise
-	s.plains_gen_noise_size = plains_gen_noise_size
-	s.plains_amplitude = plains_amplitude
-	s.plains_curve = plains_curve
-	s.hills_spawn_noise = hills_spawn_noise
-	s.hills_spawn_noise_size = hills_spawn_noise_size
-	s.hills_threshold = hills_threshold
-	s.hills_blend_margin = hills_blend_margin
-	s.hills_gen_noise = hills_gen_noise
-	s.hills_gen_noise_size = hills_gen_noise_size
-	s.hills_amplitude = hills_amplitude
-	s.hills_curve = hills_curve
-	s.hills_inland_curve = hills_inland_curve
 	s.forest_noise = forest_noise
 	s.forest_noise_size = forest_noise_size
 	s.forest_curve = forest_curve
 	s.forest_threshold = forest_threshold
 	s.forest_blend_margin = forest_blend_margin
+	s.continent_noise = continent_noise
+	s.continent_noise_size = continent_noise_size
+	s.continent_warp_noise = continent_warp_noise
+	s.continent_warp_noise_size = continent_warp_noise_size
+	s.continent_warp_m = continent_warp_m
+	s.continent_land_bias = continent_land_bias
+	s.continent_dome = continent_dome
+	s.continent_edge_width_m = continent_edge_width_m
+	s.continent_land_height_m = continent_land_height_m
+	s.continent_ocean_depth_m = continent_ocean_depth_m
+	s.mountain_mask_noise = mountain_mask_noise
+	s.mountain_mask_noise_size = mountain_mask_noise_size
+	s.mountain_mask_threshold = mountain_mask_threshold
+	s.mountain_mask_margin = mountain_mask_margin
+	s.mountain_inland_from = mountain_inland_from
+	s.mountain_inland_to = mountain_inland_to
+	s.mountain_ridge_noise = mountain_ridge_noise
+	s.mountain_ridge_noise_size = mountain_ridge_noise_size
+	s.mountain_warp_noise = mountain_warp_noise
+	s.mountain_warp_noise_size = mountain_warp_noise_size
+	s.mountain_warp_m = mountain_warp_m
+	s.mountain_base_m = mountain_base_m
+	s.mountain_ridge_height_m = mountain_ridge_height_m
+	s.mountain_sharpness = mountain_sharpness
+	s.rock_height_m = rock_height_m
+	s.rock_slope_deg = rock_slope_deg
+	s.snow_height_m = snow_height_m
+	s.bare_cover_limit = bare_cover_limit
+	s.hill_area_noise = hill_area_noise
+	s.hill_area_noise_size = hill_area_noise_size
+	s.hill_area_threshold = hill_area_threshold
+	s.hill_area_margin = hill_area_margin
+	s.hill_noise = hill_noise
+	s.hill_noise_size = hill_noise_size
+	s.hill_height_m = hill_height_m
+	s.hill_plains_height_m = hill_plains_height_m
+	s.spur_noise = spur_noise
+	s.spur_noise_size = spur_noise_size
+	s.spur_height_m = spur_height_m
+	s.detail_noise = detail_noise
+	s.detail_noise_size = detail_noise_size
+	s.detail_height_m = detail_height_m
+	s.hill_coast_from = hill_coast_from
+	s.hill_coast_to = hill_coast_to
 	s.apply_world_config(cfg)
 	return s
 
-func get_map_image_f():
+## Запускает построение карт в отдельном потоке; пока поток работает, новые нажатия пропускаются.
+func _start_map_job(job: Callable) -> void:
+	if _map_thread != null:
+		print("Карта ещё строится — дождись конца (ход работы в консоли).")
+		return
+	print("Карта: строится в фоне, ход работы будет в консоли.")
+	_map_thread = Thread.new()
+	_map_thread.start(func() -> void:
+		job.call()
+		_finish_map_job.call_deferred())
+
+
+func _finish_map_job() -> void:
+	if _map_thread != null:
+		_map_thread.wait_to_finish()
+		_map_thread = null
+
+
+## Точка старта (игра и карты): ищется сама (TerrainSampler.find_start_point). Звать после _apply_config().
+func start_point() -> Vector2:
+	return _start
+
+
+## Охват карты мира [центр, размер]: весь мир с запасом.
+func maps_world_view() -> Array:
+	return [Vector2(_cfg.world_size, _cfg.world_size) * 0.5, _cfg.world_size * 1.25]
+
+
+func get_map_image_f() -> void:
 	_apply_config()
+	_render_map_image()
+
+
+## Карта по настройкам «Map 2D Debug»; выборка рельефа — уже собранная (_apply_config). Можно звать из потока.
+func _render_map_image() -> void:
 	var dm := WorldDebugMap.new()
 	dm.sampler = _sampler
 	dm.water_level = water_level
@@ -417,8 +549,9 @@ func get_map_image_f():
 	dm.offset = Vector2(offset_x, offset_y)
 	dm.zoom = zoom
 	dm.draw_zone = draw_chunk_bounds
-	dm.zone_center = generate_point
+	dm.zone_center = start_point()
 	dm.zone_radius = generate_radius * chunk_size * cell_size
+	dm.progress_label = "Карта"
 	var map := dm.render()
 
 	DirAccess.make_dir_recursive_absolute("res://saves")
@@ -428,6 +561,55 @@ func get_map_image_f():
 		print("Map successfully saved to res://saves/map.png")
 	else:
 		print("Error saving map: ", err_map)
+
+## Карты мира в трёх масштабах: весь мир, регион и окрестность вокруг точки старта; каждая — биомы и «по высоте».
+## Файлы <масштаб>_<режим>.png в out_dir (saves/map.png не трогает). Возвращает пути сохранённых файлов.
+func render_world_maps(out_dir: String) -> PackedStringArray:
+	_apply_config()
+	return _render_world_maps(out_dir)
+
+
+## То же без пересборки выборки рельефа (её собирает _apply_config в основном потоке). Можно звать из потока.
+func _render_world_maps(out_dir: String) -> PackedStringArray:
+	var sampler := _sampler
+	var start := start_point()
+	var world_view := maps_world_view()
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	# [имя, центр, охват м, шаг изолиний м]
+	var views : Array = [
+		["world", world_view[0], world_view[1], 50.0],
+		["region", start, region_map_size, 20.0],
+		["local", start, local_map_size, 5.0],
+	]
+	var saved := PackedStringArray()
+	for v: Array in views:
+		var center : Vector2 = v[1]
+		var span : float = v[2]
+		for m: WorldDebugMap.Mode in [WorldDebugMap.Mode.BIOMES_SHADED, WorldDebugMap.Mode.ELEVATION]:
+			var t0 := Time.get_ticks_msec()
+			var dm := WorldDebugMap.new()
+			dm.sampler = sampler
+			dm.water_level = water_level
+			dm.mode = m
+			dm.image_size = maps_image_size
+			dm.zoom = span / maps_image_size
+			dm.offset = center - Vector2(span, span) * 0.5
+			dm.contour_step_m = v[3]
+			dm.draw_grid = true
+			dm.draw_zone = true
+			dm.zone_center = start
+			dm.zone_radius = generate_radius * chunk_size * cell_size
+			dm.draw_start = true
+			dm.start_point = start
+			var path := "%s/%s_%s.png" % [out_dir, v[0], "biomes" if m == WorldDebugMap.Mode.BIOMES_SHADED else "elevation"]
+			dm.progress_label = "Карта %s" % path.get_file()
+			var err := dm.render().save_png(path)
+			if err == OK:
+				saved.append(path)
+				print("Карта %s: %.1f м/пикс, %d мс" % [path, dm.zoom, Time.get_ticks_msec() - t0])
+			else:
+				push_error("Карта %s не сохранена: %s" % [path, error_string(err)])
+	return saved
 
 func get_chunk_coords_in_radius(center: Vector2, radius: int) -> Array[Vector2]:
 	var chunks: Array[Vector2] = []
@@ -502,9 +684,10 @@ func prepare_generation() -> void:
 	grass_builder = _build_grass_builder()
 
 func _do_start_generation() -> void:
-	var pos_of_chunk := get_chunk_coords(generate_point)
+	var start := start_point()
+	var pos_of_chunk := get_chunk_coords(start)
 	current_coords = get_chunk_coords_in_radius(pos_of_chunk, generate_radius)
-	global_position = Vector3(-generate_point.x, 0, -generate_point.y)
+	global_position = Vector3(-start.x, 0, -start.y)
 	
 	cancel_generation = false
 	gen_stats.start()
@@ -546,7 +729,7 @@ func generate_single_chunk(index : int):
 	if enable_grass and _render_enabled:
 		# Передаём уже построенные кэши — grass_builder.terrain_image
 		# больше не вызывает шумы повторно для тех же точек.
-		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h, grid_size)
+		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h, grid["bare"], grid_size)
 		t_phase = _stat_phase("текстура травы", t_phase)
 		var chunk_seed := WorldHash.cell_hash(int(c.x), int(c.y), objects_seed)
 		terrain_data["multimesh"] = grass_builder.build_multimesh(chunk_seed)
@@ -651,8 +834,9 @@ func spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : A
 		var base_mat : ShaderMaterial = grass_builder.material
 		
 		# Мировая позиция угла чанка (с учётом смещения генератора)
-		var abs_chunk_x := pos_of_chunk.x * chunk_world_size - generate_point.x
-		var abs_chunk_z := pos_of_chunk.y * chunk_world_size - generate_point.y
+		var start := start_point()
+		var abs_chunk_x := pos_of_chunk.x * chunk_world_size - start.x
+		var abs_chunk_z := pos_of_chunk.y * chunk_world_size - start.y
 		
 		_grass_upload_queue.push_back({
 			"chunk_node":       chunk_node,

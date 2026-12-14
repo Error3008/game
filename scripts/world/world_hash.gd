@@ -1,3 +1,4 @@
+@tool
 class_name WorldHash
 extends RefCounted
 ## Детерминированные хэши мира: всё случайное в генерации берётся отсюда.

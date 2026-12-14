@@ -2,18 +2,24 @@ extends SceneTree
 ## Этап 0.3 roadmap мира: детерминизм генерации, стыки чанков и «снимок мира».
 ##
 ## Берёт ChunkContainer из generated_world.tscn (без добавления в дерево — генерация не стартует)
-## и считает данные квадрата REGION×REGION чанков у точки старта напрямую:
+## и считает данные двух квадратов REGION×REGION чанков напрямую: у точки старта и в ближайшем лесу
+## (у старта деревьев может не быть — объекты на стыках проверяются в лесу):
 ##   1. одни и те же чанки в прямом, обратном порядке и в потоках дают одинаковые высоты, цвета, объекты и траву;
 ##   2. на общих рёбрах соседних чанков высоты и цвета совпадают; нормали на рёбрах — только замер (этап 5);
 ##   3. каждое дерево принадлежит ровно одному чанку (центр внутри, без дублей), расстояния между кронами
 ##      соблюдены и через границу; сравнение с генерацией всего квадрата одним большим «чанком»;
 ##   4. контрольные суммы высот, цветов, объектов и травы (текстура, травинки) сверяются с эталоном WORLD_SNAPSHOT_PATH
 ##      (нет файла — создаётся). Мир изменён намеренно — перезаписать: `-- --update-snapshot`.
+## Аргументы: `-- --at X,Z` — один квадрат у точки (X, Z), м, вместо старта и леса (например, в горах); снимок не сверяется.
 
 const SCENE_PATH := "res://scenes/generated_world.tscn"
 const SNAPSHOT_PATH := "res://scripts/tools/world_snapshot.json"
 const REGION := 6   # квадрат REGION×REGION чанков; угол кратен REGION — для сравнения с одним большим чанком
 const POS_EPS := 0.001
+## Лесной квадрат: ближайшая к старту точка суши (квадратные кольца шагом FOREST_STEP_M), где вес спавна
+## какого-нибудь дерева ≥ FOREST_MIN_WEIGHT и гора не голая. Ищем по всему миру (лес может быть далеко).
+const FOREST_STEP_M := 256.0
+const FOREST_MIN_WEIGHT := 0.5
 
 var gen: Node   # world_generation.gd (ChunkContainer)
 var root_scene: Node
@@ -33,17 +39,53 @@ func _fail(msg: String) -> void:
 func _run() -> void:
 	root_scene = (load(SCENE_PATH) as PackedScene).instantiate()
 	gen = root_scene.get_node("ChunkContainer")
+	var args := OS.get_cmdline_user_args()
+	gen.start_on_peak = false # отладочный старт на вершине не должен сдвигать эталон
 	gen.prepare_generation()
+	var at: Vector2 = gen.start_point()
+	var at_i := args.find("--at")
+	if at_i >= 0 and at_i + 1 < args.size():
+		var xz := args[at_i + 1].split(",")
+		at = Vector2(float(xz[0]), float(xz[1]))
 
+	var regions: Array[Dictionary] = []
+	if at_i >= 0:
+		regions.append(_check_region(at, "у точки %s" % at))
+	else:
+		regions.append(_check_region(at, "у старта"))
+		var forest := _find_forest_point(at)
+		if forest.is_finite():
+			regions.append(_check_region(forest, "в лесу"))
+		else:
+			_fail("лес не найден во всём мире (вес спавна деревьев ≥ %.2f)" % FOREST_MIN_WEIGHT)
+		if regions.size() > 1 and int(regions[1]["tree_count"]) == 0:
+			_fail("в лесном квадрате нет деревьев — объекты не проверены")
+
+	# --- 4. Снимок мира ---
+	if at_i >= 0:
+		print(">> TEST 4 SKIPPED: снимок — только для старта и леса")
+	else:
+		_check_snapshot(regions)
+
+	root_scene.free()
+	if failures == 0:
+		print("\nALL WORLD DETERMINISM TESTS PASSED 100%!")
+	else:
+		print("\nWORLD DETERMINISM: %d FAILED CHECKS" % failures)
+	quit(1 if failures > 0 else 0)
+
+
+## Проверки 1–3 для квадрата у точки at (м). Возвращает данные для снимка.
+func _check_region(at: Vector2, label: String) -> Dictionary:
 	var cs: int = gen.chunk_size
-	var start: Vector2i = gen.get_chunk_coords(gen.generate_point)
-	# Угол квадрата кратен REGION, а точка старта внутри квадрата.
+	var start: Vector2i = gen.get_chunk_coords(at)
+	# Угол квадрата кратен REGION, а точка внутри квадрата.
 	var c0 := Vector2i(floori(float(start.x) / REGION) * REGION, floori(float(start.y) / REGION) * REGION)
 	var coords: Array[Vector2] = []
 	for i in range(REGION):
 		for j in range(REGION):
 			coords.append(Vector2(c0.x + i, c0.y + j))
-	print("Квадрат %d×%d чанков (по %d м), угол чанк %s, старт %s" % [REGION, REGION, cs, c0, start])
+	print("\nКвадрат %s: %d×%d чанков (по %d м), угол чанк %s, точка в чанке %s" % [label, REGION, REGION, cs, c0, start])
 
 	# --- 1. Детерминизм ---
 	var t0 := Time.get_ticks_msec()
@@ -176,17 +218,20 @@ func _run() -> void:
 	var missing := 0
 	var extra := 0
 	var inner_count := 0
+	var diff_keys: Array[String] = []
 	for key: String in big:
 		var p: Vector2 = big[key]
 		if _inside(p, inner_min, inner_max):
 			inner_count += 1
-			if not seen.has(key):
+			if not _has_near(seen, key):
 				missing += 1
+				diff_keys.append("-" + key)
 	for tr in trees:
-		if _inside(tr["pos"], inner_min, inner_max) and not big.has(tr["key"]):
+		if _inside(tr["pos"], inner_min, inner_max) and not _has_near(big, tr["key"]):
 			extra += 1
+			diff_keys.append("+" + str(tr["key"]))
 	if missing + extra > 0:
-		_fail("против одного большого чанка: пропало %d, лишних %d (из %d внутри)" % [missing, extra, inner_count])
+		_fail("против одного большого чанка: пропало %d, лишних %d (из %d внутри): %s" % [missing, extra, inner_count, diff_keys])
 	var counts := {}
 	for tr in trees:
 		var nm: String = (tr["item"] as SpawnableItem).name
@@ -195,15 +240,36 @@ func _run() -> void:
 		_verdict(outside + dups + too_close_same + too_close_cross + missing + extra == 0),
 		trees.size(), counts, outside, dups, too_close_same, too_close_cross, missing, extra, inner_count])
 
-	# --- 4. Снимок мира ---
-	_check_snapshot(coords, forward, c0, trees.size(), counts)
+	return {"coords": coords, "forward": forward, "c0": c0, "tree_count": trees.size(), "counts": counts}
 
-	root_scene.free()
-	if failures == 0:
-		print("\nALL WORLD DETERMINISM TESTS PASSED 100%!")
-	else:
-		print("\nWORLD DETERMINISM: %d FAILED CHECKS" % failures)
-	quit(1 if failures > 0 else 0)
+
+## Ближайшая к from лесная точка, м (см. FOREST_STEP_M). Не нашли — INF.
+func _find_forest_point(from: Vector2) -> Vector2:
+	var sampler: TerrainSampler = gen._sampler
+	var scatter: ObjectScatter = gen.object_scatter
+	var rings := ceili(sampler.world_size / FOREST_STEP_M)
+	for r in range(1, rings + 1):
+		var best := Vector2.INF
+		for dx in range(-r, r + 1):
+			for dz in range(-r, r + 1):
+				if maxi(absi(dx), absi(dz)) != r:
+					continue
+				var p := from + Vector2(dx, dz) * FOREST_STEP_M
+				var w := 0.0
+				for ti in range(scatter.items.size()):
+					w = maxf(w, scatter.spawn_weight_at(ti, p))
+				if w < FOREST_MIN_WEIGHT:
+					continue
+				var h := sampler.height_m(p)
+				if h <= sampler.water_level or TerrainSampler.bare_amount(sampler.mountain_cover(p, h)) > sampler.bare_cover_limit:
+					continue
+				# На кольце — ближайшая к from (кольцо квадратное, порядок обхода не важен).
+				if not best.is_finite() or p.distance_squared_to(from) < best.distance_squared_to(from):
+					best = p
+		if best.is_finite():
+			print("\nЛес: точка (%.0f, %.0f), %.0f м от старта" % [best.x, best.y, best.distance_to(from)])
+			return best
+	return Vector2.INF
 
 
 func _verdict(ok: bool) -> String:
@@ -215,7 +281,7 @@ func _chunk_data(c: Vector2) -> Dictionary:
 	var objs: Dictionary = gen.object_scatter.scatter(c)
 	# Трава — как в generate_single_chunk: текстура (высота, маска) и травинки.
 	var terrain: Dictionary = gen.grass_builder.terrain_image(c, objs["grass_obstacles"],
-			grid["heights"], grid["raw_h"], gen.chunk_size + 1)
+			grid["heights"], grid["raw_h"], grid["bare"], gen.chunk_size + 1)
 	var blades: PackedFloat32Array = gen.grass_builder.blade_buffer(WorldHash.cell_hash(int(c.x), int(c.y), gen.objects_seed))
 	return {"grid": grid, "objects": objs["objects"], "grass_obstacles": objs["grass_obstacles"],
 			"grass_img": (terrain["image"] as Image).get_data(),
@@ -299,6 +365,22 @@ func _tree_key(item: SpawnableItem, p: Vector2) -> String:
 	return "%s@%d,%d" % [item.name, roundi(p.x * 100.0), roundi(p.y * 100.0)]
 
 
+## Есть ли дерево с тем же ключом или соседним на ±1 см: позиции восстанавливаются из локальных (float32)
+## от разных углов (чанк и большой квадрат), и округление до сантиметра может разойтись на единицу.
+func _has_near(dict: Dictionary, key: String) -> bool:
+	if dict.has(key):
+		return true
+	var at := key.rfind("@")
+	var xz := key.substr(at + 1).split(",")
+	var x := int(xz[0])
+	var z := int(xz[1])
+	for dx in [-1, 0, 1]:
+		for dz in [-1, 0, 1]:
+			if dict.has("%s@%d,%d" % [key.substr(0, at), x + dx, z + dz]):
+				return true
+	return false
+
+
 func _inside(p: Vector2, mn: Vector2, mx: Vector2) -> bool:
 	return p.x >= mn.x and p.x < mx.x and p.y >= mn.y and p.y < mx.y
 
@@ -327,7 +409,11 @@ func _sha(data: Variant) -> String:
 	return ctx.finish().hex_encode()
 
 
-func _check_snapshot(coords: Array[Vector2], data: Dictionary, c0: Vector2i, tree_count: int, counts: Dictionary) -> void:
+## Контрольные суммы одного квадрата.
+func _region_snap(reg: Dictionary) -> Dictionary:
+	var coords: Array[Vector2] = reg["coords"]
+	var data: Dictionary = reg["forward"]
+	var c0: Vector2i = reg["c0"]
 	var heights: Array = []
 	var colors: Array = []
 	var objects: Array = []
@@ -340,19 +426,44 @@ func _check_snapshot(coords: Array[Vector2], data: Dictionary, c0: Vector2i, tre
 		colors.append(PackedColorArray(data[c]["grid"]["colors"]))
 		for e: Dictionary in data[c]["objects"]:
 			objects.append([c, (e["item"] as SpawnableItem).name, e["transforms"], e["trunks"]])
-	var snap := {
+	return {
 		"region_corner_chunk": [c0.x, c0.y],
-		"region_size": REGION,
-		"chunk_size": gen.chunk_size,
-		"spawn_seed": gen.objects_seed,
 		"heights_sha256": _sha(heights),
 		"colors_sha256": _sha(colors),
 		"objects_sha256": _sha(objects),
 		"grass_texture_sha256": _sha(grass_tex),
 		"grass_blades_sha256": _sha(grass_blades),
-		"tree_count": tree_count,
-		"trees_by_item": counts,
+		"tree_count": reg["tree_count"],
+		"trees_by_item": reg["counts"],
 	}
+
+
+## Отличия квадрата от эталона: имена ключей (с префиксом).
+func _region_diff(ref: Variant, snap: Dictionary, prefix: String) -> Array[String]:
+	var changed: Array[String] = []
+	if typeof(ref) != TYPE_DICTIONARY:
+		changed.append(prefix + "(нет в эталоне)")
+		return changed
+	for k: String in ["heights_sha256", "colors_sha256", "objects_sha256", "grass_texture_sha256", "grass_blades_sha256"]:
+		if str(ref.get(k)) != str(snap[k]):
+			changed.append(prefix + k)
+	# JSON читает числа как float — сравниваем числами.
+	if float(ref.get("tree_count", -1)) != float(snap["tree_count"]):
+		changed.append(prefix + "tree_count")
+	var corner: Array = snap["region_corner_chunk"]
+	if (ref.get("region_corner_chunk") as Array) != [float(corner[0]), float(corner[1])]:
+		changed.append(prefix + "region_corner_chunk")
+	return changed
+
+
+## Снимок: квадрат у старта — в корне (как раньше), лесной — в ключе "forest".
+func _check_snapshot(regions: Array[Dictionary]) -> void:
+	var snap := _region_snap(regions[0])
+	snap["region_size"] = REGION
+	snap["chunk_size"] = gen.chunk_size
+	snap["spawn_seed"] = gen.objects_seed
+	if regions.size() > 1:
+		snap["forest"] = _region_snap(regions[1])
 	var update := "--update-snapshot" in OS.get_cmdline_user_args()
 	if update or not FileAccess.file_exists(SNAPSHOT_PATH):
 		var f := FileAccess.open(SNAPSHOT_PATH, FileAccess.WRITE)
@@ -361,16 +472,12 @@ func _check_snapshot(coords: Array[Vector2], data: Dictionary, c0: Vector2i, tre
 		print(">> TEST 4 PASSED: снимок мира %s в %s" % ["перезаписан" if update else "создан", SNAPSHOT_PATH])
 		return
 	var ref: Variant = JSON.parse_string(FileAccess.get_file_as_string(SNAPSHOT_PATH))
-	var changed: Array[String] = []
-	for k: String in ["heights_sha256", "colors_sha256", "objects_sha256", "grass_texture_sha256", "grass_blades_sha256"]:
-		if str(ref.get(k)) != str(snap[k]):
-			changed.append(k)
-	# JSON читает числа как float — сравниваем числами.
-	for k: String in ["tree_count", "chunk_size", "spawn_seed", "region_size"]:
+	var changed := _region_diff(ref, snap, "")
+	for k: String in ["chunk_size", "spawn_seed", "region_size"]:
 		if float(ref.get(k, -1)) != float(snap[k]):
 			changed.append(k)
-	if (ref.get("region_corner_chunk") as Array) != [float(c0.x), float(c0.y)]:
-		changed.append("region_corner_chunk")
+	if snap.has("forest"):
+		changed.append_array(_region_diff(ref.get("forest"), snap["forest"], "forest."))
 	if not changed.is_empty():
 		_fail("мир отличается от снимка: %s (если изменение намеренное — запустить с -- --update-snapshot)" % [changed])
 	print(">> TEST 4 %s: снимок мира совпадает с %s" % [_verdict(changed.is_empty()), SNAPSHOT_PATH])

@@ -41,9 +41,14 @@ def all_tests() -> list[str]:
 	return sorted(p.stem for p in TOOLS.glob("test_*.gd"))
 
 
-def run_one(name: str, out_dir: pathlib.Path, timeout: float, grace: float) -> dict:
-	log_path = out_dir / f"{name}.txt"
-	cmd = ["godot", "--headless", "--fixed-fps", "60", "-s", f"res://scripts/tools/{name}.gd"]
+## Признаки ошибки в выводе Godot: упавший скрипт (в т.ч. ошибка разбора) и незагрузившийся скрипт.
+ERROR_MARKERS = ("SCRIPT ERROR", "Failed to load script")
+
+
+def run_godot(cmd: list[str], log_path: pathlib.Path, timeout: float, grace: float, echo: bool = False) -> dict:
+	"""Запускает Godot, пишет вывод в log_path (и в консоль, если echo) и сторожит его:
+	после первой ошибки ждёт grace секунд тишины и убивает процесс; общий предел — timeout.
+	Вердикт: PASS / FAIL (ошибка в выводе, ненулевой код или завис после ошибки) / TIMEOUT."""
 	started = time.monotonic()
 	state = {"last": started, "error_at": None, "errors": 0}
 	with open(log_path, "w", encoding="utf-8") as log:
@@ -53,8 +58,10 @@ def run_one(name: str, out_dir: pathlib.Path, timeout: float, grace: float) -> d
 		def reader() -> None:
 			for line in proc.stdout:
 				log.write(line)
+				if echo:
+					print(line, end="", flush=True)
 				state["last"] = time.monotonic()
-				if "SCRIPT ERROR" in line:
+				if any(m in line for m in ERROR_MARKERS):
 					state["errors"] += 1
 					if state["error_at"] is None:
 						state["error_at"] = state["last"]
@@ -75,18 +82,26 @@ def run_one(name: str, out_dir: pathlib.Path, timeout: float, grace: float) -> d
 		proc.wait()
 		t.join(timeout=5)
 	elapsed = time.monotonic() - started
+	hung = verdict == "HUNG"
 	if verdict is None:
 		verdict = "FAIL" if state["errors"] or proc.returncode != 0 else "PASS"
 	else:
-		verdict = "FAIL" if verdict == "HUNG" else verdict
+		verdict = "FAIL" if hung else verdict
 	first_error = ""
 	if state["errors"]:
 		for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-			if line.startswith("SCRIPT ERROR"):
+			if any(m in line for m in ERROR_MARKERS):
 				first_error = line.removeprefix("SCRIPT ERROR: ").strip()
 				break
-	return {"name": name, "verdict": verdict, "time": elapsed, "errors": state["errors"],
+	return {"verdict": verdict, "hung": hung, "time": elapsed, "errors": state["errors"],
 			"first_error": first_error, "log": log_path}
+
+
+def run_one(name: str, out_dir: pathlib.Path, timeout: float, grace: float) -> dict:
+	cmd = ["godot", "--headless", "--fixed-fps", "60", "-s", f"res://scripts/tools/{name}.gd"]
+	r = run_godot(cmd, out_dir / f"{name}.txt", timeout, grace)
+	r["name"] = name
+	return r
 
 
 def main() -> int:

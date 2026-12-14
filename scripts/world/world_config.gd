@@ -1,15 +1,22 @@
+@tool
 class_name WorldConfig
 extends Resource
 ## Общие настройки мира. Один сид мира → все производные сиды (шумы, объекты, трава).
-## world_seed = 0 даёт тот мир, что был до этапа 1 (сиды шумов 0…5, объекты 1337).
+## Сиды шумов = сид мира + SEED_*, объекты и трава = сид мира + 1337.
 
 ## Сдвиги сидов шумов относительно сида мира.
+## 1…4 занимали шумы старого мира (удалён на этапе 2.6); номера не сдвигаем, чтобы мир не поменялся.
 const SEED_MICRO := 0
-const SEED_BASE := 1
-const SEED_PLAINS := 2
-const SEED_HILLS_SPAWN := 3
-const SEED_HILLS_GEN := 4
 const SEED_FOREST := 5
+const SEED_CONTINENT := 6
+const SEED_CONTINENT_WARP := 7
+const SEED_MOUNTAIN_MASK := 8
+const SEED_MOUNTAIN_RIDGE := 9
+const SEED_MOUNTAIN_WARP := 10
+const SEED_HILL_AREA := 11
+const SEED_HILL := 12
+const SEED_SPUR := 13
+const SEED_DETAIL := 14
 ## Сдвиг сида объектов и травы.
 const SEED_OBJECTS := 1337
 
@@ -19,9 +26,9 @@ const SEED_OBJECTS := 1337
 @export var chunk_size : int = 16
 ## Размер клетки в метрах.
 @export var cell_size : float = 1.0
-## Множитель нормированной высоты рельефа, м.
-@export var height_scale : float = 100.0
-## Уровень воды в нормированной высоте (до height_scale).
+## Сторона мира, м: от неё зависят форма материка и край; хребты и холмы — нет.
+@export_range(1000.0, 1000000.0, 1.0, "exp", "suffix:m") var world_size : float = 64000.0
+## Уровень воды, м.
 @export var water_level : float = 0.0
 
 

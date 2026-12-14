@@ -1,3 +1,4 @@
+@tool
 class_name ChunkBuilder
 extends RefCounted
 ## Рельеф чанка: сетка высот и цветов, меш и форма коллизии.
@@ -7,11 +8,11 @@ extends RefCounted
 var sampler : TerrainSampler
 var chunk_size : int = 16
 var cell_size : float = 1.0
-var height_scale : float = 100.0
 
 
 ## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
-## heights — финальные (h*scale + micro), raw_h — «сырые» (для water_level), colors — цвет вершин.
+## heights — финальные (высота + мелкий шум), raw_h — без мелкого шума (для уровня воды), м; colors — цвет вершин;
+## bare — доля камня и снега 0…1 (TerrainSampler.bare_amount), по ней трава не растёт на голых горах.
 ## Чистая функция от координат; её же проверяет тест детерминизма.
 func grid(c: Vector2) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
@@ -21,17 +22,34 @@ func grid(c: Vector2) -> Dictionary:
 	var heights : Array[float] = []
 	var raw_h   : Array[float] = []
 	var colors  : Array[Color] = []
+	var bare    : Array[float] = []
 	heights.resize(grid_size * grid_size)
 	raw_h.resize(grid_size * grid_size)
 	colors.resize(grid_size * grid_size)
+	bare.resize(grid_size * grid_size)
+	# Высоты с каймой в одну клетку: крутизна для покрова гор — по соседним точкам,
+	# без пересчёта высоты (как в TerrainSampler.mountain_cover, шаг — клетка).
+	const border := 1
+	var ext := grid_size + 2 * border
+	var hx := PackedFloat64Array()
+	hx.resize(ext * ext)
+	for xi in range(-border, grid_size + border):
+		for zi in range(-border, grid_size + border):
+			var pos := Vector2(chunk_noise_x + xi * cell_size, chunk_noise_z + zi * cell_size)
+			hx[(xi + border) * ext + zi + border] = sampler.height_m(pos)
 	for xi in range(grid_size):
 		for zi in range(grid_size):
 			var pos := Vector2(chunk_noise_x + xi * cell_size, chunk_noise_z + zi * cell_size)
-			var h   := sampler.height(pos)
+			var k := (xi + border) * ext + zi + border
+			var h   := hx[k]
 			raw_h[xi * grid_size + zi]   = h
-			heights[xi * grid_size + zi] = h * height_scale + sampler.micro_height(pos)
-			colors[xi * grid_size + zi]  = sampler.color(pos, h)
-	return {"heights": heights, "raw_h": raw_h, "colors": colors}
+			heights[xi * grid_size + zi] = h + sampler.micro_height(pos)
+			var dx := (hx[k + ext] - hx[k - ext]) / (2.0 * cell_size)
+			var dz := (hx[k + 1] - hx[k - 1]) / (2.0 * cell_size)
+			var cover := sampler.mountain_cover_by_slope(h, rad_to_deg(atan(sqrt(dx * dx + dz * dz))))
+			colors[xi * grid_size + zi]  = sampler.color_with_cover(pos, h, cover)
+			bare[xi * grid_size + zi]    = TerrainSampler.bare_amount(cover)
+	return {"heights": heights, "raw_h": raw_h, "colors": colors, "bare": bare}
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.
