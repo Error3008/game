@@ -907,7 +907,7 @@ func _resolve_finisher_hit(info: DamageInfo, result: Dictionary) -> Dictionary:
 	result["final_damage"] = info.amount
 	if is_instance_valid(health_component):
 		health_component.take_damage(info.amount, info.attacker)
-		print("[%s] FINISHER by %s: %.1f damage. Remaining HP: %.1f" % [name, info.attacker.name if is_instance_valid(info.attacker) else "?", info.amount, health_component.current_health])
+		print("[%s] FINISHER by %s: %.1f damage. Remaining HP: %.1f" % [name, str(info.attacker.name) if is_instance_valid(info.attacker) else "?", info.amount, health_component.current_health])
 	if is_alive():
 		abort_action()
 		play_action(ACTION_HIT_REACT, 1.0)
