@@ -5,7 +5,11 @@ render_mode cull_disabled;
 // --- Данные рельефа чанка (R = высота в метрах, G = маска плотности травы 0.0..1.0) ---
 uniform sampler2D terrain_data : filter_nearest, repeat_disable;
 uniform float chunk_size_world = 16.0;
-uniform vec2 chunk_world_pos; // Добавляем ручную передачу координат
+// Угол чанка относительно точки старта (не меняется при переносе начала координат).
+uniform vec2 chunk_world_pos;
+// Сдвиг сцены к координатам от старта: позиция в сцене + scene_to_start = позиция от старта.
+// Обновляется при переносе начала координат (ChunkStreamer.update_scene_to_start).
+uniform vec2 scene_to_start = vec2(0.0);
 
 // --- Цвета травы и шум оттенков ---
 uniform vec3 color : source_color = vec3(0.0, 0.86, 0.0);
@@ -20,13 +24,13 @@ uniform vec2 wind_wave_vec = vec2(-0.1, 0.0);
 uniform vec3 wind_direction = vec3(1.0, -0.5, 0.0);
 uniform float wind_strength = 0.75;
 
-varying vec3 world_pos;
+varying vec2 world_xz; // координаты от точки старта (не зависят от переносов)
 varying float v_grass_mask;
 
 void vertex() {
 	// 1. Вычисляем координаты инстанса относительно чанка для UV сэмплирования
 	vec3 instance_world_pos = MODEL_MATRIX[3].xyz;
-	vec2 chunk_uv = clamp((instance_world_pos.xz - chunk_world_pos) / chunk_size_world, 0.0, 1.0);
+	vec2 chunk_uv = clamp((instance_world_pos.xz + scene_to_start - chunk_world_pos) / chunk_size_world, 0.0, 1.0);
 	
 	// 2. Считываем данные рельефа чанка: R = высота, G = маска препятствий
 	vec4 terrain_sample = texture(terrain_data, chunk_uv);
@@ -45,8 +49,9 @@ void vertex() {
 	VERTEX.y += terrain_height;
 	
 	// 5. Покачивание от ветра (верхушка колышется, корень неподвижен)
-	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	vec2 noise_uv = world_pos.xz * noise_scale + (TIME * wind_wave_vec);
+	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	world_xz = world_pos.xz + scene_to_start;
+	vec2 noise_uv = world_xz * noise_scale + (TIME * wind_wave_vec);
 	float noise_value = texture(wind_noise, noise_uv).r;
 	
 	float sway_mask = 1.0 - UV.y;
@@ -66,7 +71,7 @@ void fragment() {
 		discard;
 	}
 	
-	vec3 noise_level = texture(color_noise, world_pos.xz / color_noise_scale).rgb;
+	vec3 noise_level = texture(color_noise, world_xz / color_noise_scale).rgb;
 	ALBEDO = mix(color, color2, UV.y) * mix(color, color2, noise_level.r);
 	
 	if (!FRONT_FACING) {

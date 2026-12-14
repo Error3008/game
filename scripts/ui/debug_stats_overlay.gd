@@ -3,9 +3,14 @@ extends CanvasLayer
 ## Панель замера (F3): кадры, худший кадр за секунду, отрисовка, узлы, память, очереди генерации мира.
 ## Создаётся миром в _ready (world_generation.gd). Обновляется раз в секунду.
 ## F4 — замер на RUN_SECONDS секунд (например, во время бега), сводка печатается в консоль.
+## T — телепорт в случайную точку суши не ближе TELEPORT_MIN_KM от старта, Y — назад к старту.
+## (Не F7/F8: в игре, запущенной из редактора, F8 — «остановить проект», F7 — «пауза».)
 
 const TOGGLE_KEY := KEY_F3
 const RUN_KEY := KEY_F4
+const TELEPORT_KEY := KEY_T
+const HOME_KEY := KEY_Y
+const TELEPORT_MIN_KM := 20.0
 const UPDATE_INTERVAL := 1.0
 const RUN_SECONDS := 20.0
 
@@ -26,6 +31,7 @@ var _run_draw_sum := 0
 var _run_tris_max := 0
 var _run_samples := 0
 var _run_number := 0
+var _rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
@@ -53,6 +59,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		_run_samples = 0
 		_run_number += 1
 		print("[замер] №%d начат, %.0f с — двигайся как обычно" % [_run_number, RUN_SECONDS])
+	elif key != null and key.pressed and not key.echo and key.keycode == TELEPORT_KEY and is_instance_valid(world):
+		var p : Vector2 = world.call("random_land_point", TELEPORT_MIN_KM * 1000.0, _rng)
+		world.call("teleport_to", p)
+	elif key != null and key.pressed and not key.echo and key.keycode == HOME_KEY and is_instance_valid(world):
+		world.call("teleport_to", world.call("start_point"))
 
 
 func _process(delta: float) -> void:
@@ -85,9 +96,15 @@ func _process(delta: float) -> void:
 			Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
 	if is_instance_valid(world):
 		lines.append("чанков %d   очередь чанков %d   очередь травы %d" % [
-				world.get_child_count() - (world.get("spawner") as WorldSpawner).enemies.size(),
-				(world.get("_chunk_spawn_queue") as Array).size(),
-				(world.get("_grass_upload_queue") as Array).size()])
+				(world.get("streamer") as ChunkStreamer).loaded_count(),
+				(world.get("streamer") as ChunkStreamer).spawn_queue_size(),
+				(world.get("streamer") as ChunkStreamer).grass_queue_size()])
+		var player := get_tree().get_first_node_in_group("player") as Node3D
+		if player != null:
+			var local := (world as Node3D).to_local(player.global_position)
+			lines.append("игрок: мир (%.2f, %.2f) км, высота %.0f м   от нуля сцены %.2f км   переносов нуля %d" % [
+					local.x / 1000.0, local.z / 1000.0, local.y, player.global_position.length() / 1000.0,
+					int(world.get("rebase_count"))])
 	_label.text = "\n".join(lines)
 	_acc = 0.0
 	_frames = 0

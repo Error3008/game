@@ -68,5 +68,6 @@ margin = 0.3
 
 [node name="Camera3D" type="Camera3D" parent="SpringArmPivot" unique_id=1175600393 node_paths=PackedStringArray("spring_arm")]
 current = true
+far = 12000.0
 script = ExtResource("4_cam_follow")
 spring_arm = NodePath("../SpringArm3D/SpringPosition")

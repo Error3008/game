@@ -1,0 +1,468 @@
+class_name ChunkStreamer
+extends RefCounted
+## Загрузка чанков вокруг игрока: круг radius чанков, при движении ближние запрашиваются первыми,
+## дальние выгружаются. Расчёт по одному чанку в WorkerThreadPool, очередь готовых данных, добавление
+## в сцену порциями (spawn_chunks_per_frame), отложенная загрузка травы (grass_uploads_per_frame).
+## Узел мира создаёт загрузчик в _ready и копирует в него настройки (_configure_streamer).
+
+## Узел мира: чанки добавляются его детьми.
+var world : Node3D
+## Сборщики и замер; задаются до start(), потоки только читают.
+var chunk_builder : ChunkBuilder = null
+var object_scatter : ObjectScatter = null
+var grass_builder : GrassBuilder = null
+var gen_stats : WorldGenStats = null
+## Настройки из инспектора мира.
+var chunk_size : int = 16
+var cell_size : float = 1.0
+var objects_seed : int = 1337
+var enable_grass : bool = true
+## false без окна (headless): MultiMesh травы не строим.
+var render_enabled : bool = true
+var grass_lod_distance : float = 60.0
+var grass_uploads_per_frame : int = 1
+var spawn_chunks_per_frame : int = 2
+## Точка старта: мир сдвинут на -start, по ней трава считает мировую позицию чанка.
+var start_point : Vector2 = Vector2.ZERO
+
+## Радиус загрузки в чанках (круг вокруг центра) и запас выгрузки: чанк уходит из сцены, только когда
+## он дальше radius + unload_margin, чтобы на границе чанки не мигали туда-сюда.
+var radius : int = 10
+var unload_margin : int = 2
+## Сколько чанков выгружать за кадр (освобождение сотен узлов стволов — заметная работа).
+var unload_chunks_per_frame : int = 2
+## Сколько чанков одновременно считается в потоках; остальные ждут в очереди по расстоянию,
+## поэтому при движении ближние всегда идут первыми, а ненужные отменяются до запуска.
+var max_tasks : int = maxi(2, OS.get_processor_count())
+
+## Стартовый круг (для спавна врагов-заглушки и сводки замера).
+var coords : Array[Vector2] = []
+
+var _started : bool = false
+var _cancel : bool = false
+# Номер запуска: растёт при start() и stop(). Чанк, посчитанный для старого запуска, в очередь не попадает
+# (иначе отложенный _enqueue_chunk старого потока, пришедший после остановки, дал бы дубль).
+var _epoch : int = 0
+var _center : Vector2i = Vector2i.ZERO
+var _loaded : Dictionary = {}             # Vector2i -> MeshInstance3D: чанки в сцене
+var _pending : Dictionary = {}            # Vector2i -> true: считается в потоке или ждёт в очереди спавна
+var _to_request : Array[Vector2i] = []    # нужные, ещё не запрошенные; ближние в конце (pop_back)
+var _tasks : Dictionary = {}              # id задачи WorkerThreadPool -> Vector2i
+var _unload_queue : Array[Vector2i] = []
+# Очередь отложенного добавления чанков в сцену. Заполняется из потоков через _enqueue_chunk (call_deferred).
+var _chunk_spawn_queue : Array[Dictionary] = []
+# Очередь отложенной загрузки травы: ImageTexture.create_from_image распределяется по кадрам.
+var _grass_upload_queue : Array[Dictionary] = []
+# Остановка: ждём старые задачи без блокировки, потом вызываем _after_stop.
+var _stopping : bool = false
+var _after_stop : Callable = Callable()
+# Общие CylinderShape3D для стволов: ключ = Vector2i(радиус в 0.1 м, высота в 0.5 м). Только основной поток.
+var _trunk_shape_cache : Dictionary = {}
+
+## Начать загрузку круга вокруг чанка center (сборщики и настройки уже заданы).
+func start(center: Vector2i) -> void:
+	_started = true
+	_cancel = false
+	_epoch += 1
+	_center = center
+	coords.clear()
+	for c: Vector2i in _circle(center, radius):
+		coords.append(Vector2(c))
+	_refresh()
+
+## Центр загрузки (чанк игрока). Список запросов пересобирается, только когда чанк сменился.
+func set_center(center: Vector2i) -> void:
+	if not _started or center == _center:
+		return
+	_center = center
+	_refresh()
+
+## Чанк в сцене (с коллизией).
+func is_loaded(c: Vector2i) -> bool:
+	return _loaded.has(c)
+
+func loaded_count() -> int:
+	return _loaded.size()
+
+## Остановить загрузку: незапущенные запросы отменяются, очереди сбрасываются, запущенные задачи
+## выходят по флагу. Если задач нет — then вызывается сразу, иначе — в poll_stop(), когда они закончат.
+func stop(then: Callable) -> void:
+	_started = false
+	_cancel = true
+	_epoch += 1
+	_grass_upload_queue.clear()
+	_chunk_spawn_queue.clear()
+	_to_request.clear()
+	_pending.clear()
+	_unload_queue.clear()
+	_poll_tasks()
+	if not _tasks.is_empty():
+		_stopping = true
+		_after_stop = then
+		return
+	then.call()
+
+## Дождаться всех задач (уход узла мира из дерева): иначе они обратятся к удалённому узлу.
+func wait_all() -> void:
+	_cancel = true
+	for id: int in _tasks:
+		WorkerThreadPool.wait_for_task_completion(id)
+	_tasks.clear()
+	_stopping = false
+	_after_stop = Callable()
+
+## Удалить все чанки из сцены (вызывать, когда задачи точно закончили).
+func free_chunks() -> int:
+	var removed := 0
+	for child: Node in world.get_children():
+		if child is MeshInstance3D:
+			child.free()
+			removed += 1
+	_loaded.clear()
+	return removed
+
+## Каждый кадр из _process мира, первым делом. true — идёт остановка (ждём старые задачи без фриза),
+## мир в этот кадр больше ничего не делает. Когда задачи закончили — вызывается then из stop().
+func poll_stop() -> bool:
+	if not _stopping:
+		return false
+	_poll_tasks()
+	if _tasks.is_empty():
+		_stopping = false
+		var then := _after_stop
+		_after_stop = Callable()
+		then.call()
+	return true
+
+## Каждый кадр из _process мира: запуск задач, загрузка травы, добавление готовых чанков в сцену
+## и выгрузка дальних — всё по N за кадр, чтобы не было пиков.
+func process_queues() -> void:
+	_poll_tasks()
+	while _tasks.size() < max_tasks and not _to_request.is_empty():
+		var c : Vector2i = _to_request.pop_back()
+		_pending[c] = true
+		var id := WorkerThreadPool.add_task(_generate_chunk.bind(_epoch, c))
+		_tasks[id] = c
+
+	var uploads_done := 0
+	while not _grass_upload_queue.is_empty() and uploads_done < grass_uploads_per_frame:
+		var entry : Dictionary = _grass_upload_queue.pop_front()
+		var t_up := Time.get_ticks_usec()
+		_upload_grass_chunk(entry)
+		gen_stats.add_time("загрузка травы", Time.get_ticks_usec() - t_up)
+		uploads_done += 1
+
+	var spawns_done := 0
+	while not _chunk_spawn_queue.is_empty() and spawns_done < spawn_chunks_per_frame:
+		var entry : Dictionary = _chunk_spawn_queue.pop_front()
+		var c := Vector2i(entry["pos"] as Vector2)
+		_pending.erase(c)
+		if not _in_radius(c, radius + unload_margin) or _loaded.has(c):
+			continue  # игрок ушёл, пока чанк считался — не нужен
+		var t_sp := Time.get_ticks_usec()
+		_loaded[c] = _spawn_chunk(entry["pos"], entry["mesh"], entry["objects"], entry["terrain"], entry.get("col_shape", null))
+		gen_stats.add_time("spawn_chunk", Time.get_ticks_usec() - t_sp)
+		spawns_done += 1
+
+	var unloads_done := 0
+	while not _unload_queue.is_empty() and unloads_done < unload_chunks_per_frame:
+		var c : Vector2i = _unload_queue.pop_back()
+		var node := _loaded.get(c) as MeshInstance3D
+		if node == null or _in_radius(c, radius + unload_margin):
+			continue  # уже выгружен или игрок вернулся
+		var t_un := Time.get_ticks_usec()
+		_loaded.erase(c)
+		node.queue_free()
+		gen_stats.add_time("выгрузка чанка", Time.get_ticks_usec() - t_un)
+		unloads_done += 1
+
+## Все задачи закончили расчёт (новых запросов нет).
+func threads_done() -> bool:
+	return _started and _to_request.is_empty() and _tasks.is_empty()
+
+## Весь круг вокруг центра в сцене (трава может ещё догружаться).
+func chunks_in_scene() -> bool:
+	return threads_done() and _pending.is_empty() and _chunk_spawn_queue.is_empty()
+
+func spawn_queue_size() -> int:
+	return _chunk_spawn_queue.size()
+
+func grass_queue_size() -> int:
+	return _grass_upload_queue.size()
+
+## Пересобрать запросы (нужные, но не загруженные и не в работе; ближние в конце) и список выгрузки.
+func _refresh() -> void:
+	_to_request.clear()
+	var wanted := _circle(_center, radius)
+	for i in range(wanted.size() - 1, -1, -1):  # круг отсортирован от центра — кладём дальние первыми
+		var c := wanted[i]
+		if not _loaded.has(c) and not _pending.has(c):
+			_to_request.append(c)
+	_unload_queue.clear()
+	for c: Vector2i in _loaded:
+		if not _in_radius(c, radius + unload_margin):
+			_unload_queue.append(c)
+
+## Снять закончившиеся задачи (wait_for_task_completion для законченной — мгновенно, освобождает её).
+func _poll_tasks() -> void:
+	for id: int in _tasks.keys():
+		if WorkerThreadPool.is_task_completed(id):
+			WorkerThreadPool.wait_for_task_completion(id)
+			_tasks.erase(id)
+
+func _in_radius(c: Vector2i, r: int) -> bool:
+	var d := c - _center
+	return d.x * d.x + d.y * d.y <= r * r
+
+## Чанки круга радиуса r вокруг center, от ближних к дальним.
+static func _circle(center: Vector2i, r: int) -> Array[Vector2i]:
+	var out : Array[Vector2i] = []
+	for x in range(-r, r + 1):
+		for y in range(-r, r + 1):
+			if x * x + y * y <= r * r:
+				out.append(center + Vector2i(x, y))
+	out.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return (a - center).length_squared() < (b - center).length_squared())
+	return out
+
+## Расчёт одного чанка в рабочем потоке: высоты, сетка и коллизия, объекты, трава.
+func _generate_chunk(epoch: int, ci: Vector2i) -> void:
+	if _cancel or epoch != _epoch:
+		return
+
+	var c := Vector2(ci)
+	var t_chunk := Time.get_ticks_usec()
+	var t_phase := t_chunk
+
+	# --- Кэш высот и цветов (grid_size × grid_size = (chunk_size+1)²) ---
+	var grid_size := chunk_size + 1
+	var grid := chunk_builder.grid(c)
+	var heights : Array[float] = grid["heights"]
+	var raw_h   : Array[float] = grid["raw_h"]
+	t_phase = _stat_phase("высоты", t_phase)
+
+	var built := chunk_builder.build_mesh(grid)
+	var chunk_mesh : ArrayMesh = built["mesh"]
+	var chunk_col_shape : ConcavePolygonShape3D = built["collision"]
+	t_phase = _stat_phase("сетка+коллизия", t_phase)
+
+	var grid_data := object_scatter.scatter(c)
+	var chunk_objects : Array = grid_data["objects"]
+	var grass_obstacles : Array = grid_data["grass_obstacles"]
+	t_phase = _stat_phase("объекты", t_phase)
+	for entry: Dictionary in chunk_objects:
+		gen_stats.add_count("объектов (деревья и пр.)", (entry["transforms"] as Array).size())
+		gen_stats.add_count("стволов с коллизией", (entry.get("trunks", []) as Array).size())
+
+	var terrain_data : Dictionary = {}
+	if enable_grass and render_enabled:
+		# Передаём уже построенные кэши — grass_builder.terrain_image
+		# больше не вызывает шумы повторно для тех же точек.
+		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h, grid["bare"], grid_size)
+		t_phase = _stat_phase("текстура травы", t_phase)
+		var chunk_seed := WorldHash.cell_hash(int(c.x), int(c.y), objects_seed)
+		terrain_data["multimesh"] = grass_builder.build_multimesh(chunk_seed)
+		t_phase = _stat_phase("травинки", t_phase)
+		gen_stats.add_count("травинок", (terrain_data["multimesh"] as MultiMesh).instance_count)
+	gen_stats.add_time("чанк в потоке всего", Time.get_ticks_usec() - t_chunk)
+	gen_stats.add_count("чанков", 1)
+
+	# Передаём данные в главный поток через очередь — process() контролирует темп.
+	_enqueue_chunk.call_deferred(epoch, c, chunk_mesh, chunk_objects, terrain_data, chunk_col_shape)
+
+## Записать время фазы с момента since и вернуть «сейчас» (начало следующей фазы).
+func _stat_phase(phase: String, since: int) -> int:
+	var now := Time.get_ticks_usec()
+	gen_stats.add_time(phase, now - since)
+	return now
+
+## Вызывается через call_deferred из потока: кладёт готовые данные чанка в очередь.
+func _enqueue_chunk(epoch: int, pos_of_chunk: Vector2, mesh_data: ArrayMesh, chunk_objects: Array, terrain_data: Dictionary, col_shape: Shape3D = null) -> void:
+	if epoch != _epoch:
+		return
+	_chunk_spawn_queue.push_back({
+		"pos":       pos_of_chunk,
+		"mesh":      mesh_data,
+		"objects":   chunk_objects,
+		"terrain":   terrain_data,
+		"col_shape": col_shape,
+	})
+
+## Общий цилиндр для ствола: размеры округляются (радиус до 0.1 м, высота до 0.5 м), чтобы вместо
+## сотен одинаковых ресурсов было несколько штук. Вызывать только из основного потока.
+func _get_trunk_shape(trunk_radius: float, height: float) -> CylinderShape3D:
+	var key := Vector2i(maxi(1, roundi(trunk_radius * 10.0)), maxi(1, roundi(height * 2.0)))
+	var shape := _trunk_shape_cache.get(key) as CylinderShape3D
+	if shape == null:
+		shape = CylinderShape3D.new()
+		shape.radius = key.x * 0.1
+		shape.height = key.y * 0.5
+		_trunk_shape_cache[key] = shape
+	return shape
+
+func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : Array = [], terrain_data : Dictionary = {}, col_shape: Shape3D = null) -> MeshInstance3D:
+	var chunk_node := MeshInstance3D.new()
+	chunk_node.mesh = mesh_data
+
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	chunk_node.material_override = mat
+
+	# Статическая физическая коллизия рельефа чанка (создана в фоне)
+	if col_shape:
+		var static_body := StaticBody3D.new()
+		static_body.collision_layer = 1
+		static_body.collision_mask = 0
+		var collision_shape := CollisionShape3D.new()
+		collision_shape.shape = col_shape
+		static_body.add_child(collision_shape)
+		chunk_node.add_child(static_body)
+
+	# Коллизия стволов деревьев (отдельный StaticBody3D, слой 1). Высота цилиндра — по AABB меша
+	# * масштаб (считается в потоке), над кроной стены нет.
+	#
+	# TODO (производительность, СНАЧАЛА ЗАМЕРИТЬ: число стволов на чанк и время этого блока в spawn_chunk):
+	# [3] Не создавать ноды CollisionShape3D, а добавлять шейпы прямо в физический сервер:
+	#     body = PhysicsServer3D.body_create(); body_set_mode(STATIC); body_set_space(get_world_3d().space);
+	#     body_add_shape(body, shape.get_rid(), Transform3D(Basis.IDENTITY, pos)); слой/маску задать через
+	#     body_set_collision_layer/mask. RID тела хранить на чанке и освобождать (PhysicsServer3D.free_rid)
+	#     при выгрузке чанка/в free_chunks — иначе утечка. Убирает сотни узлов на чанк.
+	# [4] Держать коллизию стволов только у чанков рядом с игроком и врагами (радиус 2-3 чанка):
+	#     дальше блок не создавать/удалять, при приближении создавать порциями (как grass_uploads_per_frame).
+	#     Данные "trunks"/"trunk_heights" уже лежат в chunk_objects — их надо сохранить на чанке для
+	#     отложенного создания. Самый большой выигрыш на больших мирах; не забыть про врагов вдали от игрока.
+	var trunk_body: StaticBody3D = null
+	var t_trunks := Time.get_ticks_usec()
+	for entry: Dictionary in chunk_objects:
+		var trunk_list: Array = entry.get("trunks", [])
+		var trunk_heights: PackedFloat32Array = entry.get("trunk_heights", PackedFloat32Array())
+		for ti in trunk_list.size():
+			var trunk: Vector4 = trunk_list[ti]
+			if trunk_body == null:
+				trunk_body = StaticBody3D.new()
+				trunk_body.collision_layer = 1
+				trunk_body.collision_mask = 0
+				trunk_body.set_meta(WorldSpawner.TRUNK_BODY_META, true)
+				chunk_node.add_child(trunk_body)
+			var cyl := _get_trunk_shape(trunk.w, trunk_heights[ti])
+			var shape_node := CollisionShape3D.new()
+			shape_node.shape = cyl
+			trunk_body.add_child(shape_node)
+			shape_node.position = Vector3(trunk.x, trunk.y, trunk.z)
+	gen_stats.add_time("стволы (коллизия)", Time.get_ticks_usec() - t_trunks)
+
+	# Объекты: MultiMesh полностью собран в потоке, здесь только связываем с MultiMeshInstance3D.
+	for entry: Dictionary in chunk_objects:
+		var mm : MultiMesh = entry.get("multimesh", null)
+		if mm == null:
+			continue
+		var mm_inst := MultiMeshInstance3D.new()
+		mm_inst.multimesh = mm
+		# Для ветра деревьев (tree.gdshader): волна считается от старта, не от нуля сцены.
+		mm_inst.set_instance_shader_parameter(SCENE_TO_START, scene_to_start())
+		chunk_node.add_child(mm_inst)
+
+	# Трава: MultiMesh уже собран в потоке; очередь нужна, чтобы ImageTexture.create_from_image()
+	# распределялся по кадрам без единовременного лока GPU.
+	if enable_grass and not terrain_data.is_empty():
+		var chunk_world_size := chunk_size * cell_size
+
+		_grass_upload_queue.push_back({
+			"chunk_node":       chunk_node,
+			"terrain_img":      terrain_data["image"],
+			"min_h":            terrain_data["min_height"],
+			"max_h":            terrain_data["max_height"],
+			"chunk_world_size": chunk_world_size,
+			"grass_multimesh":  terrain_data["multimesh"],
+			"base_mat":         grass_builder.material,
+			"chunk_world_pos":  _chunk_origin(pos_of_chunk),
+		})
+
+	world.add_child(chunk_node)
+
+	chunk_node.position = Vector3(
+		pos_of_chunk.x * chunk_size * cell_size,
+		0,
+		pos_of_chunk.y * chunk_size * cell_size
+	)
+	return chunk_node
+
+## Угол чанка относительно точки старта (для маски высот травы в шейдере; от переноса не зависит).
+func _chunk_origin(pos_of_chunk: Vector2) -> Vector2:
+	return pos_of_chunk * float(chunk_size) * cell_size - start_point
+
+## Параметр шейдеров травы и деревьев: позиция в сцене + он = позиция от точки старта.
+const SCENE_TO_START := &"scene_to_start"
+
+## Сдвиг сцены к координатам от старта: локальная точка мира p стоит в сцене в p + world.global_position,
+## а от старта она p - start_point. До переносов начала координат — ноль.
+func scene_to_start() -> Vector2:
+	return -Vector2(world.global_position.x, world.global_position.z) - start_point
+
+## После переноса начала координат: новый сдвиг всем загруженным чанкам — траве (материал свой у каждого
+## чанка) и объектам (параметр узла). Переносы редки, обход всех чанков дёшев.
+func update_scene_to_start() -> void:
+	var v := scene_to_start()
+	for ch: Node in world.get_children():
+		if not ch is MeshInstance3D:
+			continue
+		for sub: Node in ch.get_children():
+			var mm := sub as MultiMeshInstance3D
+			if mm == null:
+				continue
+			var sm := mm.material_override as ShaderMaterial
+			if sm != null:
+				sm.set_shader_parameter(SCENE_TO_START, v)
+			else:
+				mm.set_instance_shader_parameter(SCENE_TO_START, v)
+
+func _upload_grass_chunk(entry: Dictionary) -> void:
+	# Нода могла быть удалена (очистка, телепорт, выгрузка при быстром движении), пока трава ждала
+	# в очереди. Проверяем до присваивания в типизированную переменную: присвоение удалённого
+	# объекта — ошибка скрипта (в игре из редактора отладчик останавливает игру).
+	var raw : Variant = entry["chunk_node"]
+	if not is_instance_valid(raw) or (raw as Node).is_queued_for_deletion():
+		return
+	var chunk_node : MeshInstance3D = raw
+
+	var terrain_img      : Image          = entry["terrain_img"]
+	var min_h            : float          = entry["min_h"]
+	var max_h            : float          = entry["max_h"]
+	var chunk_world_size : float          = entry["chunk_world_size"]
+	var grass_mm         : MultiMesh      = entry["grass_multimesh"]
+	var base_mat         : ShaderMaterial = entry["base_mat"]
+	var chunk_world_pos  : Vector2        = entry["chunk_world_pos"]
+
+	var grass_mm_inst := MultiMeshInstance3D.new()
+	# MultiMesh уже полностью собран в фоновом потоке — присваиваем мгновенно.
+	grass_mm_inst.multimesh = grass_mm
+
+	# AABB: Y по фактическим высотам, X/Z с запасом на jitter и scale_rnd
+	var margin_below := 1.0
+	var margin_above := 2.0
+	var margin_xz    := 2.0
+	grass_mm_inst.custom_aabb = AABB(
+		Vector3(-margin_xz, min_h - margin_below, -margin_xz),
+		Vector3(
+			chunk_world_size + margin_xz * 2.0,
+			(max_h + margin_above) - (min_h - margin_below),
+			chunk_world_size + margin_xz * 2.0
+		)
+	)
+
+	# LOD отсечение
+	if grass_lod_distance > 0.0:
+		grass_mm_inst.visibility_range_end = grass_lod_distance
+		grass_mm_inst.visibility_range_end_margin = 5.0
+
+	if base_mat != null:
+		var mat_inst := base_mat.duplicate() as ShaderMaterial
+		var tex := ImageTexture.create_from_image(terrain_img)
+		mat_inst.set_shader_parameter("terrain_data", tex)
+		mat_inst.set_shader_parameter("chunk_size_world", chunk_world_size)
+		mat_inst.set_shader_parameter("chunk_world_pos", chunk_world_pos)
+		mat_inst.set_shader_parameter(SCENE_TO_START, scene_to_start())
+		grass_mm_inst.material_override = mat_inst
+
+	chunk_node.add_child(grass_mm_inst)

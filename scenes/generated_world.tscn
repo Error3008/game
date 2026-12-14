@@ -16,28 +16,9 @@
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_sbtk6"]
 frequency = 0.015
 
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_1p3tc"]
-seed = 1
-fractal_octaves = 4
-
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_0ppdd"]
 fractal_type = 2
 fractal_octaves = 3
-
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_iyuu1"]
-seed = 2
-
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_up1v1"]
-seed = 3
-
-[sub_resource type="FastNoiseLite" id="FastNoiseLite_1el6v"]
-seed = 4
-frequency = 0.0075
-fractal_octaves = 2
-
-[sub_resource type="Curve" id="Curve_sbtk6"]
-_data = [Vector2(0, 0), 0.0, 0.0, 0, 0, Vector2(1, 1), 0.0, 0.0, 0, 0]
-point_count = 2
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_t7ybp"]
 seed = 5
@@ -94,29 +75,27 @@ sky_material = ExtResource("4_sbtk6")
 [sub_resource type="Environment" id="Environment_3sdm7"]
 background_mode = 2
 sky = SubResource("Sky_qm1vd")
+fog_enabled = true
+fog_light_color = Color(0.52892876, 0.5641504, 0.61893994, 1)
+fog_sun_scatter = 1.0
+fog_density = 0.0003
+fog_aerial_perspective = 1.0
+fog_sky_affect = 0.0
 
 [node name="main" type="Node3D" unique_id=2102306912]
 
 [node name="ChunkContainer" type="Node3D" parent="." unique_id=65613155]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -73000, 0, -10000)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -38435, 0, -28904)
 script = ExtResource("1_t7ybp")
-maps_terrain_model = 2
 config = ExtResource("7_wcfg")
-generate_point = Vector2(73000, 10000)
 generate_radius = 10
 micro_noise = SubResource("FastNoiseLite_sbtk6")
-base_noise = SubResource("FastNoiseLite_1p3tc")
 mountain_ridge_noise = SubResource("FastNoiseLite_0ppdd")
 start_on_peak = true
-forest_noise_size = 8000.0
-plains_gen_noise = SubResource("FastNoiseLite_iyuu1")
-hills_spawn_noise = SubResource("FastNoiseLite_up1v1")
-hills_threshold = 0.5
-hills_gen_noise = SubResource("FastNoiseLite_1el6v")
-hills_amplitude = 1.0
-hills_inland_curve = SubResource("Curve_sbtk6")
 forest_noise = SubResource("FastNoiseLite_t7ybp")
+forest_noise_size = 8000.0
 spawnable_items = Array[ExtResource("2_3sdm7")]([SubResource("Resource_32o2n"), SubResource("Resource_g0kbi"), SubResource("Resource_8ijca")])
+spawn_enemies = false
 grass_mesh = ExtResource("4_gqyw6")
 grass_material = ExtResource("5_3sdm7")
 
@@ -126,7 +105,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 45.85924, 0)
 [node name="World" type="Node3D" parent="." unique_id=1109286314]
 
 [node name="TimeOfDayManager" type="Node3D" parent="World" unique_id=2128958578]
-transform = Transform3D(1, 0, 0, 0, 0.8183188, 0.5747637, 0, -0.5747637, 0.8183188, 0, 0, 0)
+transform = Transform3D(1, 0, 0, 0, 0.21057785, 0.97757655, 0, -0.97757655, 0.21057785, 0, 0, 0)
 script = ExtResource("3_1el6v")
 sky_material = ExtResource("4_sbtk6")
 top_gradient = SubResource("Gradient_os1fl")

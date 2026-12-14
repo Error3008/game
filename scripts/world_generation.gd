@@ -177,28 +177,18 @@ extends Node3D
 ## 1 = максимально плавно, 2-3 = быстрее появление мира.
 @export var spawn_chunks_per_frame : int = 2
 
-var current_coords: Array
-
-var task_id: int = -1
-var cancel_generation: bool = false
+## Загрузка чанков (потоки, очереди, порционный спавн); создаётся в _ready, настройки копирует _configure_streamer().
+var streamer : ChunkStreamer = null
+## Дальний рельеф до ~10 км (этап 3.2): плитки без коллизии; только в игре и с окном.
+const FarTerrain := preload("res://scripts/world/far_terrain.gd")
+@export var enable_far_terrain : bool = true
+var far_terrain : FarTerrain = null
 ## Расстановка объектов; собирается в prepare_generation() до старта потоков, потоки только читают.
 var object_scatter : ObjectScatter = null
 ## Рельеф чанка (сетка, меш, коллизия) и трава; собираются в prepare_generation(), потоки только читают.
 var chunk_builder : ChunkBuilder = null
 var grass_builder : GrassBuilder = null
 
-# Очередь отложенной загрузки травы: каждый элемент — словарь с данными одного чанка.
-# Обрабатывается по grass_uploads_per_frame элементов за кадр в _process(),
-# чтобы связывание нод и создание текстур происходило плавно.
-var _grass_upload_queue : Array[Dictionary] = []
-
-# Очередь отложенного добавления чанков геометрии в сцену.
-# Заполняется из фоновых потоков через _enqueue_chunk (call_deferred).
-# Обрабатывается по spawn_chunks_per_frame штук за кадр в _process().
-var _chunk_spawn_queue : Array[Dictionary] = []
-
-# task_id генерации, которую нужно дождаться перед очисткой (неблокирующий polling).
-# -1 = нет ожидающей задачи.
 ## Замер генерации (этап 0 roadmap мира): сводка в консоль, когда игрок поставлен на землю.
 @export var print_gen_stats : bool = true
 var gen_stats := WorldGenStats.new()
@@ -215,14 +205,10 @@ var _cfg : WorldConfig = null
 ## Выборка рельефа (высота, веса, цвет); собирается из полей инспектора в _build_sampler().
 var _sampler : TerrainSampler = null
 var _gen_player_placed : bool = false
-# Общие CylinderShape3D для стволов: ключ = Vector2i(радиус в 0.1 м, высота в 0.5 м). Только основной поток.
-var _trunk_shape_cache : Dictionary = {}
 var _enemies_pending : bool = false
 ## Посадка игрока и временный спавн врагов; создаётся в _ready, настройки копирует _configure_spawner().
 var spawner : WorldSpawner = null
 
-var _pending_clear_task_id : int = -1
-var _waiting_to_clear : bool = false
 ## Поток кнопок карт (get_map_image, get_world_maps): карты строятся в фоне, редактор не замирает.
 var _map_thread : Thread = null
 ## Точка старта (считается в _apply_config).
@@ -230,6 +216,7 @@ var _start : Vector2 = Vector2.ZERO
 
 func _ready() -> void:
 	_configure_spawner()
+	_configure_streamer()
 	if not Engine.is_editor_hint():
 		var overlay := DebugStatsOverlay.new()
 		overlay.world = self
@@ -240,60 +227,31 @@ func _ready() -> void:
 
 ## Узел мира уходит из дерева (выход из игры, смена сцены): дожидаемся рабочих потоков,
 ## иначе они обращаются к уже удалённому узлу и игра падает. Незапущенные чанки сразу выходят
-## по cancel_generation, так что ждём только те, что уже считаются (десятки мс).
+## по флагу отмены, так что ждём только те, что уже считаются (десятки мс).
 func _exit_tree() -> void:
-	cancel_generation = true
 	if _map_thread != null:
 		_map_thread.wait_to_finish()
 		_map_thread = null
-	for id: int in [task_id, _pending_clear_task_id]:
-		if id != -1:
-			WorkerThreadPool.wait_for_group_task_completion(id)
-	task_id = -1
-	_pending_clear_task_id = -1
-	_waiting_to_clear = false
+	if streamer != null:
+		streamer.wait_all()
+	if far_terrain != null:
+		far_terrain.wait_all()
 
 func _process(_delta: float) -> void:
-	# --- Неблокирующее ожидание завершения старой генерации перед очисткой ---
-	# Вместо wait_for_group_task_completion (полный фриз) проверяем готовность
-	# каждый кадр. Как только старые потоки финишировали — чистим сцену и стартуем заново.
-	if _waiting_to_clear and _pending_clear_task_id != -1:
-		if WorkerThreadPool.is_group_task_completed(_pending_clear_task_id):
-			_pending_clear_task_id = -1
-			_waiting_to_clear = false
-			_do_clear_chunks()
-			_do_start_generation()
-		return  # Пока ждём — ничего больше не трогаем
+	if streamer.poll_stop():
+		return  # ждём старые потоки перед очисткой — ничего больше не трогаем
 
 	if _gen_measuring:
 		gen_stats.add_frame(_delta)
 	_update_gen_measure()
 
-	# --- Отложенная загрузка травы на GPU (по N чанков за кадр) ---
-	# ImageTexture.create_from_image() вызывается здесь,
-	# а не в spawn_chunk(), чтобы не блокировать фрейм разом для всех чанков.
-	var uploads_done := 0
-	while not _grass_upload_queue.is_empty() and uploads_done < grass_uploads_per_frame:
-		var entry : Dictionary = _grass_upload_queue.pop_front()
-		var t_up := Time.get_ticks_usec()
-		_upload_grass_chunk(entry)
-		gen_stats.add_time("загрузка травы", Time.get_ticks_usec() - t_up)
-		uploads_done += 1
-
-	# --- Отложенный спавн чанков геометрии (по N за кадр) ---
-	# MeshInstance3D и MultiMeshInstance3D добавляются в сцену порционно,
-	# чтобы не создавать пик нагрузки когда весь батч потоков завершается разом.
-	var spawns_done := 0
-	while not _chunk_spawn_queue.is_empty() and spawns_done < spawn_chunks_per_frame:
-		var entry : Dictionary = _chunk_spawn_queue.pop_front()
-		var t_sp := Time.get_ticks_usec()
-		spawn_chunk(entry["pos"], entry["mesh"], entry["objects"], entry["terrain"], entry.get("col_shape", null))
-		gen_stats.add_time("spawn_chunk", Time.get_ticks_usec() - t_sp)
-		spawns_done += 1
+	_follow_player()
+	streamer.process_queues()
+	if far_terrain != null:
+		far_terrain.process()
 
 	# --- Простой спавн врагов: когда все чанки появились (коллайдеры уже есть) ---
-	if _enemies_pending and task_id != -1 and _chunk_spawn_queue.is_empty() \
-			and WorkerThreadPool.is_group_task_completed(task_id):
+	if _enemies_pending and streamer.chunks_in_scene():
 		_enemies_pending = false
 		# Ждём физический шаг: только что добавленные коллайдеры чанков могут стать видны лучам не сразу.
 		await get_tree().physics_frame
@@ -306,33 +264,90 @@ func _process(_delta: float) -> void:
 		gen_stats.mark("игрок на земле, враги")
 		_gen_player_placed = true
 
+## Центр загрузки — чанк игрока (после того как игрок поставлен; до этого — стартовый круг).
+## Враги-заглушка, под которыми чанк выгружен, замирают (иначе провалятся), и оживают, когда он снова загружен.
+func _follow_player() -> void:
+	if Engine.is_editor_hint() or not _gen_player_placed:
+		return
+	var player := get_tree().get_first_node_in_group("player") as Node3D
+	if player != null:
+		_rebase_origin(player)
+		streamer.set_center(_chunk_under(player))
+		if far_terrain != null:
+			var local := to_local(player.global_position)
+			far_terrain.set_center(Vector2(local.x, local.z), player.global_position)
+	for e: Node in spawner.enemies:
+		var enemy := e as Node3D
+		if enemy == null or not is_instance_valid(enemy):
+			continue
+		var on_ground := streamer.is_loaded(_chunk_under(enemy))
+		enemy.process_mode = Node.PROCESS_MODE_INHERIT if on_ground else Node.PROCESS_MODE_DISABLED
+
+## Перенос начала координат (3.4): когда игрок отходит от нуля сцены дальше этого, мир и игрок
+## сдвигаются обратно к нулю — иначе точность float падает (на 28 км дрожит меч).
+const REBASE_DISTANCE_M := 4000.0
+## Сдвиг кратен этому шагу (круглые числа в позициях; сама генерация от сдвига не зависит).
+const REBASE_STEP_M := 1024.0
+## Группа узлов, которые держат точки в координатах сцены сами (след меча): им зовётся shift_origin(offset).
+const ORIGIN_SHIFT_GROUP := &"origin_shift"
+## Сколько раз переносили начало координат (для панели F3).
+var rebase_count : int = 0
+
+## Если игрок дальше REBASE_DISTANCE_M от нуля сцены — переносим всё на кратное REBASE_STEP_M.
+## Двигаются: мир (чанки, коллизии, даль, враги — его дети), игрок (камера — его дочерний узел)
+## и группа ORIGIN_SHIFT_GROUP. Генерация считается в локальных координатах мира — не меняется.
+func _rebase_origin(player: Node3D) -> void:
+	var p := player.global_position
+	if Vector2(p.x, p.z).length() < REBASE_DISTANCE_M:
+		return
+	var offset := Vector3(-snappedf(p.x, REBASE_STEP_M), 0.0, -snappedf(p.z, REBASE_STEP_M))
+	global_position += offset
+	player.global_position += offset
+	get_tree().call_group(ORIGIN_SHIFT_GROUP, "shift_origin", offset)
+	streamer.update_scene_to_start()  # ветер и маска травы в шейдерах считают от старта
+	rebase_count += 1
+	print("Перенос начала координат №%d: сдвиг (%.0f, %.0f) м" % [rebase_count, offset.x, offset.z])
+
+## Чанк под узлом (по его мировой позиции).
+func _chunk_under(node: Node3D) -> Vector2i:
+	var local := to_local(node.global_position)
+	return get_chunk_coords(Vector2(local.x, local.z))
+
 ## Отметки замера и сводка: когда потоки закончили и когда догрузилась вся трава.
 func _update_gen_measure() -> void:
 	if not _gen_measuring:
 		return
-	if not _gen_threads_marked and task_id != -1 and WorkerThreadPool.is_group_task_completed(task_id):
+	if not _gen_threads_marked and streamer.threads_done():
 		_gen_threads_marked = true
 		gen_stats.mark("потоки закончили")
-	if _gen_player_placed and _grass_upload_queue.is_empty():
+	if _gen_player_placed and streamer.grass_queue_size() == 0:
 		_gen_measuring = false
 		gen_stats.mark("трава загружена (конец)")
 		gen_stats.add_count("узлов в сцене", int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)))
 		gen_stats.add_count("память, МБ", int(Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0))
 		gen_stats.add_count("видеопамять, МБ", int(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0))
 		if print_gen_stats:
-			gen_stats.print_summary("%d чанков, радиус %d" % [current_coords.size(), generate_radius])
+			gen_stats.print_summary("%d чанков, радиус %d" % [streamer.coords.size(), generate_radius])
 
-## Общий цилиндр для ствола: размеры округляются (радиус до 0.1 м, высота до 0.5 м), чтобы вместо
-## сотен одинаковых ресурсов было несколько штук. Вызывать только из основного потока.
-func _get_trunk_shape(radius: float, height: float) -> CylinderShape3D:
-	var key := Vector2i(maxi(1, roundi(radius * 10.0)), maxi(1, roundi(height * 2.0)))
-	var shape := _trunk_shape_cache.get(key) as CylinderShape3D
-	if shape == null:
-		shape = CylinderShape3D.new()
-		shape.radius = key.x * 0.1
-		shape.height = key.y * 0.5
-		_trunk_shape_cache[key] = shape
-	return shape
+## Создаёт загрузчик чанков (если нет) и копирует в него сборщики и настройки из инспектора.
+func _configure_streamer() -> void:
+	if streamer == null:
+		streamer = ChunkStreamer.new()
+		streamer.world = self
+	streamer.chunk_builder = chunk_builder
+	streamer.object_scatter = object_scatter
+	streamer.grass_builder = grass_builder
+	streamer.gen_stats = gen_stats
+	streamer.chunk_size = chunk_size
+	streamer.cell_size = cell_size
+	streamer.objects_seed = objects_seed
+	streamer.enable_grass = enable_grass
+	streamer.render_enabled = _render_enabled
+	streamer.grass_lod_distance = grass_lod_distance
+	streamer.grass_uploads_per_frame = grass_uploads_per_frame
+	streamer.spawn_chunks_per_frame = spawn_chunks_per_frame
+	streamer.start_point = _start
+	streamer.radius = generate_radius
 
 ## Создаёт спавнер (если нет) и копирует в него настройки из инспектора.
 func _configure_spawner() -> void:
@@ -353,56 +368,10 @@ func _spawn_enemies_around_player() -> void:
 	var chunk_world_size := chunk_size * cell_size
 	var min_c := Vector2(INF, INF)
 	var max_c := Vector2(-INF, -INF)
-	for c: Vector2 in current_coords:
+	for c: Vector2 in streamer.coords:
 		min_c = min_c.min(c)
 		max_c = max_c.max(c)
 	spawner.spawn_enemies(min_c * chunk_world_size, (max_c + Vector2.ONE) * chunk_world_size)
-
-func _upload_grass_chunk(entry: Dictionary) -> void:
-	var chunk_node : MeshInstance3D = entry["chunk_node"]
-	# Нода могла быть удалена если был вызов clear во время ожидания
-	if not is_instance_valid(chunk_node) or chunk_node.is_queued_for_deletion():
-		return
-	
-	var terrain_img      : Image          = entry["terrain_img"]
-	var min_h            : float          = entry["min_h"]
-	var max_h            : float          = entry["max_h"]
-	var chunk_world_size : float          = entry["chunk_world_size"]
-	var grass_mm         : MultiMesh      = entry["grass_multimesh"]
-	var base_mat         : ShaderMaterial = entry["base_mat"]
-	var chunk_world_pos  : Vector2        = entry["chunk_world_pos"]
-	
-	var grass_mm_inst := MultiMeshInstance3D.new()
-	# MultiMesh геометрия уже полностью собрана в фоновом потоке — присваиваем мгновенно!
-	grass_mm_inst.multimesh = grass_mm
-	
-	# AABB: Y по фактическим высотам, X/Z с запасом на jitter и scale_rnd
-	var margin_below := 1.0
-	var margin_above := 2.0
-	var margin_xz    := 2.0
-	grass_mm_inst.custom_aabb = AABB(
-		Vector3(-margin_xz, min_h - margin_below, -margin_xz),
-		Vector3(
-			chunk_world_size + margin_xz * 2.0,
-			(max_h + margin_above) - (min_h - margin_below),
-			chunk_world_size + margin_xz * 2.0
-		)
-	)
-	
-	# LOD отсечение
-	if grass_lod_distance > 0.0:
-		grass_mm_inst.visibility_range_end = grass_lod_distance
-		grass_mm_inst.visibility_range_end_margin = 5.0
-	
-	if base_mat != null:
-		var mat_inst := base_mat.duplicate() as ShaderMaterial
-		var tex := ImageTexture.create_from_image(terrain_img)
-		mat_inst.set_shader_parameter("terrain_data", tex)
-		mat_inst.set_shader_parameter("chunk_size_world", chunk_world_size)
-		mat_inst.set_shader_parameter("chunk_world_pos", chunk_world_pos)
-		grass_mm_inst.material_override = mat_inst
-	
-	chunk_node.add_child(grass_mm_inst)
 
 ## Переносит настройки рельефа из инспектора в новый TerrainSampler.
 ## Копирует WorldConfig в рабочие поля генератора и пересобирает выборку рельефа.
@@ -611,65 +580,27 @@ func _render_world_maps(out_dir: String) -> PackedStringArray:
 				push_error("Карта %s не сохранена: %s" % [path, error_string(err)])
 	return saved
 
-func get_chunk_coords_in_radius(center: Vector2, radius: int) -> Array[Vector2]:
-	var chunks: Array[Vector2] = []
-	var radius_squared = radius * radius
-
-	for x in range(-radius, radius + 1):
-		for y in range(-radius, radius + 1):
-			if x * x + y * y <= radius_squared:
-				chunks.append(center + Vector2(x, y))
-
-	chunks.sort_custom(func(a, b): 
-		return center.distance_squared_to(a) < center.distance_squared_to(b)
-	)
-
-	return chunks
-
 func clear_generated_chunks():
-	# Сигнализируем потокам остановиться
-	cancel_generation = true
-	# Сбрасываем очереди — данные от старой генерации больше не нужны
-	_grass_upload_queue.clear()
-	_chunk_spawn_queue.clear()
-	
-	if task_id != -1:
-		if WorkerThreadPool.is_group_task_completed(task_id):
-			# Потоки уже завершились — чистим немедленно
-			task_id = -1
-			_do_clear_chunks()
-		else:
-			# Потоки ещё работают — запоминаем id и ждём в _process без блокировки
-			_pending_clear_task_id = task_id
-			task_id = -1
-			_waiting_to_clear = true
-	else:
-		_do_clear_chunks()
+	_configure_streamer()
+	# Потоки останавливаются по флагу; чистим сразу или (если ещё считают) когда закончат, без фриза.
+	streamer.stop(_do_clear_chunks)
 
 func _do_clear_chunks() -> void:
 	if spawner != null:
 		spawner.free_enemies()
 	# Фактическое удаление чанков — вызывается только когда потоки точно завершены
-	var removed := 0
-	for child in get_children():
-		if child is MeshInstance3D:
-			child.free()
-			removed += 1
-	print("Cleared generated chunks: ", removed)
+	print("Cleared generated chunks: ", streamer.free_chunks())
+	if far_terrain != null:
+		far_terrain.wait_all()
+		far_terrain.free_tiles()
 
 func generate_chunks():
 	prepare_generation()
-	# Сначала очищаем старые чанки (возможно асинхронно), потом стартуем
-	if task_id != -1:
-		# Старая генерация ещё идёт — откладываем, _process запустит после завершения
-		cancel_generation = true
-		_grass_upload_queue.clear()
-		_pending_clear_task_id = task_id
-		task_id = -1
-		_waiting_to_clear = true
-	else:
+	_configure_streamer()
+	# Сначала очищаем старые чанки (возможно, после остановки старых потоков), потом стартуем
+	streamer.stop(func() -> void:
 		_do_clear_chunks()
-		_do_start_generation()
+		_do_start_generation())
 
 ## Подготовка к генерации в основном потоке: список объектов, ресурсы травы, запекание кривых.
 ## Вызывается из generate_chunks(); тесты вызывают её сами, чтобы считать данные чанков без сцены.
@@ -685,177 +616,58 @@ func prepare_generation() -> void:
 
 func _do_start_generation() -> void:
 	var start := start_point()
-	var pos_of_chunk := get_chunk_coords(start)
-	current_coords = get_chunk_coords_in_radius(pos_of_chunk, generate_radius)
 	global_position = Vector3(-start.x, 0, -start.y)
-	
-	cancel_generation = false
+	_start_ring(start)
+	if enable_far_terrain and _render_enabled and not Engine.is_editor_hint():
+		if far_terrain == null:
+			far_terrain = FarTerrain.new()
+			far_terrain.world = self
+			far_terrain.max_tasks = maxi(1, floori(OS.get_processor_count() * 0.5))
+		far_terrain.sampler = _sampler
+		far_terrain.hole_radius = (generate_radius - 1.5) * chunk_size * cell_size
+
+## Загрузка ближнего кольца с нуля вокруг точки point (локальные координаты мира, м): замер,
+## затем посадка игрока и враги (в _process), после посадки — дальний рельеф (_follow_player).
+func _start_ring(point: Vector2) -> void:
 	gen_stats.start()
 	_gen_measuring = true
 	_gen_threads_marked = false
 	_gen_player_placed = false
-	task_id = WorkerThreadPool.add_group_task(generate_single_chunk, current_coords.size())
+	_configure_streamer()
+	streamer.start(get_chunk_coords(point))
 	_enemies_pending = true
 
-func generate_single_chunk(index : int):
-	if cancel_generation:
+## Отладочный телепорт (T/Y на панели замера): игрок переносится в точку point (локальные координаты мира, м),
+## ближнее кольцо и даль строятся заново вокруг неё. Мир не сдвигается — игрок правда далеко
+## от нуля сцены (проверка точности, этап 3.4).
+func teleport_to(point: Vector2) -> void:
+	if Engine.is_editor_hint() or _sampler == null:
 		return
+	var player := get_tree().get_first_node_in_group("player") as Node3D
+	if player == null:
+		return
+	spawner.hold_player()
+	var h := maxf(_sampler.height_m(point), water_level)
+	player.global_position = to_global(Vector3(point.x, h + 2.0, point.y))
+	if player is CharacterBody3D:
+		(player as CharacterBody3D).velocity = Vector3.ZERO
+	_rebase_origin(player)  # на новом месте числа снова малы
+	print("Телепорт: (%.0f, %.0f), %.1f км от старта" % [point.x, point.y, point.distance_to(_start) / 1000.0])
+	_configure_streamer()
+	streamer.stop(func() -> void:
+		_do_clear_chunks()
+		_start_ring(point))
 
-	var c : Vector2 = current_coords[index]
-	var t_chunk := Time.get_ticks_usec()
-	var t_phase := t_chunk
-
-	# --- Кэш высот и цветов (grid_size × grid_size = (chunk_size+1)²) ---
-	var grid_size := chunk_size + 1
-	var grid := chunk_builder.grid(c)
-	var heights : Array[float] = grid["heights"]
-	var raw_h   : Array[float] = grid["raw_h"]
-	t_phase = _stat_phase("высоты", t_phase)
-
-	var built := chunk_builder.build_mesh(grid)
-	var chunk_mesh : ArrayMesh = built["mesh"]
-	var chunk_col_shape : ConcavePolygonShape3D = built["collision"]
-	t_phase = _stat_phase("сетка+коллизия", t_phase)
-
-	var grid_data := object_scatter.scatter(c)
-	var chunk_objects : Array = grid_data["objects"]
-	var grass_obstacles : Array = grid_data["grass_obstacles"]
-	t_phase = _stat_phase("объекты", t_phase)
-	for entry: Dictionary in chunk_objects:
-		gen_stats.add_count("объектов (деревья и пр.)", (entry["transforms"] as Array).size())
-		gen_stats.add_count("стволов с коллизией", (entry.get("trunks", []) as Array).size())
-
-	var terrain_data : Dictionary = {}
-	if enable_grass and _render_enabled:
-		# Передаём уже построенные кэши — grass_builder.terrain_image
-		# больше не вызывает шумы повторно для тех же точек.
-		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h, grid["bare"], grid_size)
-		t_phase = _stat_phase("текстура травы", t_phase)
-		var chunk_seed := WorldHash.cell_hash(int(c.x), int(c.y), objects_seed)
-		terrain_data["multimesh"] = grass_builder.build_multimesh(chunk_seed)
-		t_phase = _stat_phase("травинки", t_phase)
-		gen_stats.add_count("травинок", (terrain_data["multimesh"] as MultiMesh).instance_count)
-	gen_stats.add_time("чанк в потоке всего", Time.get_ticks_usec() - t_chunk)
-	gen_stats.add_count("чанков", 1)
-
-	# Передаём данные в главный поток через очередь — _process контролирует темп.
-	call_deferred("_enqueue_chunk", c, chunk_mesh, chunk_objects, terrain_data, chunk_col_shape)
-
-## Записать время фазы с момента since и вернуть «сейчас» (начало следующей фазы).
-func _stat_phase(phase: String, since: int) -> int:
-	var now := Time.get_ticks_usec()
-	gen_stats.add_time(phase, now - since)
-	return now
-
-## Вызывается через call_deferred из фонового потока.
-## Кладёт готовые данные чанка в очередь; _process добавит ноду в сцену в нужный кадр.
-func _enqueue_chunk(pos_of_chunk: Vector2, mesh_data: ArrayMesh, chunk_objects: Array, terrain_data: Dictionary, col_shape: Shape3D = null) -> void:
-	_chunk_spawn_queue.push_back({
-		"pos":       pos_of_chunk,
-		"mesh":      mesh_data,
-		"objects":   chunk_objects,
-		"terrain":   terrain_data,
-		"col_shape": col_shape,
-	})
-
-func spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : Array = [], terrain_data : Dictionary = {}, col_shape: Shape3D = null) -> void:
-	var chunk_node = MeshInstance3D.new()
-	chunk_node.mesh = mesh_data
-	
-	var mat = StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	chunk_node.material_override = mat
-	
-	# Статическая физическая коллизия рельефа чанка (создана в фоне)
-	if col_shape:
-		var static_body := StaticBody3D.new()
-		static_body.collision_layer = 1
-		static_body.collision_mask = 0
-		var collision_shape := CollisionShape3D.new()
-		collision_shape.shape = col_shape
-		static_body.add_child(collision_shape)
-		chunk_node.add_child(static_body)
-	
-	# Коллизия стволов деревьев (отдельный StaticBody3D, слой 1). Высота цилиндра — по AABB меша
-	# * масштаб (считается в потоке), над кроной стены нет.
-	#
-	# TODO (производительность, СНАЧАЛА ЗАМЕРИТЬ: число стволов на чанк и время этого блока в spawn_chunk):
-	# [3] Не создавать ноды CollisionShape3D, а добавлять шейпы прямо в физический сервер:
-	#     body = PhysicsServer3D.body_create(); body_set_mode(STATIC); body_set_space(get_world_3d().space);
-	#     body_add_shape(body, shape.get_rid(), Transform3D(Basis.IDENTITY, pos)); слой/маску задать через
-	#     body_set_collision_layer/mask. RID тела хранить на чанке и освобождать (PhysicsServer3D.free_rid)
-	#     при выгрузке чанка/в _do_clear_chunks — иначе утечка. Убирает сотни узлов на чанк.
-	# [4] Держать коллизию стволов только у чанков рядом с игроком и врагами (радиус 2-3 чанка):
-	#     дальше блок не создавать/удалять, при приближении создавать порциями (как grass_uploads_per_frame).
-	#     Данные "trunks"/"trunk_heights" уже лежат в chunk_objects — их надо сохранить на чанке для
-	#     отложенного создания. Самый большой выигрыш на больших мирах; не забыть про врагов вдали от игрока.
-	var trunk_body: StaticBody3D = null
-	var t_trunks := Time.get_ticks_usec()
-	for entry in chunk_objects:
-		var trunk_list: Array = entry.get("trunks", [])
-		var trunk_heights: PackedFloat32Array = entry.get("trunk_heights", PackedFloat32Array())
-		for ti in trunk_list.size():
-			var trunk: Vector4 = trunk_list[ti]
-			if trunk_body == null:
-				trunk_body = StaticBody3D.new()
-				trunk_body.collision_layer = 1
-				trunk_body.collision_mask = 0
-				trunk_body.set_meta(WorldSpawner.TRUNK_BODY_META, true)
-				chunk_node.add_child(trunk_body)
-			var cyl := _get_trunk_shape(trunk.w, trunk_heights[ti])
-			var shape_node := CollisionShape3D.new()
-			shape_node.shape = cyl
-			trunk_body.add_child(shape_node)
-			shape_node.position = Vector3(trunk.x, trunk.y, trunk.z)
-	gen_stats.add_time("стволы (коллизия)", Time.get_ticks_usec() - t_trunks)
-	
-	# =========================================================================
-	# СПАВН ОБЪЕКТОВ ЧЕРЕЗ MULTIMESH
-	# MultiMesh полностью собран в фоновом потоке generate_single_chunk.
-	# Здесь только связываем ресурс с MultiMeshInstance3D без фризов в кадре.
-	# =========================================================================
-	for entry in chunk_objects:
-		var mm : MultiMesh = entry.get("multimesh", null)
-		if mm == null:
-			continue
-		var mm_inst := MultiMeshInstance3D.new()
-		mm_inst.multimesh = mm
-		chunk_node.add_child(mm_inst)
-	
-	# =========================================================================
-	# СПАВН ТРАВЫ — ОТЛОЖЕННАЯ ЗАГРУЗКА ЧЕРЕЗ ОЧЕРЕДЬ
-	# multimesh травы УЖЕ собран в фоне.
-	# Очередь нужна лишь для того, чтобы ImageTexture.create_from_image()
-	# распределялся по кадрам без единовременного лока GPU.
-	# =========================================================================
-	if enable_grass and not terrain_data.is_empty():
-		var chunk_world_size := chunk_size * cell_size
-		var base_mat : ShaderMaterial = grass_builder.material
-		
-		# Мировая позиция угла чанка (с учётом смещения генератора)
-		var start := start_point()
-		var abs_chunk_x := pos_of_chunk.x * chunk_world_size - start.x
-		var abs_chunk_z := pos_of_chunk.y * chunk_world_size - start.y
-		
-		_grass_upload_queue.push_back({
-			"chunk_node":       chunk_node,
-			"terrain_img":      terrain_data["image"],
-			"min_h":            terrain_data["min_height"],
-			"max_h":            terrain_data["max_height"],
-			"chunk_world_size": chunk_world_size,
-			"grass_multimesh":  terrain_data["multimesh"],
-			"base_mat":         base_mat,
-			"chunk_world_pos":  Vector2(abs_chunk_x, abs_chunk_z),
-		})
-	
-	add_child(chunk_node)
-	
-	chunk_node.position = Vector3(
-		pos_of_chunk.x * chunk_size * cell_size,
-		0,
-		pos_of_chunk.y * chunk_size * cell_size
-	)
+## Случайная точка на суше (выше уровня воды) не ближе min_dist_m от старта; до 50 попыток,
+## иначе последняя проверенная. Локальные координаты мира, м.
+func random_land_point(min_dist_m: float, rng: RandomNumberGenerator) -> Vector2:
+	var size := _cfg.world_size if _cfg != null else 64000.0
+	var p := _start
+	for i in 50:
+		p = Vector2(rng.randf_range(0.0, size), rng.randf_range(0.0, size))
+		if p.distance_to(_start) >= min_dist_m and _sampler.height_m(p) > water_level + 2.0:
+			return p
+	return p
 
 func get_chunk_coords(world_pos: Vector2) -> Vector2i:
 	var chunk_world_size := chunk_size * cell_size

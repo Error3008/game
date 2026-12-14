@@ -29,6 +29,7 @@ func _ready() -> void:
 	if _actor == null:
 		return
 	_actor.attack_phase_changed.connect(_on_phase_changed)
+	add_to_group(&"origin_shift")  # перенос начала координат мира (world_generation.gd)
 	_instance = MeshInstance3D.new()
 	_instance.name = "TrailMesh"
 	_instance.mesh = _mesh
@@ -45,6 +46,13 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_points.clear()
+
+
+## Перенос начала координат: мир и бойцы сдвинулись на offset — точки ленты сдвигаем так же.
+func shift_origin(offset: Vector3) -> void:
+	for p: Dictionary in _points:
+		p["base"] = (p["base"] as Vector3) + offset
+		p["tip"] = (p["tip"] as Vector3) + offset
 
 
 func color_for(telegraph: StringName) -> Color:
