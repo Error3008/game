@@ -41,7 +41,8 @@ extends Resource
 ## Если null — используется шум лесного покрова (forest_noise) по умолчанию.
 ## Если задан — объект спавнится по собственной карте (например, шум валунов на холмах).
 @export var spawn_noise : FastNoiseLite
-@export var spawn_noise_scale : float = 0.001
+## Размер пятна шума в метрах (частота = 1 / размер; частота в самом шуме не используется).
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var spawn_noise_size : float = 100000.0
 @export var spawn_threshold : float = 0.5
 @export var spawn_curve : Curve
 

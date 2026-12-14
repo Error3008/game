@@ -1,0 +1,126 @@
+class_name ChunkBuilder
+extends RefCounted
+## Рельеф чанка: сетка высот и цветов, меш и форма коллизии.
+## Готовится в основном потоке (поля + sampler с запечёнными кривыми), затем grid()/build_mesh()
+## зовут из рабочих потоков — только чтение.
+
+var sampler : TerrainSampler
+var chunk_size : int = 16
+var cell_size : float = 1.0
+var height_scale : float = 100.0
+
+
+## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
+## heights — финальные (h*scale + micro), raw_h — «сырые» (для water_level), colors — цвет вершин.
+## Чистая функция от координат; её же проверяет тест детерминизма.
+func grid(c: Vector2) -> Dictionary:
+	var chunk_world_size := chunk_size * cell_size
+	var chunk_noise_x := chunk_world_size * c.x
+	var chunk_noise_z := chunk_world_size * c.y
+	var grid_size := chunk_size + 1
+	var heights : Array[float] = []
+	var raw_h   : Array[float] = []
+	var colors  : Array[Color] = []
+	heights.resize(grid_size * grid_size)
+	raw_h.resize(grid_size * grid_size)
+	colors.resize(grid_size * grid_size)
+	for xi in range(grid_size):
+		for zi in range(grid_size):
+			var pos := Vector2(chunk_noise_x + xi * cell_size, chunk_noise_z + zi * cell_size)
+			var h   := sampler.height(pos)
+			raw_h[xi * grid_size + zi]   = h
+			heights[xi * grid_size + zi] = h * height_scale + sampler.micro_height(pos)
+			colors[xi * grid_size + zi]  = sampler.color(pos, h)
+	return {"heights": heights, "raw_h": raw_h, "colors": colors}
+
+
+## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.
+## Индексированный меш: (chunk_size+1)² вершин, chunk_size²×6 индексов —
+## прямая сборка PackedArrays + ArrayMesh.add_surface_from_arrays() вместо SurfaceTool.
+func build_mesh(chunk_grid: Dictionary) -> Dictionary:
+	var heights : Array[float] = chunk_grid["heights"]
+	var colors  : Array[Color] = chunk_grid["colors"]
+	var grid_size := chunk_size + 1
+	var vert_count  := grid_size * grid_size
+	var index_count := chunk_size * chunk_size * 6
+
+	var verts         := PackedVector3Array()
+	var vertex_colors := PackedColorArray()
+	var ind_arr       := PackedInt32Array()
+	# Накопитель ненормированных нормалей — суммируем со всех треугольников
+	var normals_accum : Array[Vector3] = []
+
+	verts.resize(vert_count)
+	vertex_colors.resize(vert_count)
+	ind_arr.resize(index_count)
+	normals_accum.resize(vert_count)
+
+	for i in range(vert_count):
+		normals_accum[i] = Vector3.ZERO
+
+	# Заполняем позиции и цвета вершин
+	for xi in range(grid_size):
+		for zi in range(grid_size):
+			var i := xi * grid_size + zi
+			verts[i]         = Vector3(xi * cell_size, heights[i], zi * cell_size)
+			vertex_colors[i] = colors[i]
+
+	# Строим индексы и накапливаем взвешенные нормали
+	var ind_idx := 0
+	for x in range(chunk_size):
+		for z in range(chunk_size):
+			var i00 := x       * grid_size + z
+			var i01 := x       * grid_size + (z + 1)
+			var i10 := (x + 1) * grid_size + z
+			var i11 := (x + 1) * grid_size + (z + 1)
+
+			var p00 := verts[i00]
+			var p01 := verts[i01]
+			var p10 := verts[i10]
+			var p11 := verts[i11]
+
+			# Треугольник 1: i00 → i10 → i01
+			var n1 := (p01 - p00).cross(p10 - p00)
+			normals_accum[i00] += n1
+			normals_accum[i10] += n1
+			normals_accum[i01] += n1
+			ind_arr[ind_idx]     = i00
+			ind_arr[ind_idx + 1] = i10
+			ind_arr[ind_idx + 2] = i01
+
+			# Треугольник 2: i10 → i11 → i01
+			var n2 := (p01 - p10).cross(p11 - p10)
+			normals_accum[i10] += n2
+			normals_accum[i11] += n2
+			normals_accum[i01] += n2
+			ind_arr[ind_idx + 3] = i10
+			ind_arr[ind_idx + 4] = i11
+			ind_arr[ind_idx + 5] = i01
+
+			ind_idx += 6
+
+	# Нормализуем накопленные нормали
+	var normals_packed := PackedVector3Array()
+	normals_packed.resize(vert_count)
+	for i in range(vert_count):
+		normals_packed[i] = normals_accum[i].normalized()
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals_packed
+	arrays[Mesh.ARRAY_COLOR]  = vertex_colors
+	arrays[Mesh.ARRAY_INDEX]  = ind_arr
+
+	var chunk_mesh := ArrayMesh.new()
+	chunk_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+	# Форма физической коллизии чанка (строится в фоновом потоке)
+	var col_faces := PackedVector3Array()
+	col_faces.resize(index_count)
+	for i in range(index_count):
+		col_faces[i] = verts[ind_arr[i]]
+	var chunk_col_shape := ConcavePolygonShape3D.new()
+	chunk_col_shape.set_faces(col_faces)
+
+	return {"mesh": chunk_mesh, "collision": chunk_col_shape}

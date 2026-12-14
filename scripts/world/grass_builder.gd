@@ -1,0 +1,215 @@
+class_name GrassBuilder
+extends RefCounted
+## Трава чанка: текстура (высота, маска травы) и травинки (буфер MultiMesh).
+## Готовится в основном потоке (setup — загрузка ресурсов), затем методы зовут из рабочих потоков.
+
+const DEFAULT_MESH_PATH : String = "res://meshes/grass.res"
+const DEFAULT_MATERIAL_PATH : String = "res://materials/grass_material.tres"
+
+var chunk_size : int = 16
+var cell_size : float = 1.0
+var water_level : float = 0.0
+## Шаг сетки травинок (м)
+var density_step : float = 0.5
+## Максимальный уклон с травой (градусы)
+var max_slope : float = 38.0
+## Шаг пикселя текстуры травы (м)
+var texture_step : float = 0.25
+## Меш травинки и материал травы — после setup() не null (материал может быть null, если файла нет).
+var mesh : Mesh
+var material : ShaderMaterial
+
+
+## Загрузка ресурсов в основном потоке (ResourceLoader из рабочих потоков не зовём).
+func setup(source_mesh: Mesh, source_material: ShaderMaterial) -> void:
+	mesh = source_mesh
+	if mesh == null and ResourceLoader.exists(DEFAULT_MESH_PATH):
+		mesh = load(DEFAULT_MESH_PATH)
+	if mesh == null:
+		var quad := QuadMesh.new()
+		quad.size = Vector2(0.5, 0.6)
+		mesh = quad
+	material = source_material
+	if material == null and ResourceLoader.exists(DEFAULT_MATERIAL_PATH):
+		material = load(DEFAULT_MATERIAL_PATH)
+
+
+## Текстура травы чанка c: R — высота, G — маска травы (вода, уклон, препятствия).
+## heights_cache — финальные высоты (h*scale + micro), raw_h_cache — «сырые» (до scale, для water_level).
+## Оба кэша имеют размер grid_size*grid_size, где grid_size = chunk_size + 1.
+func terrain_image(c : Vector2, local_obstacles : Array,
+		heights_cache : Array[float], raw_h_cache : Array[float], cache_gs : int) -> Dictionary:
+	var chunk_world_size := chunk_size * cell_size
+	var chunk_world_min_x := c.x * chunk_world_size
+	var chunk_world_min_z := c.y * chunk_world_size
+
+	var step := maxf(0.05, texture_step)
+	var tex_size := clampi(int(round(chunk_world_size / step)), 16, 256)
+
+	var img := Image.create(tex_size, tex_size, false, Image.FORMAT_RGF)
+
+	# Диапазон фактических высот рельефа чанка — нужен для плотного
+	# custom_aabb травы (см. spawn_chunk)
+	var min_h := INF
+	var max_h := -INF
+
+	# slope_step в локальных единицах чанка (0.5 м, как было раньше)
+	var slope_step := 0.5
+
+	# 1. Заполняем рельеф и базовую маску уклона/воды.
+	# Высоты берём из кэша через билинейную интерполяцию — шумы здесь не вызываются.
+	for px in range(tex_size):
+		for py in range(tex_size):
+			# Edge-aligned UV: первый пиксель строго на u=0.0, последний на u=1.0.
+			# Устраняет half-texel смещение, из-за которого края чанка читали
+			# шейдером смещённые высоты и маски.
+			var u := float(px) / float(tex_size - 1)
+			var v := float(py) / float(tex_size - 1)
+			var local_x := u * chunk_world_size
+			var local_z := v * chunk_world_size
+
+			# Финальная высота (с масштабом и микрорельефом) из кэша
+			var world_y := _bilerp_cache(heights_cache, local_x, local_z, cache_gs)
+			# Сырая высота для проверки water_level
+			var raw := _bilerp_cache(raw_h_cache, local_x, local_z, cache_gs)
+
+			if world_y < min_h:
+				min_h = world_y
+			if world_y > max_h:
+				max_h = world_y
+
+			var mask := 1.0
+			if raw <= water_level:
+				mask = 0.0
+			else:
+				# Уклон через конечные разности из кэша — без вызова шумов
+				var h_dx := (_bilerp_cache(heights_cache, local_x + slope_step, local_z, cache_gs)
+						   - _bilerp_cache(heights_cache, local_x - slope_step, local_z, cache_gs)) \
+						   / (2.0 * slope_step)
+				var h_dz := (_bilerp_cache(heights_cache, local_x, local_z + slope_step, cache_gs)
+						   - _bilerp_cache(heights_cache, local_x, local_z - slope_step, cache_gs)) \
+						   / (2.0 * slope_step)
+				var slope_deg := rad_to_deg(atan(sqrt(h_dx * h_dx + h_dz * h_dz)))
+				mask = clampf(1.0 - smoothstep(max_slope - 6.0, max_slope, slope_deg), 0.0, 1.0)
+
+			img.set_pixel(px, py, Color(world_y, mask, 0.0, 1.0))
+
+	# 2. Штампуем препятствия (деревья, валуны) в маску травы с плавным затуханием.
+	# Координаты пикселей согласованы с edge-aligned UV (tex_size - 1), без half-texel сдвига.
+	var tex_coord_scale := float(tex_size - 1) / chunk_world_size
+	for obs in local_obstacles:
+		var obs_x : float = obs.x
+		var obs_z : float = obs.y
+		var obs_radius : float = obs.z
+
+		var center_px := (obs_x - chunk_world_min_x) * tex_coord_scale
+		var center_py := (obs_z - chunk_world_min_z) * tex_coord_scale
+		var r_px := obs_radius * tex_coord_scale
+
+		var min_px := clampi(int(floor(center_px - r_px - 1.0)), 0, tex_size - 1)
+		var max_px := clampi(int(ceil(center_px + r_px + 1.0)), 0, tex_size - 1)
+		var min_py := clampi(int(floor(center_py - r_px - 1.0)), 0, tex_size - 1)
+		var max_py := clampi(int(ceil(center_py + r_px + 1.0)), 0, tex_size - 1)
+
+		var inner_r_px := r_px * 0.6
+
+		for px in range(min_px, max_px + 1):
+			for py in range(min_py, max_py + 1):
+				var dx := float(px) - center_px
+				var dy := float(py) - center_py
+				var dist := sqrt(dx * dx + dy * dy)
+
+				if dist < r_px:
+					var fade := clampf((dist - inner_r_px) / maxf(0.001, r_px - inner_r_px), 0.0, 1.0)
+					var col := img.get_pixel(px, py)
+					img.set_pixel(px, py, Color(col.r, col.g * fade, 0.0, 1.0))
+
+	return {
+		"image": img,
+		"min_height": min_h if min_h != INF else 0.0,
+		"max_height": max_h if max_h != -INF else 0.0,
+	}
+
+
+## MultiMesh травинок чанка (только с окном).
+func build_multimesh(grass_seed: int) -> MultiMesh:
+	var buf := blade_buffer(grass_seed)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = floori(buf.size() / 12.0)
+	mm.buffer = buf
+	return mm
+
+
+## Положения травинок чанка: 12 чисел на травинку (строки матрицы Transform3D), без MultiMesh —
+## безопасно без окна и в потоках; этот же буфер сверяет тест детерминизма.
+func blade_buffer(grass_seed: int) -> PackedFloat32Array:
+	var chunk_world_size := chunk_size * cell_size
+	var step := maxf(0.15, density_step)
+	var steps_count := int(ceil(chunk_world_size / step))
+	var count := steps_count * steps_count
+
+	# PackedFloat32Array: 12 float на инстанс (матрица Transform3D = BASIS(9) + ORIGIN(3)).
+	var buf := PackedFloat32Array()
+	buf.resize(count * 12)
+
+	var idx := 0
+	for ix in range(steps_count):
+		for iz in range(steps_count):
+			var base_x := (float(ix) + 0.5) * step
+			var base_z := (float(iz) + 0.5) * step
+
+			# Сид зависит от координат чанка: распределение травы уникально
+			var h := WorldHash.cell_hash(ix, iz, grass_seed)
+			var jitter_x := (WorldHash.to_float(h, 0) * 2.0 - 1.0) * (step * 0.4)
+			var jitter_z := (WorldHash.to_float(h, 1) * 2.0 - 1.0) * (step * 0.4)
+			var rot_y := WorldHash.to_float(h, 2) * TAU
+			var scale_rnd := lerpf(0.85, 1.2, WorldHash.to_float(h, 3))
+
+			var x := clampf(base_x + jitter_x, 0.0, chunk_world_size)
+			var z := clampf(base_z + jitter_z, 0.0, chunk_world_size)
+
+			# Строим матрицу Transform3D вручную: поворот Y * масштаб XZ
+			var cos_r := cos(rot_y)
+			var sin_r := sin(rot_y)
+			var base_offset := idx * 12
+
+			# Строка 0: X-координаты базиса + Origin.x
+			buf[base_offset + 0] = cos_r * scale_rnd  # X.x
+			buf[base_offset + 1] = 0.0                # Y.x
+			buf[base_offset + 2] = sin_r * scale_rnd  # Z.x
+			buf[base_offset + 3] = x                  # Позиция X
+
+			# Строка 1: Y-координаты базиса + Origin.y
+			buf[base_offset + 4] = 0.0                # X.y
+			buf[base_offset + 5] = 1.0                # Y.y
+			buf[base_offset + 6] = 0.0                # Z.y
+			buf[base_offset + 7] = 0.0                # Позиция Y (шейдер сам поднимет)
+
+			# Строка 2: Z-координаты базиса + Origin.z
+			buf[base_offset + 8] = -sin_r * scale_rnd # X.z
+			buf[base_offset + 9] = 0.0                # Y.z
+			buf[base_offset + 10] = cos_r * scale_rnd # Z.z
+			buf[base_offset + 11] = z                 # Позиция Z
+
+			idx += 1
+
+	return buf
+
+
+## Билинейная интерполяция значения из кэша высот чанка.
+## local_x / local_z — координаты в локальном пространстве чанка (0 .. chunk_size * cell_size).
+## gs — grid_size (chunk_size + 1).
+func _bilerp_cache(cache: Array[float], local_x: float, local_z: float, gs: int) -> float:
+	var fx := local_x / cell_size
+	var fz := local_z / cell_size
+	var xi := clampi(floori(fx), 0, gs - 2)
+	var zi := clampi(floori(fz), 0, gs - 2)
+	var tx := clampf(fx - float(xi), 0.0, 1.0)
+	var tz := clampf(fz - float(zi), 0.0, 1.0)
+	var h00 := cache[xi * gs + zi]
+	var h10 := cache[(xi + 1) * gs + zi]
+	var h01 := cache[xi * gs + (zi + 1)]
+	var h11 := cache[(xi + 1) * gs + (zi + 1)]
+	return lerpf(lerpf(h00, h10, tx), lerpf(h01, h11, tx), tz)

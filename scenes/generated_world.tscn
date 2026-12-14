@@ -11,6 +11,7 @@
 [ext_resource type="Material" uid="uid://dejwcycs36i40" path="res://materials/sky_material.tres" id="4_sbtk6"]
 [ext_resource type="Material" uid="uid://fs2nal0mivp2" path="res://materials/grass_material.tres" id="5_3sdm7"]
 [ext_resource type="ArrayMesh" uid="uid://ciuap4eynwct3" path="res://meshes/tree_3.res" id="6_f8f3g"]
+[ext_resource type="Resource" path="res://resources/world/world_config.tres" id="7_wcfg"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_sbtk6"]
 frequency = 0.015
@@ -95,16 +96,15 @@ sky = SubResource("Sky_qm1vd")
 [node name="ChunkContainer" type="Node3D" parent="." unique_id=65613155]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -73000, 0, -10000)
 script = ExtResource("1_t7ybp")
+config = ExtResource("7_wcfg")
 generate_point = Vector2(73000, 10000)
 generate_radius = 10
 micro_noise = SubResource("FastNoiseLite_sbtk6")
 base_noise = SubResource("FastNoiseLite_1p3tc")
 plains_gen_noise = SubResource("FastNoiseLite_iyuu1")
-plains_gen_noise_scale = 0.5
 hills_spawn_noise = SubResource("FastNoiseLite_up1v1")
 hills_threshold = 0.5
 hills_gen_noise = SubResource("FastNoiseLite_1el6v")
-hills_gen_noise_scale = 1.0
 hills_amplitude = 1.0
 hills_inland_curve = SubResource("Curve_sbtk6")
 forest_noise = SubResource("FastNoiseLite_t7ybp")

@@ -1,0 +1,20 @@
+{
+	"region_corner_chunk": [
+		4560,
+		624
+	],
+	"region_size": 6,
+	"chunk_size": 16,
+	"spawn_seed": 1337,
+	"heights_sha256": "42eda37bf51d5d83d0843b23b4a5d77e33fda563345d9aa17093acb358133a67",
+	"colors_sha256": "a7a70728137665cc48b1c276fc028f796773269bba5c2d2d395641c4f369ab90",
+	"objects_sha256": "f9dc0ba1f4540148e5c213610cc454dbd80e077f7236e4d85118ae93eedd9637",
+	"grass_texture_sha256": "cf8c1632c9c9b0707989810a4eb58599cbebfb47387031a7b307a011797c6db2",
+	"grass_blades_sha256": "65c0015fc61ae3858a2abba8c3807f998f8ebc4db2204bdd53763c5ad31237be",
+	"tree_count": 167,
+	"trees_by_item": {
+		"tree_2": 136,
+		"tree_1": 30,
+		"tree_3": 1
+	}
+}
