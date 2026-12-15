@@ -17,6 +17,8 @@ const SEED_HILL_AREA := 11
 const SEED_HILL := 12
 const SEED_SPUR := 13
 const SEED_DETAIL := 14
+const SEED_TEMPERATURE := 15
+const SEED_HUMIDITY := 16
 ## Сдвиг сида объектов и травы.
 const SEED_OBJECTS := 1337
 

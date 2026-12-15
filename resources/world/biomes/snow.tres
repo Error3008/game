@@ -1,0 +1,15 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://dfprq3v0b8cmk"]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Снег"
+ground_color = Color(0.94, 0.95, 0.97, 1)
+priority = 100
+slope_range = Vector2(-1, 52.5)
+slope_blend = 7.5
+temperature_range = Vector2(-10, -0.05)
+temperature_blend = 0.04
+bare = true
+grass_density = 0.0

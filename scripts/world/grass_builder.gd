@@ -14,8 +14,6 @@ var water_level : float = 0.0
 var density_step : float = 0.5
 ## Максимальный уклон с травой (градусы)
 var max_slope : float = 38.0
-## Где доля камня и снега (TerrainSampler.bare_amount) больше этого — травы нет; край мягкий ±0.1.
-var bare_limit : float = 0.5
 ## Шаг пикселя текстуры травы (м)
 var texture_step : float = 0.25
 ## Меш травинки и материал травы — после setup() не null (материал может быть null, если файла нет).
@@ -37,13 +35,14 @@ func setup(source_mesh: Mesh, source_material: ShaderMaterial) -> void:
 		material = load(DEFAULT_MATERIAL_PATH)
 
 
-## Текстура травы чанка c: R — высота, G — маска травы (вода, уклон, препятствия).
+## Текстура травы чанка c: R — высота, G — маска травы (вода, уклон, препятствия);
+## и две текстуры цвета травы по сетке чанка (верхушка и корень, смешаны по биомам).
 ## heights_cache — финальные высоты (с мелким шумом), raw_h_cache — без мелкого шума (для уровня воды), м;
-## bare_cache — доля камня и снега 0…1 (ChunkBuilder.grid).
-## Оба кэша имеют размер grid_size*grid_size, где grid_size = chunk_size + 1.
+## top_cache / root_cache — цвета травы (ChunkBuilder.grid). Все кэши размером cache_gs², cache_gs = chunk_size + 1.
+## Где травы в биоме нет (плотность 0), травинок нет совсем — см. blade_buffer.
 func terrain_image(c : Vector2, local_obstacles : Array,
-		heights_cache : Array[float], raw_h_cache : Array[float], bare_cache : Array[float],
-		cache_gs : int) -> Dictionary:
+		heights_cache : Array[float], raw_h_cache : Array[float],
+		top_cache : Array[Color], root_cache : Array[Color], cache_gs : int) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
 	var chunk_world_min_x := c.x * chunk_world_size
 	var chunk_world_min_z := c.y * chunk_world_size
@@ -96,9 +95,6 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 						   / (2.0 * slope_step)
 				var slope_deg := rad_to_deg(atan(sqrt(h_dx * h_dx + h_dz * h_dz)))
 				mask = clampf(1.0 - smoothstep(max_slope - 6.0, max_slope, slope_deg), 0.0, 1.0)
-				# Голая гора (камень, снег) — без травы.
-				var bare := _bilerp_cache(bare_cache, local_x, local_z, cache_gs)
-				mask *= 1.0 - smoothstep(bare_limit - 0.1, bare_limit + 0.1, bare)
 
 			img.set_pixel(px, py, Color(world_y, mask, 0.0, 1.0))
 
@@ -132,16 +128,26 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 					var col := img.get_pixel(px, py)
 					img.set_pixel(px, py, Color(col.r, col.g * fade, 0.0, 1.0))
 
+	# 3. Цвета травы: пиксель = точка сетки (x, z); шейдер читает их с линейным сглаживанием.
+	var top_img := Image.create(cache_gs, cache_gs, false, Image.FORMAT_RGB8)
+	var root_img := Image.create(cache_gs, cache_gs, false, Image.FORMAT_RGB8)
+	for xi in range(cache_gs):
+		for zi in range(cache_gs):
+			top_img.set_pixel(xi, zi, top_cache[xi * cache_gs + zi])
+			root_img.set_pixel(xi, zi, root_cache[xi * cache_gs + zi])
+
 	return {
 		"image": img,
+		"top_image": top_img,
+		"root_image": root_img,
 		"min_height": min_h if min_h != INF else 0.0,
 		"max_height": max_h if max_h != -INF else 0.0,
 	}
 
 
 ## MultiMesh травинок чанка (только с окном).
-func build_multimesh(grass_seed: int) -> MultiMesh:
-	var buf := blade_buffer(grass_seed)
+func build_multimesh(grass_seed: int, density_cache: Array[float], cache_gs: int) -> MultiMesh:
+	var buf := blade_buffer(grass_seed, density_cache, cache_gs)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = mesh
@@ -152,7 +158,9 @@ func build_multimesh(grass_seed: int) -> MultiMesh:
 
 ## Положения травинок чанка: 12 чисел на травинку (строки матрицы Transform3D), без MultiMesh —
 ## безопасно без окна и в потоках; этот же буфер сверяет тест детерминизма.
-func blade_buffer(grass_seed: int) -> PackedFloat32Array:
+## density_cache — плотность травы 0…1 по сетке чанка (ChunkBuilder.grid): травинка остаётся,
+## если её случайное число меньше плотности в её точке.
+func blade_buffer(grass_seed: int, density_cache: Array[float], cache_gs: int) -> PackedFloat32Array:
 	var chunk_world_size := chunk_size * cell_size
 	var step := maxf(0.15, density_step)
 	var steps_count := int(ceil(chunk_world_size / step))
@@ -177,6 +185,8 @@ func blade_buffer(grass_seed: int) -> PackedFloat32Array:
 
 			var x := clampf(base_x + jitter_x, 0.0, chunk_world_size)
 			var z := clampf(base_z + jitter_z, 0.0, chunk_world_size)
+			if WorldHash.to_float(h, 4) >= _bilerp_cache(density_cache, x, z, cache_gs):
+				continue
 
 			# Строим матрицу Transform3D вручную: поворот Y * масштаб XZ
 			var cos_r := cos(rot_y)
@@ -203,6 +213,7 @@ func blade_buffer(grass_seed: int) -> PackedFloat32Array:
 
 			idx += 1
 
+	buf.resize(idx * 12)
 	return buf
 
 

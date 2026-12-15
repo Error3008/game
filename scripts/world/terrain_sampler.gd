@@ -1,24 +1,16 @@
 @tool
 class_name TerrainSampler
 extends RefCounted
-## Выборка рельефа в точке мира: высота, мелкий шум, веса холмов и леса, цвет, биом.
+## Выборка рельефа в точке мира: высота, мелкий шум, климат, веса биомов, цвет.
 ## Поля заполняет генератор (world_generation.gd → _build_sampler) перед генерацией;
 ## во время генерации они только читаются, поэтому функции можно звать из рабочих потоков.
 ## Высота height_m() — в метрах, без мелкого шума (его добавляет micro_height()): сумма слоёв материк + горы + холмы.
 
-enum BiomeType {
-	OCEAN,
-	PLAINS,
-	FOREST,
-	HILLS,
-}
-
-const OCEAN_COLOR := Color(0.08, 0.35, 0.65, 1.0)
-const PLAINS_COLOR := Color(0.44, 0.73, 0.26, 1.0)  # луговой салатовый
-const HILLS_COLOR := Color(0.68, 0.54, 0.33, 1.0)   # охристо-холмистый
-const FOREST_COLOR := Color(0.13, 0.42, 0.17, 1.0)  # тёмная хвоя/листва
-const ROCK_COLOR := Color(0.47, 0.44, 0.41, 1.0)    # камень гор (временный)
-const SNOW_COLOR := Color(0.94, 0.95, 0.97, 1.0)    # снег на вершинах (временный)
+## Биомы (BiomeData); задаёт генератор через set_biomes(). Только читаются.
+var biomes: Array[BiomeData] = []
+## Индекс водного биома и биомы суши по убыванию приоритета (собирает set_biomes()).
+var _water_index: int = -1
+var _land_order: PackedInt32Array = PackedInt32Array()
 
 ## Размер пятна каждого шума, м (частота шума = 1 / размер). Частота в самих шумах сцены не используется.
 var micro_noise_size: float = 66.66667
@@ -31,10 +23,17 @@ var water_level: float = 0.0
 ## Сторона мира, м.
 var world_size: float = 64000.0
 
+## Мелкие пятна влажности (прежний шум леса): поляны и рощи внутри климатических областей.
 var forest_noise: FastNoiseLite
-var forest_curve: Curve
-var forest_threshold: float = 0.5
-var forest_blend_margin: float = 0.08
+
+## Климат (этап 4.2). Температура: крупный шум 0…1, с высотой падает на temperature_lapse_per_km за км над водой.
+var temperature_noise: FastNoiseLite
+var temperature_noise_size: float = 16000.0
+var temperature_lapse_per_km: float = 0.5
+## Влажность: крупный шум 0…1, смешанный с пятнами forest_noise в доле humidity_patch_mix.
+var humidity_noise: FastNoiseLite
+var humidity_noise_size: float = 20000.0
+var humidity_patch_mix: float = 0.5
 
 ## Материк (этап 2.2). Мир — квадрат от 0 до world_size, материк вокруг центра.
 var continent_noise: FastNoiseLite
@@ -73,12 +72,12 @@ var mountain_base_m: float = 150.0
 var mountain_ridge_height_m: float = 1210.0
 ## Степень гребня: больше — вершины острее, долины шире.
 var mountain_sharpness: float = 3.0
-## Цвет гор: камень выше rock_height_m или круче rock_slope_deg, снег выше snow_height_m.
-var rock_height_m: float = 400.0
-var rock_slope_deg: float = 35.0
-var snow_height_m: float = 1100.0
-## Где доля камня и снега в цвете больше этого — деревьев и травы нет (до биомов гор, этап 4).
+## Где доля голых биомов (камень, снег) больше этого — объектов нет (траву убирает плотность травы биома).
 var bare_cover_limit: float = 0.5
+## Цвет издали (этап 4.5): насколько трава закрывает землю, когда травинки не рисуются (0…1,
+## множитель плотности травы), и тон травы между корнем (0) и верхушкой (1).
+var far_grass_cover: float = 0.8
+var far_grass_tone: float = 0.6
 
 ## Холмы и мелкий рельеф (этап 2.4). Холмистые области — из крупного шума (порог и мягкий край).
 var hill_area_noise: FastNoiseLite
@@ -129,6 +128,28 @@ func apply_world_config(config: WorldConfig) -> void:
 			config.noise_seed(WorldConfig.SEED_SPUR), spur_noise_size)
 	detail_noise = noise_copy(detail_noise if detail_noise else default_fbm(3),
 			config.noise_seed(WorldConfig.SEED_DETAIL), detail_noise_size)
+	temperature_noise = noise_copy(temperature_noise if temperature_noise else default_fbm(3),
+			config.noise_seed(WorldConfig.SEED_TEMPERATURE), temperature_noise_size)
+	humidity_noise = noise_copy(humidity_noise if humidity_noise else default_fbm(3),
+			config.noise_seed(WorldConfig.SEED_HUMIDITY), humidity_noise_size)
+
+
+## Задаёт биомы: ровно один водный, хотя бы один биом суши. Звать в основном потоке.
+## Порядок слоёв суши — по убыванию приоритета (при равном — по порядку в списке).
+func set_biomes(list: Array[BiomeData]) -> void:
+	biomes = list
+	_water_index = -1
+	var land: Array[int] = []
+	for i in range(list.size()):
+		if list[i].water:
+			assert(_water_index < 0, "Биомы: водный биом должен быть один")
+			_water_index = i
+		else:
+			land.append(i)
+	assert(_water_index >= 0 and not land.is_empty(), "Биомы: нужен один водный и хотя бы один биом суши")
+	land.sort_custom(func(a: int, b: int) -> bool:
+		return list[a].priority > list[b].priority or (list[a].priority == list[b].priority and a < b))
+	_land_order = PackedInt32Array(land)
 
 
 ## Шум по умолчанию, если в инспекторе не задан: гладкий симплекс с октавами.
@@ -157,24 +178,44 @@ static func noise_copy(noise: FastNoiseLite, seed_val: int, size_m: float) -> Fa
 	return copy
 
 
-## Запекает кривые в основном потоке, чтобы первый sample_baked() в потоках не гонялся.
-func bake_curves() -> void:
-	if forest_curve:
-		forest_curve.bake()
-
-
 func micro_height(pos: Vector2) -> float:
 	return micro_noise.get_noise_2dv(pos)
 
 
-## Вес леса: 0.0 — открытое место, 1.0 — лес.
-func forest_weight(pos: Vector2) -> float:
-	if not forest_noise:
-		return 0.0
-	var raw_f := (forest_noise.get_noise_2dv(pos) + 1.0) * 0.5
-	if forest_curve:
-		raw_f = forest_curve.sample_baked(raw_f)
-	return smoothstep(forest_threshold - forest_blend_margin, forest_threshold + forest_blend_margin, raw_f)
+## Вес объектов в точке 0…1: Σ вес биома × множитель биома (factors — по порядку biomes,
+## см. object_factors). Без учёта крутизны — голые склоны отсекает bare_at() при расстановке.
+func objects_weight(pos: Vector2, factors: PackedFloat32Array) -> float:
+	var w := biome_weights(pos, height_m(pos), 0.0)
+	var t := 0.0
+	for i in range(w.size()):
+		t += factors[i] * w[i]
+	return t
+
+
+## Множители биомов для objects_weight: плотность объектов биома, если в его списке есть item
+## (item = null — любой объект), иначе 0.
+func object_factors(item: SpawnableItem) -> PackedFloat32Array:
+	var f := PackedFloat32Array()
+	f.resize(biomes.size())
+	for i in range(biomes.size()):
+		var b: BiomeData = biomes[i]
+		if (item == null and not b.objects.is_empty()) or (item != null and b.objects.has(item)):
+			f[i] = b.object_density
+	return f
+
+
+## Температура 0…1 (может уйти ниже 0 высоко в горах); h — высота из height_m(), м.
+func temperature(pos: Vector2, h: float) -> float:
+	var t := (temperature_noise.get_noise_2dv(pos) + 1.0) * 0.5
+	return t - maxf(h - water_level, 0.0) * 0.001 * temperature_lapse_per_km
+
+
+## Влажность 0…1: крупный шум, смешанный с мелкими пятнами forest_noise.
+func humidity(pos: Vector2) -> float:
+	var hum := (humidity_noise.get_noise_2dv(pos) + 1.0) * 0.5
+	if forest_noise:
+		hum = lerpf(hum, (forest_noise.get_noise_2dv(pos) + 1.0) * 0.5, humidity_patch_mix)
+	return hum
 
 
 ## Высота точки, м, без мелкого шума.
@@ -343,62 +384,112 @@ func _is_good_start(p: Vector2, min_above_m: float, max_slope_deg: float) -> boo
 	return rad_to_deg(atan(sqrt(dx * dx + dz * dz))) <= max_slope_deg
 
 
-## Цвет рельефа; h — высота из height_m(), м.
-func color(pos: Vector2, h: float) -> Color:
-	return color_with_cover(pos, h, mountain_cover(pos, h))
-
-
-## То же, когда покров гор уже посчитан (mountain_cover) — без повторного расчёта крутизны.
-func color_with_cover(pos: Vector2, h: float, cover: Vector2) -> Color:
-	if h <= water_level:
-		return OCEAN_COLOR
-	var w_hills := hill_area(pos)
-	var w_forest := forest_weight(pos)
-	# Плавный переход от лугов к холмам, лесной покров поверх
-	var base_terrain_color := PLAINS_COLOR.lerp(HILLS_COLOR, w_hills)
-	var c := base_terrain_color.lerp(FOREST_COLOR, w_forest * 0.85)
-	return c.lerp(ROCK_COLOR, cover.x).lerp(SNOW_COLOR, cover.y)
-
-
-## Покров гор (камень, снег), 0…1 каждый: камень по высоте и крутизне, снег по высоте
-## (временно, до настоящих биомов гор). Ниже гор — (0, 0).
-func mountain_cover(pos: Vector2, h: float) -> Vector2:
-	# Ниже этой высоты гор нет (только материк) — крутизну не считаем.
-	if not _has_mountain_cover(h):
-		return Vector2.ZERO
+## Крутизна склона в точке, °, по центральным разностям ±1 м.
+func slope_deg(pos: Vector2) -> float:
 	const STEP := 1.0
 	var dx := (height_m(pos + Vector2(STEP, 0.0)) - height_m(pos - Vector2(STEP, 0.0))) / (2.0 * STEP)
 	var dz := (height_m(pos + Vector2(0.0, STEP)) - height_m(pos - Vector2(0.0, STEP))) / (2.0 * STEP)
-	return mountain_cover_by_slope(h, rad_to_deg(atan(sqrt(dx * dx + dz * dz))))
+	return rad_to_deg(atan(sqrt(dx * dx + dz * dz)))
 
 
-## Нужен ли покров гор на этой высоте (выше материка). Если нет — mountain_cover даёт (0, 0).
-func _has_mountain_cover(h: float) -> bool:
-	return h >= water_level + continent_land_height_m
+## Цвет рельефа; h — высота из height_m(), м (крутизну считает сам).
+func color(pos: Vector2, h: float) -> Color:
+	return color_from_weights(biome_weights(pos, h, slope_deg(pos)))
 
 
-## Покров гор, когда крутизна уже известна (сетка чанка считает её по соседним точкам).
-func mountain_cover_by_slope(h: float, slope_deg: float) -> Vector2:
-	if not _has_mountain_cover(h):
-		return Vector2.ZERO
-	var rock := maxf(smoothstep(rock_height_m - 100.0, rock_height_m + 100.0, h),
-			smoothstep(rock_slope_deg - 5.0, rock_slope_deg + 5.0, slope_deg))
-	# Снег не держится на отвесных склонах.
-	var snow := smoothstep(snow_height_m - 80.0, snow_height_m + 80.0, h) * (1.0 - smoothstep(45.0, 60.0, slope_deg))
-	return Vector2(rock, snow)
+## Доля голых биомов в точке 0…1; h — высота из height_m(), м (крутизну считает сам).
+func bare_at(pos: Vector2, h: float) -> float:
+	return bare_from_weights(biome_weights(pos, h, slope_deg(pos)))
 
 
-## Доля камня и снега в цвете точки (0…1): больше bare_cover_limit — голая гора, без деревьев и травы.
-static func bare_amount(cover: Vector2) -> float:
-	# Снег ложится поверх камня: итоговая доля «не травы» = 1 − (1 − камень)(1 − снег).
-	return 1.0 - (1.0 - cover.x) * (1.0 - cover.y)
-
-
-func biome(pos: Vector2, h: float) -> BiomeType:
+## Веса биомов в точке (порядок списка biomes), в сумме 1; h — высота из height_m(), м; slope — крутизна, °.
+## Под водой — только водный биом. На суше биомы ложатся слоями по приоритету: каждый берёт
+## долю (вес своих условий) от того, что осталось; самый нижний забирает остаток.
+func biome_weights(pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
+	var w := PackedFloat32Array()
+	w.resize(biomes.size())
 	if h <= water_level:
-		return BiomeType.OCEAN
-	if forest_weight(pos) > 0.5:
-		return BiomeType.FOREST
-	if hill_area(pos) > 0.5:
-		return BiomeType.HILLS
-	return BiomeType.PLAINS
+		w[_water_index] = 1.0
+		return w
+	var above := h - water_level
+	var temp := temperature(pos, h)
+	var hum := humidity(pos)
+	var hills := hill_area(pos)
+	var remaining := 1.0
+	var last := _land_order.size() - 1
+	for k in range(last):
+		var i := _land_order[k]
+		var share := remaining * biomes[i].climate_window(above, slope, temp, hum, hills)
+		w[i] = share
+		remaining -= share
+		if remaining <= 0.0:
+			return w
+	w[_land_order[last]] = remaining
+	return w
+
+
+## Цвет земли: сумма цветов биомов по весам.
+func color_from_weights(w: PackedFloat32Array) -> Color:
+	var r := 0.0
+	var g := 0.0
+	var b := 0.0
+	for i in range(w.size()):
+		if w[i] > 0.0:
+			var c := biomes[i].ground_color
+			r += c.r * w[i]
+			g += c.g * w[i]
+			b += c.b * w[i]
+	return Color(r, g, b, 1.0)
+
+
+## Доля голых биомов (камень, снег) 0…1.
+func bare_from_weights(w: PackedFloat32Array) -> float:
+	var bare := 0.0
+	for i in range(w.size()):
+		if biomes[i].bare:
+			bare += w[i]
+	return bare
+
+
+## Цвет издали по весам биомов: земля, закрытая травой пропорционально плотности травы
+## (far_grass_cover); цвет травы — смесь корня и верхушки (far_grass_tone), по весу × плотность.
+## Так выглядит место, где травинки уже не рисуются: ближние чанки за травой и дальний рельеф.
+func far_color_from_weights(w: PackedFloat32Array) -> Color:
+	var ground := color_from_weights(w)
+	var cover := 0.0
+	var r := 0.0
+	var g := 0.0
+	var b := 0.0
+	for i in range(w.size()):
+		var b_data: BiomeData = biomes[i]
+		var k := w[i] * b_data.grass_density
+		if k <= 0.0:
+			continue
+		var gc := b_data.grass_color_root.lerp(b_data.grass_color, far_grass_tone)
+		cover += k
+		r += gc.r * k
+		g += gc.g * k
+		b += gc.b * k
+	if cover <= 0.0:
+		return ground
+	var grass := Color(r / cover, g / cover, b / cover, 1.0)
+	return ground.lerp(grass, clampf(cover * far_grass_cover, 0.0, 1.0))
+
+
+## Трава по весам биомов: [плотность, верхушка r, g, b, корень r, g, b] — смешано по весам.
+func grass_from_weights(w: PackedFloat32Array) -> PackedFloat32Array:
+	var g := PackedFloat32Array()
+	g.resize(7)
+	for i in range(w.size()):
+		var wi := w[i]
+		if wi <= 0.0:
+			continue
+		var b: BiomeData = biomes[i]
+		g[0] += b.grass_density * wi
+		g[1] += b.grass_color.r * wi
+		g[2] += b.grass_color.g * wi
+		g[3] += b.grass_color.b * wi
+		g[4] += b.grass_color_root.r * wi
+		g[5] += b.grass_color_root.g * wi
+		g[6] += b.grass_color_root.b * wi
+	return g

@@ -20,38 +20,31 @@ var render_enabled : bool = true
 ## Типы объектов, по убыванию spacing_radius (крупные ставятся первыми).
 var items : Array[SpawnableItem] = []
 
-# Копии собственных шумов спавна объектов с сидом от сида мира (null — объект привязан к лесу).
+# Копии собственных шумов спавна объектов с сидом от сида мира (null — своего шума нет).
 var _spawn_noises : Array[FastNoiseLite] = []
+# Множители биомов для каждого типа (TerrainSampler.object_factors), по порядку items.
+var _factors : Array[PackedFloat32Array] = []
 var _placeholder_meshes : Dictionary = {}
 
 
-## Подготовка в основном потоке: список типов, заглушки моделей, шумы и кривые.
-func setup(source_items: Array[SpawnableItem], world_seed: int) -> void:
+## Подготовка в основном потоке: типы объектов из списков биомов sampler (без повторов),
+## заглушки моделей, шумы и кривые. Звать после того, как у sampler заданы биомы.
+func setup(world_seed: int) -> void:
 	items = []
-	if source_items != null:
-		for it in source_items:
-			if it != null:
+	for b in sampler.biomes:
+		for it in (b as BiomeData).objects:
+			if it != null and not items.has(it):
 				items.append(it)
+	# Крупные — первыми; при равном радиусе — по имени, чтобы порядок (и сиды типов) не зависел от случая.
+	items.sort_custom(func(a: SpawnableItem, b: SpawnableItem) -> bool:
+		if a.spacing_radius != b.spacing_radius:
+			return a.spacing_radius > b.spacing_radius
+		return a.name < b.name)
 
-	# Если список пуст — создаём дефолтный тип-заглушку для работы «из коробки»
-	if items.is_empty():
-		var default_item := SpawnableItem.new()
-		default_item.name = "Default Tree"
-		default_item.spacing_radius = 2.5
-		default_item.trunk_radius = 0.5
-		default_item.density_multiplier = 0.85
-		default_item.scale_min = 0.8
-		default_item.scale_max = 1.3
-		default_item.check_slope = true
-		default_item.max_slope = 35.0
-		default_item.check_collisions = true
-		default_item.is_obstacle = true
-		items.append(default_item)
-	else:
-		items.sort_custom(func(a: SpawnableItem, b: SpawnableItem) -> bool: return a.spacing_radius > b.spacing_radius)
-
+	_factors = []
 	_spawn_noises = []
 	for it in items:
+		_factors.append(sampler.object_factors(it))
 		# Заглушки — заранее, чтобы потоки только читали кэш
 		if it.mesh == null:
 			placeholder_mesh(it)
@@ -86,16 +79,18 @@ func placeholder_mesh(item: SpawnableItem) -> Mesh:
 	return box
 
 
-## Вес спавна типа ti в точке: свой шум объекта или, по умолчанию, лесной покров.
+## Вес спавна типа ti в точке: биомы, в списках которых есть этот тип (вес × плотность объектов),
+## умноженные на маску собственного шума объекта, если он задан.
 func spawn_weight_at(ti: int, pos: Vector2) -> float:
+	var w := sampler.objects_weight(pos, _factors[ti])
 	var noise := _spawn_noises[ti]
-	if noise != null:
+	if noise != null and w > 0.0:
 		var item := items[ti]
 		var raw_n := (noise.get_noise_2dv(pos) + 1.0) * 0.5
 		if item.spawn_curve != null:
 			raw_n = item.spawn_curve.sample_baked(raw_n)
-		return smoothstep(item.spawn_threshold - 0.08, item.spawn_threshold + 0.08, raw_n)
-	return sampler.forest_weight(pos)
+		w *= smoothstep(item.spawn_threshold - 0.08, item.spawn_threshold + 0.08, raw_n)
+	return w
 
 
 ## Объекты чанка c: {"objects": [{item, multimesh, transforms, trunks, trunk_heights}],
@@ -170,7 +165,7 @@ func scatter(c: Vector2) -> Dictionary:
 				if h_center <= water_level:
 					continue
 				# Голая гора (камень, снег) — без деревьев.
-				if TerrainSampler.bare_amount(sampler.mountain_cover(pos2d, h_center)) > sampler.bare_cover_limit:
+				if sampler.bare_at(pos2d, h_center) > sampler.bare_cover_limit:
 					continue
 				
 				# 4. Проверка крутизны склона

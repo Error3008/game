@@ -81,9 +81,11 @@ func _pick_shore() -> Vector2:
 	var sampler := gen.get("_sampler") as TerrainSampler
 	var wl := float(gen.get("water_level"))
 	var p := Vector2.ZERO
+	var obj_f := sampler.object_factors(null)
 	for i in 400:
 		p = gen.call("random_land_point", 20000.0, rng)
-		if sampler.height_m(p) < wl + 8.0 and sampler.forest_weight(p) < 0.1:
+		var ph := sampler.height_m(p)
+		if ph > wl and ph < wl + 8.0 and sampler.objects_weight(p, obj_f) < 0.1:
 			print("берег найден за %d попыток: (%.0f, %.0f), высота %.1f м" % [i + 1, p.x, p.y, sampler.height_m(p)])
 			return p
 	print("берег не найден — случайная суша")

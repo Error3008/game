@@ -94,11 +94,7 @@ extends Node3D
 @export_range(0.0, 5000.0, 1.0, "suffix:m") var mountain_ridge_height_m : float = 1210.0
 ## Острота вершин: больше — вершины острее, долины шире.
 @export_range(0.5, 6.0, 0.01) var mountain_sharpness : float = 3.0
-## Временный цвет гор: камень выше высоты или круче угла, снег выше высоты.
-@export_range(0.0, 5000.0, 1.0, "suffix:m") var rock_height_m : float = 400.0
-@export_range(0.0, 90.0, 0.1, "suffix:°") var rock_slope_deg : float = 35.0
-@export_range(0.0, 5000.0, 1.0, "suffix:m") var snow_height_m : float = 1100.0
-## Где доля камня и снега в цвете больше этого — деревьев и травы нет.
+## Где доля голых биомов (камень, снег) больше этого — объектов нет (траву убирает плотность травы биома).
 @export_range(0.0, 1.0, 0.01) var bare_cover_limit : float = 0.5
 ## Отладка: начинать на ближайшей высокой вершине (ищется в 8 км от обычного старта).
 @export var start_on_peak : bool = false
@@ -128,18 +124,32 @@ extends Node3D
 @export_range(-1.0, 2.0, 0.01) var hill_coast_from : float = 0.0
 @export_range(-1.0, 2.0, 0.01) var hill_coast_to : float = 0.15
 
-@export_group("Forest (Vegetation Cover)")
-# Шум спавна лесного покрова поверх рельефа
+@export_group("Климат")
+## Температура: крупный шум (пусто — гладкий симплекс, 3 октавы), размер пятна и падение с высотой (за км над водой).
+@export var temperature_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var temperature_noise_size : float = 16000.0
+@export_range(0.0, 5.0, 0.01) var temperature_lapse_per_km : float = 0.5
+## Влажность: крупный шум (пусто — гладкий симплекс, 3 октавы) и размер пятна.
+@export var humidity_noise : FastNoiseLite
+@export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var humidity_noise_size : float = 20000.0
+## Мелкие пятна влажности (прежний шум леса): поляны и рощи; их доля во влажности.
 @export var forest_noise : FastNoiseLite
 @export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var forest_noise_size : float = 100000.0
-@export var forest_curve : Curve
-@export var forest_threshold : float = 0.5
-@export var forest_blend_margin : float = 0.08
+@export_range(0.0, 1.0, 0.01) var humidity_patch_mix : float = 0.5
 
-@export_group("Objects Generation (Jittered Grid)")
-# Список типов объектов для спавна (деревья, валуны, кусты, грибы и т.д.).
-# Нажми «+» в инспекторе чтобы добавить новый SpawnableItem.
-@export var spawnable_items : Array[SpawnableItem]
+@export_group("Биомы")
+## Биомы: один водный и биомы суши (слои по приоритету — см. BiomeData). Новый биом — ресурс в этом списке.
+@export var biomes : Array[BiomeData] = [
+	preload("res://resources/world/biomes/ocean.tres"),
+	preload("res://resources/world/biomes/plains.tres"),
+	preload("res://resources/world/biomes/hills.tres"),
+	preload("res://resources/world/biomes/forest.tres"),
+	preload("res://resources/world/biomes/steppe.tres"),
+	preload("res://resources/world/biomes/taiga.tres"),
+	preload("res://resources/world/biomes/rock_cliff.tres"),
+	preload("res://resources/world/biomes/rock_high.tres"),
+	preload("res://resources/world/biomes/snow.tres"),
+]
 
 @export_group("Enemies (временный простой спавн)")
 ## Рыцари, случайно разбросанные по всем сгенерированным чанкам (кроме зоны вокруг игрока). Заглушка до этапа 5.
@@ -171,6 +181,10 @@ extends Node3D
 @export var grass_texture_step : float = 0.25
 ## Дистанция LOD, за которой трава не рендерится (в метрах). 0 = без ограничений.
 @export var grass_lod_distance : float = 60.0
+## Цвет издали (там, где травинки не рисуются): насколько трава закрывает землю (× плотность травы биома)
+## и тон травы между корнем (0) и верхушкой (1).
+@export_range(0.0, 1.0, 0.01) var far_grass_cover : float = 0.8
+@export_range(0.0, 1.0, 0.01) var far_grass_tone : float = 0.6
 ## Сколько чанков травы загружать на GPU за один кадр. 1 = плавнее, 2-3 = быстрее.
 @export var grass_uploads_per_frame : int = 1
 ## Сколько чанков геометрии добавлять в сцену за один кадр.
@@ -396,7 +410,7 @@ func _build_scatter() -> ObjectScatter:
 	sc.water_level = water_level
 	sc.objects_seed = objects_seed
 	sc.render_enabled = _render_enabled
-	sc.setup(spawnable_items, _cfg.world_seed)
+	sc.setup(_cfg.world_seed)
 	return sc
 
 func _build_chunk_builder() -> ChunkBuilder:
@@ -414,7 +428,6 @@ func _build_grass_builder() -> GrassBuilder:
 	gb.water_level = water_level
 	gb.density_step = grass_density_step
 	gb.max_slope = grass_max_slope
-	gb.bare_limit = _sampler.bare_cover_limit
 	gb.texture_step = grass_texture_step
 	gb.setup(grass_mesh, grass_material)
 	return gb
@@ -425,9 +438,13 @@ func _build_sampler(cfg: WorldConfig) -> TerrainSampler:
 	s.micro_noise_size = micro_noise_size
 	s.forest_noise = forest_noise
 	s.forest_noise_size = forest_noise_size
-	s.forest_curve = forest_curve
-	s.forest_threshold = forest_threshold
-	s.forest_blend_margin = forest_blend_margin
+	s.temperature_noise = temperature_noise
+	s.temperature_noise_size = temperature_noise_size
+	s.temperature_lapse_per_km = temperature_lapse_per_km
+	s.humidity_noise = humidity_noise
+	s.humidity_noise_size = humidity_noise_size
+	s.humidity_patch_mix = humidity_patch_mix
+	s.set_biomes(biomes)
 	s.continent_noise = continent_noise
 	s.continent_noise_size = continent_noise_size
 	s.continent_warp_noise = continent_warp_noise
@@ -452,10 +469,9 @@ func _build_sampler(cfg: WorldConfig) -> TerrainSampler:
 	s.mountain_base_m = mountain_base_m
 	s.mountain_ridge_height_m = mountain_ridge_height_m
 	s.mountain_sharpness = mountain_sharpness
-	s.rock_height_m = rock_height_m
-	s.rock_slope_deg = rock_slope_deg
-	s.snow_height_m = snow_height_m
 	s.bare_cover_limit = bare_cover_limit
+	s.far_grass_cover = far_grass_cover
+	s.far_grass_tone = far_grass_tone
 	s.hill_area_noise = hill_area_noise
 	s.hill_area_noise_size = hill_area_noise_size
 	s.hill_area_threshold = hill_area_threshold
@@ -607,9 +623,6 @@ func generate_chunks():
 func prepare_generation() -> void:
 	_apply_config()
 	_render_enabled = DisplayServer.get_name() != "headless"
-	# Предварительное выпекание кэша всех Curve в основном потоке,
-	# чтобы исключить гонку потоков (data race) при первом sample_baked()
-	_sampler.bake_curves()
 	object_scatter = _build_scatter()
 	chunk_builder = _build_chunk_builder()
 	grass_builder = _build_grass_builder()

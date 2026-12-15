@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://bnlr6qt5rtmri"]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Холмы"
+ground_color = Color(0.68, 0.54, 0.33, 1)
+priority = 10
+hilliness_range = Vector2(0.5, 10)
+hilliness_blend = 0.5
+grass_density = 0.7
+grass_color = Color(0.3, 0.86, 0, 1)

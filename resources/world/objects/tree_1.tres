@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" uid="uid://fq35fx7pldvk" path="res://meshes/tree_1.res" id="2_mesh"]
+
+[resource]
+script = ExtResource("1_item")
+name = "tree_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 3.3
+trunk_radius = 1.0
+density_multiplier = 0.2
+scale_max = 1.0

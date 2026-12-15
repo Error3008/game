@@ -11,9 +11,9 @@ uniform vec2 chunk_world_pos;
 // Обновляется при переносе начала координат (ChunkStreamer.update_scene_to_start).
 uniform vec2 scene_to_start = vec2(0.0);
 
-// --- Цвета травы и шум оттенков ---
-uniform vec3 color : source_color = vec3(0.0, 0.86, 0.0);
-uniform vec3 color2 : source_color = vec3(0.0, 0.36, 0.0);
+// --- Цвета травы по биомам (сетка чанка (chunk_size+1)², пиксель = точка сетки) и шум оттенков ---
+uniform sampler2D grass_top : source_color, filter_linear, repeat_disable;
+uniform sampler2D grass_root : source_color, filter_linear, repeat_disable;
 uniform sampler2D color_noise;
 uniform float color_noise_scale = 20.0;
 
@@ -26,6 +26,8 @@ uniform float wind_strength = 0.75;
 
 varying vec2 world_xz; // координаты от точки старта (не зависят от переносов)
 varying float v_grass_mask;
+varying vec3 v_color;  // верхушка
+varying vec3 v_color2; // корень
 
 void vertex() {
 	// 1. Вычисляем координаты инстанса относительно чанка для UV сэмплирования
@@ -37,6 +39,11 @@ void vertex() {
 	float terrain_height = terrain_sample.r;
 	float grass_mask = terrain_sample.g;
 	v_grass_mask = grass_mask;
+	// Цвета травы: центры крайних пикселей — на краях чанка.
+	vec2 grid_px = vec2(textureSize(grass_top, 0));
+	vec2 color_uv = (chunk_uv * (grid_px - 1.0) + 0.5) / grid_px;
+	v_color = textureLod(grass_top, color_uv, 0.0).rgb;
+	v_color2 = textureLod(grass_root, color_uv, 0.0).rgb;
 	
 	// 3. Плавное уменьшение высоты травы на границе препятствий (градиент).
 	// Жёсткого схлопывания вершин (VERTEX = vec3(0.0)) нет: blade_height_scale
@@ -72,7 +79,7 @@ void fragment() {
 	}
 	
 	vec3 noise_level = texture(color_noise, world_xz / color_noise_scale).rgb;
-	ALBEDO = mix(color, color2, UV.y) * mix(color, color2, noise_level.r);
+	ALBEDO = mix(v_color, v_color2, UV.y) * mix(v_color, v_color2, noise_level.r);
 	
 	if (!FRONT_FACING) {
 		NORMAL = -NORMAL;

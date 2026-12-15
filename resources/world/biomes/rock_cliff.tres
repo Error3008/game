@@ -1,0 +1,14 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://d30un77cuvr4x"]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Скалы"
+ground_color = Color(0.47, 0.44, 0.41, 1)
+priority = 90
+height_range = Vector2(50, 100000)
+slope_range = Vector2(35, 91)
+slope_blend = 5.0
+bare = true
+grass_density = 0.0

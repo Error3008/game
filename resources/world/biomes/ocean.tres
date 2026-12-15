@@ -1,0 +1,10 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://lggg2wfh604o"]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Океан"
+ground_color = Color(0.08, 0.35, 0.65, 1)
+water = true
+grass_density = 0.0

@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Пустошь"
+ground_color = Color(0.55, 0.45, 0.32, 1)
+priority = 16
+temperature_range = Vector2(0.55, 10)
+temperature_blend = 0.05
+humidity_range = Vector2(-10, 0.35)
+humidity_blend = 0.04
+grass_density = 0.15
+grass_color = Color(0.6, 0.5, 0.3, 1)
+grass_color_root = Color(0.3, 0.22, 0.12, 1)

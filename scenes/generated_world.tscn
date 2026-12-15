@@ -1,17 +1,23 @@
 [gd_scene format=3 uid="uid://b84b1eghyheup"]
 
 [ext_resource type="Script" uid="uid://bdhpodccv0o5l" path="res://scripts/world_generation.gd" id="1_t7ybp"]
-[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_3sdm7"]
-[ext_resource type="Script" uid="uid://e78km73pcabg" path="res://scripts/tree_type_config.gd" id="2_os1fl"]
 [ext_resource type="PackedScene" uid="uid://c66uyb1iubm6b" path="res://scenes/player.tscn" id="2_player"]
-[ext_resource type="ArrayMesh" uid="uid://cl35vupwbgifq" path="res://meshes/tree_2.res" id="3_0lv0l"]
 [ext_resource type="Script" uid="uid://db6tixsv0asyr" path="res://scripts/time_of_day_manager.gd" id="3_1el6v"]
-[ext_resource type="ArrayMesh" uid="uid://fq35fx7pldvk" path="res://meshes/tree_1.res" id="3_32o2n"]
 [ext_resource type="ArrayMesh" uid="uid://bcwmi06sf0abh" path="res://meshes/grass.res" id="4_gqyw6"]
 [ext_resource type="Material" uid="uid://dejwcycs36i40" path="res://materials/sky_material.tres" id="4_sbtk6"]
 [ext_resource type="Material" uid="uid://fs2nal0mivp2" path="res://materials/grass_material.tres" id="5_3sdm7"]
-[ext_resource type="ArrayMesh" uid="uid://ciuap4eynwct3" path="res://meshes/tree_3.res" id="6_f8f3g"]
 [ext_resource type="Resource" uid="uid://c2ccuvoswugqr" path="res://resources/world/world_config.tres" id="7_wcfg"]
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="8_biome"]
+[ext_resource type="Resource" uid="uid://beduy6eawguh1" path="res://resources/world/biomes/forest.tres" id="9_b_forest"]
+[ext_resource type="Resource" uid="uid://bnlr6qt5rtmri" path="res://resources/world/biomes/hills.tres" id="9_b_hills"]
+[ext_resource type="Resource" uid="uid://lggg2wfh604o" path="res://resources/world/biomes/ocean.tres" id="9_b_ocean"]
+[ext_resource type="Resource" uid="uid://dta6yd8uhfgff" path="res://resources/world/biomes/plains.tres" id="9_b_plains"]
+[ext_resource type="Resource" uid="uid://d30un77cuvr4x" path="res://resources/world/biomes/rock_cliff.tres" id="9_b_rock_cliff"]
+[ext_resource type="Resource" uid="uid://cmml5abtufp48" path="res://resources/world/biomes/rock_high.tres" id="9_b_rock_high"]
+[ext_resource type="Resource" uid="uid://dfprq3v0b8cmk" path="res://resources/world/biomes/snow.tres" id="9_b_snow"]
+[ext_resource type="Resource" uid="uid://dgdhvhp5q6wvu" path="res://resources/world/biomes/steppe.tres" id="9_b_steppe"]
+[ext_resource type="Resource" uid="uid://uquu00wunp7a" path="res://resources/world/biomes/taiga.tres" id="9_b_taiga"]
+[ext_resource type="Resource" path="res://resources/world/biomes/wasteland.tres" id="9_b_wasteland"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_sbtk6"]
 frequency = 0.015
@@ -23,35 +29,6 @@ fractal_octaves = 3
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_t7ybp"]
 seed = 5
 fractal_octaves = 3
-
-[sub_resource type="Resource" id="Resource_32o2n"]
-script = ExtResource("2_os1fl")
-name = "tree_2"
-mesh = ExtResource("3_0lv0l")
-density_multiplier = 0.8
-scale_min = 0.5
-scale_max = 1.0
-metadata/_custom_type_script = "uid://e78km73pcabg"
-
-[sub_resource type="Resource" id="Resource_g0kbi"]
-script = ExtResource("2_os1fl")
-name = "tree_1"
-mesh = ExtResource("3_32o2n")
-spacing_radius = 3.3
-trunk_radius = 1.0
-density_multiplier = 0.2
-scale_max = 1.0
-metadata/_custom_type_script = "uid://e78km73pcabg"
-
-[sub_resource type="Resource" id="Resource_8ijca"]
-script = ExtResource("2_os1fl")
-name = "tree_3"
-mesh = ExtResource("6_f8f3g")
-spacing_radius = 10.0
-trunk_radius = 3.0
-density_multiplier = 0.05
-scale_max = 1.0
-metadata/_custom_type_script = "uid://e78km73pcabg"
 
 [sub_resource type="Gradient" id="Gradient_os1fl"]
 offsets = PackedFloat32Array(0, 0.25, 0.5, 0.75, 1)
@@ -94,10 +71,11 @@ mountain_ridge_noise = SubResource("FastNoiseLite_0ppdd")
 start_on_peak = true
 forest_noise = SubResource("FastNoiseLite_t7ybp")
 forest_noise_size = 8000.0
-spawnable_items = Array[ExtResource("2_3sdm7")]([SubResource("Resource_32o2n"), SubResource("Resource_g0kbi"), SubResource("Resource_8ijca")])
+biomes = Array[ExtResource("8_biome")]([ExtResource("9_b_ocean"), ExtResource("9_b_plains"), ExtResource("9_b_hills"), ExtResource("9_b_forest"), ExtResource("9_b_steppe"), ExtResource("9_b_taiga"), ExtResource("9_b_rock_cliff"), ExtResource("9_b_rock_high"), ExtResource("9_b_snow"), ExtResource("9_b_wasteland")])
 spawn_enemies = false
 grass_mesh = ExtResource("4_gqyw6")
 grass_material = ExtResource("5_3sdm7")
+far_grass_tone = 0.45
 
 [node name="Player" parent="." unique_id=1072976797 instance=ExtResource("2_player")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 45.85924, 0)

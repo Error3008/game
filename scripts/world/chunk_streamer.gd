@@ -58,6 +58,13 @@ var _stopping : bool = false
 var _after_stop : Callable = Callable()
 # Общие CylinderShape3D для стволов: ключ = Vector2i(радиус в 0.1 м, высота в 0.5 м). Только основной поток.
 var _trunk_shape_cache : Dictionary = {}
+## Общий материал рельефа всех чанков (shaders/terrain_chunk.gdshader), создаётся при первом чанке.
+var _terrain_mat : ShaderMaterial = null
+const TERRAIN_SHADER := preload("res://shaders/terrain_chunk.gdshader")
+## Переход земли к цвету издали: от grass_lod_distance − FAR_FADE_START_M до − FAR_FADE_END_M, м
+## (трава пропадает целым чанком по расстоянию до его центра — раньше края, отсюда запас).
+const FAR_FADE_START_M := 12.0
+const FAR_FADE_END_M := 2.0
 
 ## Начать загрузку круга вокруг чанка center (сборщики и настройки уже заданы).
 func start(center: Vector2i) -> void:
@@ -258,10 +265,11 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 	if enable_grass and render_enabled:
 		# Передаём уже построенные кэши — grass_builder.terrain_image
 		# больше не вызывает шумы повторно для тех же точек.
-		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h, grid["bare"], grid_size)
+		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h,
+				grid["grass_top"], grid["grass_root"], grid_size)
 		t_phase = _stat_phase("текстура травы", t_phase)
 		var chunk_seed := WorldHash.cell_hash(int(c.x), int(c.y), objects_seed)
-		terrain_data["multimesh"] = grass_builder.build_multimesh(chunk_seed)
+		terrain_data["multimesh"] = grass_builder.build_multimesh(chunk_seed, grid["grass_density"], grid_size)
 		t_phase = _stat_phase("травинки", t_phase)
 		gen_stats.add_count("травинок", (terrain_data["multimesh"] as MultiMesh).instance_count)
 	gen_stats.add_time("чанк в потоке всего", Time.get_ticks_usec() - t_chunk)
@@ -300,14 +308,22 @@ func _get_trunk_shape(trunk_radius: float, height: float) -> CylinderShape3D:
 		_trunk_shape_cache[key] = shape
 	return shape
 
+## Общий материал рельефа: цвет земли, а где трава не рисуется — цвет издали.
+func _terrain_material() -> ShaderMaterial:
+	if _terrain_mat == null:
+		_terrain_mat = ShaderMaterial.new()
+		_terrain_mat.shader = TERRAIN_SHADER
+		var fade_end := grass_lod_distance - FAR_FADE_END_M if grass_lod_distance > 0.0 else 1.0e9
+		var fade_start := grass_lod_distance - FAR_FADE_START_M if grass_lod_distance > 0.0 else 1.0e9 - 1.0
+		_terrain_mat.set_shader_parameter("fade_start", fade_start)
+		_terrain_mat.set_shader_parameter("fade_end", fade_end)
+	return _terrain_mat
+
 func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : Array = [], terrain_data : Dictionary = {}, col_shape: Shape3D = null) -> MeshInstance3D:
 	var chunk_node := MeshInstance3D.new()
 	chunk_node.mesh = mesh_data
 
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	chunk_node.material_override = mat
+	chunk_node.material_override = _terrain_material()
 
 	# Статическая физическая коллизия рельефа чанка (создана в фоне)
 	if col_shape:
@@ -371,6 +387,8 @@ func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : 
 		_grass_upload_queue.push_back({
 			"chunk_node":       chunk_node,
 			"terrain_img":      terrain_data["image"],
+			"top_img":          terrain_data["top_image"],
+			"root_img":         terrain_data["root_image"],
 			"min_h":            terrain_data["min_height"],
 			"max_h":            terrain_data["max_height"],
 			"chunk_world_size": chunk_world_size,
@@ -460,6 +478,8 @@ func _upload_grass_chunk(entry: Dictionary) -> void:
 		var mat_inst := base_mat.duplicate() as ShaderMaterial
 		var tex := ImageTexture.create_from_image(terrain_img)
 		mat_inst.set_shader_parameter("terrain_data", tex)
+		mat_inst.set_shader_parameter("grass_top", ImageTexture.create_from_image(entry["top_img"]))
+		mat_inst.set_shader_parameter("grass_root", ImageTexture.create_from_image(entry["root_img"]))
 		mat_inst.set_shader_parameter("chunk_size_world", chunk_world_size)
 		mat_inst.set_shader_parameter("chunk_world_pos", chunk_world_pos)
 		mat_inst.set_shader_parameter(SCENE_TO_START, scene_to_start())

@@ -177,7 +177,7 @@ func _apply_step() -> void:
 			_sum_usec / 1000.0 / maxi(1, _count), _max_usec / 1000.0])
 
 
-## Рабочий поток: высоты (с каймой для нормалей), цвета, меш с юбками.
+## Рабочий поток: высоты (с каймой для нормалей), цвета издали (без травинок), меш с юбками.
 func _build_tile(key: Vector3i) -> void:
 	var t0 := Time.get_ticks_usec()
 	var level := key.x
@@ -206,12 +206,11 @@ func _build_tile(key: Vector3i) -> void:
 			var pos := origin + Vector2(xi, zi) * cell
 			var dx := (hx[k + ext] - hx[k - ext]) / (2.0 * cell)
 			var dz := (hx[k + 1] - hx[k - 1]) / (2.0 * cell)
-			var cover := sampler.mountain_cover_by_slope(h, rad_to_deg(atan(sqrt(dx * dx + dz * dz))))
 			var y := h + (sampler.micro_height(pos) if level == 0 else 0.0)
 			var i := xi * n + zi
 			verts[i] = Vector3(xi * cell, y, zi * cell)
 			normals[i] = Vector3(-dx, 1.0, -dz).normalized()
-			colors[i] = sampler.color_with_cover(pos, h, cover)
+			colors[i] = sampler.far_color_from_weights(sampler.biome_weights(pos, h, rad_to_deg(atan(sqrt(dx * dx + dz * dz)))))
 
 	var ind := PackedInt32Array()
 	ind.resize(TILE_CELLS * TILE_CELLS * 6)

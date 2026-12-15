@@ -136,7 +136,7 @@ func _check_region(at: Vector2, label: String) -> Dictionary:
 				if ha != hb:
 					h_mismatch += 1
 					max_h_diff = maxf(max_h_diff, absf(ha - hb))
-				if a["colors"][ia] != b["colors"][ib]:
+				if a["colors"][ia] != b["colors"][ib] or a["far_colors"][ia] != b["far_colors"][ib]:
 					col_mismatch += 1
 				var xa := cs if dir.x > 0 else k
 				var za := k if dir.x > 0 else cs
@@ -261,7 +261,7 @@ func _find_forest_point(from: Vector2) -> Vector2:
 				if w < FOREST_MIN_WEIGHT:
 					continue
 				var h := sampler.height_m(p)
-				if h <= sampler.water_level or TerrainSampler.bare_amount(sampler.mountain_cover(p, h)) > sampler.bare_cover_limit:
+				if h <= sampler.water_level or sampler.bare_at(p, h) > sampler.bare_cover_limit:
 					continue
 				# На кольце — ближайшая к from (кольцо квадратное, порядок обхода не важен).
 				if not best.is_finite() or p.distance_squared_to(from) < best.distance_squared_to(from):
@@ -281,10 +281,12 @@ func _chunk_data(c: Vector2) -> Dictionary:
 	var objs: Dictionary = gen.object_scatter.scatter(c)
 	# Трава — как в generate_single_chunk: текстура (высота, маска) и травинки.
 	var terrain: Dictionary = gen.grass_builder.terrain_image(c, objs["grass_obstacles"],
-			grid["heights"], grid["raw_h"], grid["bare"], gen.chunk_size + 1)
-	var blades: PackedFloat32Array = gen.grass_builder.blade_buffer(WorldHash.cell_hash(int(c.x), int(c.y), gen.objects_seed))
+			grid["heights"], grid["raw_h"], grid["grass_top"], grid["grass_root"], gen.chunk_size + 1)
+	var blades: PackedFloat32Array = gen.grass_builder.blade_buffer(
+			WorldHash.cell_hash(int(c.x), int(c.y), gen.objects_seed), grid["grass_density"], gen.chunk_size + 1)
 	return {"grid": grid, "objects": objs["objects"], "grass_obstacles": objs["grass_obstacles"],
-			"grass_img": (terrain["image"] as Image).get_data(),
+			"grass_img": [(terrain["image"] as Image).get_data(), (terrain["top_image"] as Image).get_data(),
+					(terrain["root_image"] as Image).get_data()],
 			"grass_h": [terrain["min_height"], terrain["max_height"]], "grass_blades": blades}
 
 
@@ -308,7 +310,7 @@ func _thr_job(i: int) -> void:
 
 
 func _same_chunk(a: Dictionary, b: Dictionary) -> bool:
-	for k: String in ["heights", "raw_h", "colors"]:
+	for k: String in ["heights", "raw_h", "colors", "far_colors"]:
 		if a["grid"][k] != b["grid"][k]:
 			return false
 	for k: String in ["grass_obstacles", "grass_img", "grass_h", "grass_blades"]:

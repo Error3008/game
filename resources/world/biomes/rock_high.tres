@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://cmml5abtufp48"]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Высокогорье"
+ground_color = Color(0.47, 0.44, 0.41, 1)
+priority = 80
+height_range = Vector2(400, 100000)
+height_blend = 100.0
+bare = true
+grass_density = 0.0

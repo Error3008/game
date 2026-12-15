@@ -62,6 +62,8 @@ var _t_last_print : int = 0
 # Высоты по пикселям, м: без мелкого шума (цвет биомов) и с ним (режим «по высоте»).
 var _h_norm : PackedFloat32Array
 var _h_m : PackedFloat32Array
+## Множители биомов для маски объектов (любой объект), считаются в начале render().
+var _object_factors : PackedFloat32Array
 
 
 func render() -> Image:
@@ -71,6 +73,7 @@ func render() -> Image:
 		return Image.create(image_size, image_size, false, Image.FORMAT_RGB8)
 	_t_start = Time.get_ticks_msec()
 	_t_last_print = _t_start
+	_object_factors = sampler.object_factors(null)
 	_compute_heights()
 	var map := _compute_colors()
 	if draw_grid:
@@ -198,7 +201,7 @@ func _pixel_color(x: int, y: int) -> Color:
 				return Color(0.0, 0.1, 0.3).lerp(Color(0.1, 0.4, 0.7), norm_h)
 			return Color(norm_h, norm_h, norm_h)
 		Mode.FOREST_SPAWN_MASK:
-			var w_f := sampler.forest_weight(world_pos)
+			var w_f := sampler.objects_weight(world_pos, _object_factors)
 			return Color(w_f * 0.1, 0.08 + w_f * 0.7, w_f * 0.15)
 		Mode.ROUGHNESS_MAP:
 			var w_h := sampler.hill_area(world_pos)

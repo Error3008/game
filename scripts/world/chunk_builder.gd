@@ -12,7 +12,9 @@ var cell_size : float = 1.0
 
 ## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
 ## heights — финальные (высота + мелкий шум), raw_h — без мелкого шума (для уровня воды), м; colors — цвет вершин;
-## bare — доля камня и снега 0…1 (TerrainSampler.bare_amount), по ней трава не растёт на голых горах.
+## far_colors — цвет издали (TerrainSampler.far_color_from_weights), к нему земля переходит там, где кончается трава;
+## grass_density — плотность травы 0…1, grass_top / grass_root — цвета травы (верхушка, корень),
+## всё смешано по весам биомов (TerrainSampler.grass_from_weights).
 ## Чистая функция от координат; её же проверяет тест детерминизма.
 func grid(c: Vector2) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
@@ -22,13 +24,19 @@ func grid(c: Vector2) -> Dictionary:
 	var heights : Array[float] = []
 	var raw_h   : Array[float] = []
 	var colors  : Array[Color] = []
-	var bare    : Array[float] = []
+	var far_colors : Array[Color] = []
+	var grass_density : Array[float] = []
+	var grass_top     : Array[Color] = []
+	var grass_root    : Array[Color] = []
 	heights.resize(grid_size * grid_size)
 	raw_h.resize(grid_size * grid_size)
 	colors.resize(grid_size * grid_size)
-	bare.resize(grid_size * grid_size)
-	# Высоты с каймой в одну клетку: крутизна для покрова гор — по соседним точкам,
-	# без пересчёта высоты (как в TerrainSampler.mountain_cover, шаг — клетка).
+	far_colors.resize(grid_size * grid_size)
+	grass_density.resize(grid_size * grid_size)
+	grass_top.resize(grid_size * grid_size)
+	grass_root.resize(grid_size * grid_size)
+	# Высоты с каймой в одну клетку: крутизна для выбора биома — по соседним точкам,
+	# без пересчёта высоты (как в TerrainSampler.slope_deg, шаг — клетка).
 	const border := 1
 	var ext := grid_size + 2 * border
 	var hx := PackedFloat64Array()
@@ -46,10 +54,15 @@ func grid(c: Vector2) -> Dictionary:
 			heights[xi * grid_size + zi] = h + sampler.micro_height(pos)
 			var dx := (hx[k + ext] - hx[k - ext]) / (2.0 * cell_size)
 			var dz := (hx[k + 1] - hx[k - 1]) / (2.0 * cell_size)
-			var cover := sampler.mountain_cover_by_slope(h, rad_to_deg(atan(sqrt(dx * dx + dz * dz))))
-			colors[xi * grid_size + zi]  = sampler.color_with_cover(pos, h, cover)
-			bare[xi * grid_size + zi]    = TerrainSampler.bare_amount(cover)
-	return {"heights": heights, "raw_h": raw_h, "colors": colors, "bare": bare}
+			var w := sampler.biome_weights(pos, h, rad_to_deg(atan(sqrt(dx * dx + dz * dz))))
+			colors[xi * grid_size + zi]  = sampler.color_from_weights(w)
+			far_colors[xi * grid_size + zi] = sampler.far_color_from_weights(w)
+			var g := sampler.grass_from_weights(w)
+			grass_density[xi * grid_size + zi] = g[0]
+			grass_top[xi * grid_size + zi]     = Color(g[1], g[2], g[3])
+			grass_root[xi * grid_size + zi]    = Color(g[4], g[5], g[6])
+	return {"heights": heights, "raw_h": raw_h, "colors": colors, "far_colors": far_colors,
+			"grass_density": grass_density, "grass_top": grass_top, "grass_root": grass_root}
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.
@@ -58,18 +71,22 @@ func grid(c: Vector2) -> Dictionary:
 func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 	var heights : Array[float] = chunk_grid["heights"]
 	var colors  : Array[Color] = chunk_grid["colors"]
+	var far_colors : Array[Color] = chunk_grid["far_colors"]
 	var grid_size := chunk_size + 1
 	var vert_count  := grid_size * grid_size
 	var index_count := chunk_size * chunk_size * 6
 
 	var verts         := PackedVector3Array()
 	var vertex_colors := PackedColorArray()
+	# Цвет издали — в CUSTOM0 (RGBA8: 4 байта на вершину), читает shaders/terrain_chunk.gdshader.
+	var far_bytes     := PackedByteArray()
 	var ind_arr       := PackedInt32Array()
 	# Накопитель ненормированных нормалей — суммируем со всех треугольников
 	var normals_accum : Array[Vector3] = []
 
 	verts.resize(vert_count)
 	vertex_colors.resize(vert_count)
+	far_bytes.resize(vert_count * 4)
 	ind_arr.resize(index_count)
 	normals_accum.resize(vert_count)
 
@@ -82,6 +99,11 @@ func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 			var i := xi * grid_size + zi
 			verts[i]         = Vector3(xi * cell_size, heights[i], zi * cell_size)
 			vertex_colors[i] = colors[i]
+			var fc := far_colors[i]
+			far_bytes[i * 4]     = fc.r8
+			far_bytes[i * 4 + 1] = fc.g8
+			far_bytes[i * 4 + 2] = fc.b8
+			far_bytes[i * 4 + 3] = 255
 
 	# Строим индексы и накапливаем взвешенные нормали
 	var ind_idx := 0
@@ -128,10 +150,12 @@ func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_NORMAL] = normals_packed
 	arrays[Mesh.ARRAY_COLOR]  = vertex_colors
+	arrays[Mesh.ARRAY_CUSTOM0] = far_bytes
 	arrays[Mesh.ARRAY_INDEX]  = ind_arr
 
 	var chunk_mesh := ArrayMesh.new()
-	chunk_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	chunk_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {},
+			Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 
 	# Форма физической коллизии чанка (строится в фоновом потоке)
 	var col_faces := PackedVector3Array()

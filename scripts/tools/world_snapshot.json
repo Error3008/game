@@ -4,14 +4,14 @@
 		1992
 	],
 	"heights_sha256": "9914598ab64d1f6aff6850a85d9fc26f5157b8dfe5247f0255c59efe2516f329",
-	"colors_sha256": "0d54523afbe4bf4cd60766d2f49de4c94c5750e550fd4562d097a8b6d77b08fe",
-	"objects_sha256": "57d6a3a8e7c093d447b524eaa9d7c28c4eb76031ee69185abb5b9e561c56cfce",
-	"grass_texture_sha256": "1b0520264c7d6224e5babc54ebc991e7b181d0882f01a8932d577de164207666",
-	"grass_blades_sha256": "408dfce02ac8f5c6871b02197e03aeb3c37a57c86a8c89a0f19cde3960d0fbae",
-	"tree_count": 154,
+	"colors_sha256": "763029cd6891d92d92973452d6e0f4786daf3faa13a7ac2b5c02db889538b136",
+	"objects_sha256": "272472248ef6a29339dcd3d7736fc930b406f81b6a1e9ca67848a2c79560bd7a",
+	"grass_texture_sha256": "9a95ce2a405628cc214971486c35311ad7b64b37b5fb506f6ed78b14ed887271",
+	"grass_blades_sha256": "3ca54b04c119377ad562285b23468b6fece4a8c2de801608298e569ea990fa1a",
+	"tree_count": 175,
 	"trees_by_item": {
-		"tree_2": 122,
-		"tree_1": 29,
+		"tree_2": 133,
+		"tree_1": 39,
 		"tree_3": 3
 	},
 	"region_size": 6,
@@ -23,14 +23,14 @@
 			1992
 		],
 		"heights_sha256": "ba160e2b67d89bed2e1f651a72e89f0686f5b2cb6e95294cdea20a61530d6228",
-		"colors_sha256": "83ba9e3e86f1ec71df63124eb8dc38555ea3e86719675f109e8c45283258fa13",
-		"objects_sha256": "0c1c6d7ea28ae85252fceec4cf5822555c4318419de48dd71f723ecf93e7617a",
-		"grass_texture_sha256": "bd677e51807c8f721324eecc1da8dd8d2a7c2d76838be1adc8dbd3d918796497",
-		"grass_blades_sha256": "6a6620cdf4201af1685e075a407deb26bc8d37f94951510caa906c665b305dd4",
-		"tree_count": 169,
+		"colors_sha256": "b46f917c67c26f76b4ecaffa8e18915ac7265bf1664f7adad8f8a2ee633fcca4",
+		"objects_sha256": "f9cb9609fb63792d297e38be6427346a4e1de9a8d252f69b644c92a8ae38253e",
+		"grass_texture_sha256": "f228a3dc951855d1c48a3f02bca955b42d984679b3ad2693ca6da90dbfe35642",
+		"grass_blades_sha256": "aede3164b8ae509ca1d3462d2acf9f97a0cbba1ce24029315b81ca8d999067f7",
+		"tree_count": 205,
 		"trees_by_item": {
-			"tree_2": 140,
-			"tree_1": 29
+			"tree_2": 167,
+			"tree_1": 38
 		}
 	}
 }
