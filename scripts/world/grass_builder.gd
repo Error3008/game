@@ -49,8 +49,9 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 
 	var step := maxf(0.05, texture_step)
 	var tex_size := clampi(int(round(chunk_world_size / step)), 16, 256)
-
-	var img := Image.create(tex_size, tex_size, false, Image.FORMAT_RGF)
+	# Картинка RGF собирается массивом: 2 float на точку (R — высота, G — маска), строка = py.
+	var data := PackedFloat32Array()
+	data.resize(tex_size * tex_size * 2)
 
 	# Диапазон фактических высот рельефа чанка — нужен для плотного
 	# custom_aabb травы (см. spawn_chunk)
@@ -60,22 +61,58 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 	# slope_step в локальных единицах чанка (0.5 м, как было раньше)
 	var slope_step := 0.5
 
-	# 1. Заполняем рельеф и базовую маску уклона/воды.
-	# Высоты берём из кэша через билинейную интерполяцию — шумы здесь не вызываются.
-	for px in range(tex_size):
-		for py in range(tex_size):
-			# Edge-aligned UV: первый пиксель строго на u=0.0, последний на u=1.0.
-			# Устраняет half-texel смещение, из-за которого края чанка читали
-			# шейдером смещённые высоты и маски.
-			var u := float(px) / float(tex_size - 1)
-			var v := float(py) / float(tex_size - 1)
-			var local_x := u * chunk_world_size
-			var local_z := v * chunk_world_size
+	# Клетка сетки и вес внутри неё для каждого столбца (строки — те же числа): в самой точке и на
+	# ±slope_step (для уклона). Та же арифметика, что в _bilerp_cache, — результат совпадает до бита,
+	# но клетка ищется 64 раза на чанк, а не на каждую выборку.
+	var cell_c := PackedInt32Array()
+	var t_c := PackedFloat64Array()
+	var cell_p := PackedInt32Array()
+	var t_p := PackedFloat64Array()
+	var cell_m := PackedInt32Array()
+	var t_m := PackedFloat64Array()
+	cell_c.resize(tex_size)
+	t_c.resize(tex_size)
+	cell_p.resize(tex_size)
+	t_p.resize(tex_size)
+	cell_m.resize(tex_size)
+	t_m.resize(tex_size)
+	for i in range(tex_size):
+		# Edge-aligned UV: первый пиксель строго на u=0.0, последний на u=1.0.
+		# Устраняет half-texel смещение, из-за которого края чанка читали
+		# шейдером смещённые высоты и маски.
+		var local := float(i) / float(tex_size - 1) * chunk_world_size
+		var f := local / cell_size
+		var ci := clampi(floori(f), 0, cache_gs - 2)
+		cell_c[i] = ci
+		t_c[i] = clampf(f - float(ci), 0.0, 1.0)
+		f = (local + slope_step) / cell_size
+		ci = clampi(floori(f), 0, cache_gs - 2)
+		cell_p[i] = ci
+		t_p[i] = clampf(f - float(ci), 0.0, 1.0)
+		f = (local - slope_step) / cell_size
+		ci = clampi(floori(f), 0, cache_gs - 2)
+		cell_m[i] = ci
+		t_m[i] = clampf(f - float(ci), 0.0, 1.0)
 
-			# Финальная высота (с масштабом и микрорельефом) из кэша
-			var world_y := _bilerp_cache(heights_cache, local_x, local_z, cache_gs)
+	# 1. Заполняем рельеф и базовую маску уклона/воды.
+	# Высоты — билинейная интерполяция кэша (как _bilerp_cache, расписана в цикле) — шумы здесь не вызываются.
+	var lo := max_slope - 6.0
+	for px in range(tex_size):
+		var xi := cell_c[px] * cache_gs
+		var tx := t_c[px]
+		var xp := cell_p[px] * cache_gs
+		var txp := t_p[px]
+		var xm := cell_m[px] * cache_gs
+		var txm := t_m[px]
+		for py in range(tex_size):
+			var zi := cell_c[py]
+			var tz := t_c[py]
+			# Финальная высота (с масштабом и микрорельефом)
+			var world_y := lerpf(lerpf(heights_cache[xi + zi], heights_cache[xi + cache_gs + zi], tx),
+					lerpf(heights_cache[xi + zi + 1], heights_cache[xi + cache_gs + zi + 1], tx), tz)
 			# Высота без мелкого шума для проверки уровня воды
-			var raw := _bilerp_cache(raw_h_cache, local_x, local_z, cache_gs)
+			var raw := lerpf(lerpf(raw_h_cache[xi + zi], raw_h_cache[xi + cache_gs + zi], tx),
+					lerpf(raw_h_cache[xi + zi + 1], raw_h_cache[xi + cache_gs + zi + 1], tx), tz)
 
 			if world_y < min_h:
 				min_h = world_y
@@ -86,17 +123,27 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 			if raw <= water_level:
 				mask = 0.0
 			else:
-				# Уклон через конечные разности из кэша — без вызова шумов
-				var h_dx := (_bilerp_cache(heights_cache, local_x + slope_step, local_z, cache_gs)
-						   - _bilerp_cache(heights_cache, local_x - slope_step, local_z, cache_gs)) \
-						   / (2.0 * slope_step)
-				var h_dz := (_bilerp_cache(heights_cache, local_x, local_z + slope_step, cache_gs)
-						   - _bilerp_cache(heights_cache, local_x, local_z - slope_step, cache_gs)) \
-						   / (2.0 * slope_step)
+				# Уклон через конечные разности (±slope_step по x и по z)
+				var h_xp := lerpf(lerpf(heights_cache[xp + zi], heights_cache[xp + cache_gs + zi], txp),
+						lerpf(heights_cache[xp + zi + 1], heights_cache[xp + cache_gs + zi + 1], txp), tz)
+				var h_xm := lerpf(lerpf(heights_cache[xm + zi], heights_cache[xm + cache_gs + zi], txm),
+						lerpf(heights_cache[xm + zi + 1], heights_cache[xm + cache_gs + zi + 1], txm), tz)
+				var zp := cell_p[py]
+				var tzp := t_p[py]
+				var zm := cell_m[py]
+				var tzm := t_m[py]
+				var h_zp := lerpf(lerpf(heights_cache[xi + zp], heights_cache[xi + cache_gs + zp], tx),
+						lerpf(heights_cache[xi + zp + 1], heights_cache[xi + cache_gs + zp + 1], tx), tzp)
+				var h_zm := lerpf(lerpf(heights_cache[xi + zm], heights_cache[xi + cache_gs + zm], tx),
+						lerpf(heights_cache[xi + zm + 1], heights_cache[xi + cache_gs + zm + 1], tx), tzm)
+				var h_dx := (h_xp - h_xm) / (2.0 * slope_step)
+				var h_dz := (h_zp - h_zm) / (2.0 * slope_step)
 				var slope_deg := rad_to_deg(atan(sqrt(h_dx * h_dx + h_dz * h_dz)))
-				mask = clampf(1.0 - smoothstep(max_slope - 6.0, max_slope, slope_deg), 0.0, 1.0)
+				mask = clampf(1.0 - smoothstep(lo, max_slope, slope_deg), 0.0, 1.0)
 
-			img.set_pixel(px, py, Color(world_y, mask, 0.0, 1.0))
+			var o := (py * tex_size + px) * 2
+			data[o] = world_y
+			data[o + 1] = mask
 
 	# 2. Штампуем препятствия (деревья, валуны) в маску травы с плавным затуханием.
 	# Координаты пикселей согласованы с edge-aligned UV (tex_size - 1), без half-texel сдвига.
@@ -125,8 +172,10 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 
 				if dist < r_px:
 					var fade := clampf((dist - inner_r_px) / maxf(0.001, r_px - inner_r_px), 0.0, 1.0)
-					var col := img.get_pixel(px, py)
-					img.set_pixel(px, py, Color(col.r, col.g * fade, 0.0, 1.0))
+					var o := (py * tex_size + px) * 2 + 1
+					data[o] = data[o] * fade
+
+	var img := Image.create_from_data(tex_size, tex_size, false, Image.FORMAT_RGF, data.to_byte_array())
 
 	# 3. Цвета травы: пиксель = точка сетки (x, z); шейдер читает их с линейным сглаживанием.
 	var top_img := Image.create(cache_gs, cache_gs, false, Image.FORMAT_RGB8)
@@ -147,13 +196,39 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 
 ## MultiMesh травинок чанка (только с окном).
 func build_multimesh(grass_seed: int, density_cache: Array[float], cache_gs: int) -> MultiMesh:
-	var buf := blade_buffer(grass_seed, density_cache, cache_gs)
+	var buf := _shuffled(blade_buffer(grass_seed, density_cache, cache_gs), grass_seed)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = mesh
 	mm.instance_count = floori(buf.size() / 12.0)
 	mm.buffer = buf
 	return mm
+
+
+## Травинки в случайном (по сиду чанка) порядке: номер травинки в буфере — её «ранг» для густоты
+## по расстоянию (шейдер травы прячет дальние по рангу, загрузчик отрезает хвост буфера целиком,
+## и прореживание выходит равномерным по чанку). Эталон мира сверяет blade_buffer до перемешивания.
+func _shuffled(buf: PackedFloat32Array, grass_seed: int) -> PackedFloat32Array:
+	var n := floori(buf.size() / 12.0)
+	var order := PackedInt32Array()
+	order.resize(n)
+	for i in n:
+		order[i] = i
+	var rng := RandomNumberGenerator.new()
+	rng.seed = grass_seed
+	for i in range(n - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var t := order[i]
+		order[i] = order[j]
+		order[j] = t
+	var out := PackedFloat32Array()
+	out.resize(buf.size())
+	for i in n:
+		var src := order[i] * 12
+		var dst := i * 12
+		for k in 12:
+			out[dst + k] = buf[src + k]
+	return out
 
 
 ## Положения травинок чанка: 12 чисел на травинку (строки матрицы Transform3D), без MultiMesh —

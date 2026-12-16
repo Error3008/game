@@ -2,9 +2,18 @@
 
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_item"]
-[ext_resource type="Resource" path="res://resources/world/objects/tree_1.tres" id="3_tree1"]
-[ext_resource type="Resource" path="res://resources/world/objects/tree_2.tres" id="4_tree2"]
-[ext_resource type="Resource" path="res://resources/world/objects/tree_3.tres" id="5_tree3"]
+[ext_resource type="Resource" path="res://resources/world/objects/birch_1.tres" id="o_birch_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/branches_1.tres" id="o_branches_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/bush_1.tres" id="o_bush_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/fern_1.tres" id="o_fern_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/flowers_3.tres" id="o_flowers_3"]
+[ext_resource type="Resource" path="res://resources/world/objects/log_1.tres" id="o_log_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/mushroom_1.tres" id="o_mushroom_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/pine_1.tres" id="o_pine_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/stump_1.tres" id="o_stump_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/tree_1.tres" id="o_tree_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/tree_2.tres" id="o_tree_2"]
+[ext_resource type="Resource" path="res://resources/world/objects/tree_3.tres" id="o_tree_3"]
 
 [resource]
 script = ExtResource("1_biome")
@@ -13,7 +22,10 @@ ground_color = Color(0.18, 0.47, 0.18, 1)
 priority = 20
 humidity_range = Vector2(0.5, 10)
 humidity_blend = 0.04
-objects = Array[ExtResource("2_item")]([ExtResource("3_tree1"), ExtResource("4_tree2"), ExtResource("5_tree3")])
+objects = Array[ExtResource("2_item")]([ExtResource("o_tree_1"), ExtResource("o_tree_2"), ExtResource("o_tree_3"), ExtResource("o_birch_1"), ExtResource("o_pine_1"), ExtResource("o_bush_1"), ExtResource("o_stump_1"), ExtResource("o_log_1"), ExtResource("o_branches_1"), ExtResource("o_mushroom_1"), ExtResource("o_fern_1"), ExtResource("o_flowers_3")])
 grass_density = 0.6
 grass_color = Color(0, 0.62, 0.05, 1)
 grass_color_root = Color(0, 0.26, 0.02, 1)
+canopy_cover = 0.6
+canopy_height = 10.0
+canopy_color = Color(0.42, 0.55, 0.16, 1)

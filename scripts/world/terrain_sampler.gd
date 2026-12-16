@@ -192,15 +192,17 @@ func objects_weight(pos: Vector2, factors: PackedFloat32Array) -> float:
 	return t
 
 
-## Множители биомов для objects_weight: плотность объектов биома, если в его списке есть item
-## (item = null — любой объект), иначе 0.
+## Множители биомов для objects_weight: плотность объектов биома (× множитель объекта в этом биоме),
+## если в его списке есть item (item = null — любой объект), иначе 0.
 func object_factors(item: SpawnableItem) -> PackedFloat32Array:
 	var f := PackedFloat32Array()
 	f.resize(biomes.size())
 	for i in range(biomes.size()):
 		var b: BiomeData = biomes[i]
-		if (item == null and not b.objects.is_empty()) or (item != null and b.objects.has(item)):
+		if item == null and not b.objects.is_empty():
 			f[i] = b.object_density
+		elif item != null and b.objects.has(item):
+			f[i] = b.object_density * float(b.object_multipliers.get(item, 1.0))
 	return f
 
 

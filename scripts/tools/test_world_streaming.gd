@@ -3,7 +3,7 @@ extends SceneTree
 ##
 ## Одна загрузка generated_world.tscn, сценарии подряд:
 ##   1. старт: игрок на земле, высота совпадает с рельефом, чанков вне радиуса нет, дублей нет;
-##   2. ходьба WALK_M м (20 м/с, как бег с запасом): кольцо следует за игроком, после остановки — то же, что на старте;
+##   2. ходьба WALK_M м (20 м/с, как бег с запасом; без окна шаг ждёт подгрузку земли впереди): кольцо следует за игроком, после остановки — то же, что на старте;
 ##   3. перенос начала координат: телепорт на 3,8 км (переноса ещё нет), затем пешком через порог 4 км —
 ##      ровно один перенос, шаг в координатах мира как обычный, высота не прыгает, чанков в этот кадр
 ##      пропадает не больше, чем в обычный кадр ходьбы (т. е. ничего не перегружается);
@@ -37,6 +37,7 @@ var prev_rebase := 0
 var rebase_at_walk_start := 0
 var max_removed := 0
 var max_step := 0.0
+var wait_frames := 0               # кадров ходьбы, когда земля под следующим шагом ещё не загрузилась
 var rng := RandomNumberGenerator.new()
 
 
@@ -195,6 +196,14 @@ func _walk_step() -> void:
 		max_removed = maxi(max_removed, removed)
 	prev_ids = ids
 	prev_local = local
+	# Без окна кадры идут быстрее реального времени, а чанки грузятся в реальном — ждём землю под
+	# следующим шагом, иначе тест обгоняет подгрузку и игрок падает за край загруженного.
+	var nxt := player.global_position + Vector3(dir.x, 0.0, dir.y) * (STEP_M + 2.0)
+	var ground := player.get_world_3d().direct_space_state.intersect_ray(
+			PhysicsRayQueryParameters3D.create(nxt + Vector3.UP * 200.0, nxt + Vector3.DOWN * 200.0, 1))
+	if ground.is_empty():
+		wait_frames += 1
+		return
 	player.global_position += Vector3(dir.x, 0.0, dir.y) * STEP_M
 	walked += STEP_M
 
@@ -202,6 +211,7 @@ func _walk_step() -> void:
 func _start_walk() -> void:
 	walked = 0.0
 	max_step = 0.0
+	wait_frames = 0
 	max_removed = 0
 	prev_local = gen.to_local(player.global_position)
 	prev_ids = _ids()
@@ -235,7 +245,7 @@ func _physics_process(_delta: float) -> bool:
 		2:
 			_walk_step()
 			if walked >= WALK_M:
-				print("   прошли %.0f м, наибольший шаг за кадр %.3f м" % [walked, max_step])
+				print("   прошли %.0f м, наибольший шаг за кадр %.3f м, ждали подгрузку %d кадров" % [walked, max_step, wait_frames])
 				if _rebases() != rebase_at_walk_start:
 					_fail("ходьба у старта: перенос не ожидался (%d)" % _rebases())
 				_next(3)
@@ -256,7 +266,7 @@ func _physics_process(_delta: float) -> bool:
 		5:
 			_walk_step()
 			if walked >= 500.0:
-				print("   прошли %.0f м, наибольший шаг за кадр %.3f м" % [walked, max_step])
+				print("   прошли %.0f м, наибольший шаг за кадр %.3f м, ждали подгрузку %d кадров" % [walked, max_step, wait_frames])
 				if _rebases() - rebase_at_walk_start != 1:
 					_fail("через порог: переносов %d, ожидался 1" % (_rebases() - rebase_at_walk_start))
 				_next(6)

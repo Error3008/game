@@ -24,7 +24,17 @@ var items : Array[SpawnableItem] = []
 var _spawn_noises : Array[FastNoiseLite] = []
 # Множители биомов для каждого типа (TerrainSampler.object_factors), по порядку items.
 var _factors : Array[PackedFloat32Array] = []
+# Наибольший множитель биома для каждого типа: вес спавна не выше его (веса биомов в сумме 1).
+var _max_factor := PackedFloat32Array()
+# Запас за краем чанка для каждого типа, м (см. _setup_near_rules): чтобы объекты у края чанка
+# решались так же, как в соседнем чанке, — с учётом столкновений и правила «только рядом с».
+var _reach := PackedFloat32Array()
+# Соседи для правила «только рядом с» (только те, что ставятся раньше), по порядку items.
+var _near_targets : Array = []
 var _placeholder_meshes : Dictionary = {}
+# Средний пояс (см. _setup_far): номера типов «виден издалека» в items и их запас за краем плитки, м.
+var _far_types := PackedInt32Array()
+var _far_reach := PackedFloat32Array()
 
 
 ## Подготовка в основном потоке: типы объектов из списков биомов sampler (без повторов),
@@ -42,9 +52,15 @@ func setup(world_seed: int) -> void:
 		return a.name < b.name)
 
 	_factors = []
+	_max_factor = PackedFloat32Array()
 	_spawn_noises = []
 	for it in items:
-		_factors.append(sampler.object_factors(it))
+		var f := sampler.object_factors(it)
+		_factors.append(f)
+		var fmax := 0.0
+		for v in f:
+			fmax = maxf(fmax, v)
+		_max_factor.append(fmax)
 		# Заглушки — заранее, чтобы потоки только читали кэш
 		if it.mesh == null:
 			placeholder_mesh(it)
@@ -56,6 +72,81 @@ func setup(world_seed: int) -> void:
 		if it.spawn_noise != null:
 			n = TerrainSampler.noise_copy(it.spawn_noise, it.spawn_noise.seed + world_seed, it.spawn_noise_size)
 		_spawn_noises.append(n)
+	_setup_near_rules()
+	_setup_far()
+
+
+## Насколько объект типа может отойти от центра своей ячейки, м: сдвиг в ячейке + радиус группы.
+static func spread(it: SpawnableItem) -> float:
+	return it.spacing_radius * 0.72 + (it.cluster_radius if is_cluster(it) else 0.0)
+
+
+## Россыпь ли тип (в группе может быть больше одного объекта).
+static func is_cluster(it: SpawnableItem) -> bool:
+	return it.cluster_count.y > 1 and it.cluster_radius > 0.0
+
+
+## Наибольший масштаб экземпляра типа.
+static func max_scale(it: SpawnableItem) -> float:
+	return maxf(it.scale_min, it.scale_max)
+
+
+## Наибольшая дистанция, на которой тип it сверяет столкновение с более крупным типом o, м
+## (как в проверке столкновений scatter(), при наибольших масштабах); -1 — не сверяет.
+static func collision_reach(it: SpawnableItem, o: SpawnableItem) -> float:
+	if not it.check_collisions:
+		return -1.0
+	var mine := it.spacing_radius * max_scale(it)
+	if o.is_obstacle:
+		if it.collide_only_with_trunks or not it.is_obstacle:
+			return mine + o.trunk_radius * max_scale(o)
+		return mine + o.spacing_radius * max_scale(o)
+	if it.collide_only_with_trunks:
+		return -1.0
+	return mine + o.spacing_radius * max_scale(o)
+
+
+## Запас за краем чанка для каждого типа и соседи для «только рядом с».
+## need[i] — насколько далеко за краем решение «ставить ли объект типа i» должно совпадать с соседним
+## чанком. Для своих объектов — 0. Идём от мелких к крупным: мелкий в зоне need сверяется с крупными
+## на дистанции столкновения (и ищет соседей в радиусе «рядом с») — значит, крупных нужно знать ещё дальше.
+## Обходимые ячейки — с запасом на соседей своего типа (их столкновения меж собой) и на сдвиг в ячейке.
+func _setup_near_rules() -> void:
+	_near_targets = []
+	var need := PackedFloat64Array()
+	for it in items:
+		need.append(0.0)
+		_near_targets.append([])
+	_reach = PackedFloat32Array()
+	_reach.resize(items.size())
+	for ti in range(items.size() - 1, -1, -1):
+		var it := items[ti]
+		if not it.near_items.is_empty():
+			if it.near_radius <= 0.0:
+				push_warning("ObjectScatter: у «%s» список «только рядом с» задан, а радиус 0 — правило выключено." % it.name)
+			else:
+				var targets : Array[SpawnableItem] = []
+				for t in it.near_items:
+					if t == null:
+						continue
+					var tj := items.find(t)
+					if tj < 0:
+						push_warning("ObjectScatter: сосед «%s» для «%s» не стоит ни в одном биоме — «%s» не появится." % [t.name, it.name, it.name])
+					elif tj >= ti:
+						push_warning("ObjectScatter: сосед «%s» для «%s» ставится не раньше него (радиус меньше или равен) — не учитывается." % [t.name, it.name])
+					else:
+						targets.append(t)
+						need[tj] = maxf(need[tj], need[ti] + it.near_radius)
+				_near_targets[ti] = targets
+		for j in range(ti):
+			var c := collision_reach(it, items[j])
+			if c >= 0.0:
+				need[j] = maxf(need[j], need[ti] + c)
+		# Соседи своего типа: у одиночных — столкновение двух экземпляров; россыпь с чужими группами не сверяется.
+		var same := 0.0
+		if it.check_collisions and not is_cluster(it):
+			same = 2.0 * it.spacing_radius * max_scale(it)
+		_reach[ti] = need[ti] + same + spread(it)
 
 
 ## Модель-заглушка для объекта без меша; кэш по spacing_radius.
@@ -79,10 +170,32 @@ func placeholder_mesh(item: SpawnableItem) -> Mesh:
 	return box
 
 
+## Шаг сетки, по которой берутся веса биомов для объектов, м. Веса биомов меняются плавно (десятки м),
+## а считать их дорого (высота, климат, холмы) — поэтому один расчёт на клетку 2×2 м в её центре
+## (чистая функция клетки: результат не зависит от чанка), общий для всех типов объектов чанка.
+const BIOME_CELL_M : float = 2.0
+
+
+## Веса биомов для объектов в клетке BIOME_CELL_M, где лежит pos; cache — словарь на один scatter().
+## cell_m — размер клетки (средний пояс берёт крупнее, FAR_BIOME_CELL_M); один cache — одна клетка.
+func biome_weights_cell(pos: Vector2, cache: Dictionary = {}, cell_m: float = BIOME_CELL_M) -> PackedFloat32Array:
+	var key := Vector2i(floori(pos.x / cell_m), floori(pos.y / cell_m))
+	if cache.has(key):
+		return cache[key]
+	var center := (Vector2(key) + Vector2(0.5, 0.5)) * cell_m
+	var w := sampler.biome_weights(center, sampler.height_m(center), 0.0)
+	cache[key] = w
+	return w
+
+
 ## Вес спавна типа ti в точке: биомы, в списках которых есть этот тип (вес × плотность объектов),
 ## умноженные на маску собственного шума объекта, если он задан.
-func spawn_weight_at(ti: int, pos: Vector2) -> float:
-	var w := sampler.objects_weight(pos, _factors[ti])
+func spawn_weight_at(ti: int, pos: Vector2, cache: Dictionary = {}, cell_m: float = BIOME_CELL_M) -> float:
+	var bw := biome_weights_cell(pos, cache, cell_m)
+	var f := _factors[ti]
+	var w := 0.0
+	for i in range(bw.size()):
+		w += f[i] * bw[i]
 	var noise := _spawn_noises[ti]
 	if noise != null and w > 0.0:
 		var item := items[ti]
@@ -93,7 +206,177 @@ func spawn_weight_at(ti: int, pos: Vector2) -> float:
 	return w
 
 
-## Объекты чанка c: {"objects": [{item, multimesh, transforms, trunks, trunk_heights}],
+## Можно ли поставить объект типа item в точке pos2d (высота h_center): вода, высота над водой,
+## «голое», крутизна склона. Общая для ближней и дальней расстановки.
+## x, z — в двойной точности (как в расстановке), pos2d = Vector2(x, z).
+func _terrain_ok(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h_center: float) -> bool:
+	if h_center <= water_level:
+		return false
+	# Высота над водой «от и до» (от уровня океана; озёра и реки — пересмотреть).
+	var above_water := h_center - water_level
+	if above_water < item.water_height_range.x or above_water > item.water_height_range.y:
+		return false
+	# Голая гора (камень, снег) — без деревьев (валунам можно).
+	if not item.allow_on_bare and sampler.bare_at(pos2d, h_center) > sampler.bare_cover_limit:
+		return false
+	# Крутизна склона
+	if item.check_slope or item.min_slope > 0.0:
+		var step := 0.5
+		var h_dx := (sampler.height_m(Vector2(x + step, z)) - sampler.height_m(Vector2(x - step, z))) / (2.0 * step)
+		var h_dz := (sampler.height_m(Vector2(x, z + step)) - sampler.height_m(Vector2(x, z - step))) / (2.0 * step)
+		var slope_deg := rad_to_deg(atan(sqrt(h_dx * h_dx + h_dz * h_dz)))
+		if (item.check_slope and slope_deg > item.max_slope) or slope_deg < item.min_slope:
+			return false
+	return true
+
+
+## Сталкивается ли объект (тип item, точка x/z, радиус кроны eff_spacing) с уже поставленными:
+## разделение радиусов — крона против кроны, мелочь против ствола.
+func _collides(item: SpawnableItem, cluster: bool, group_id: Vector2i, x: float, z: float,
+		eff_spacing: float, placed: Array[Dictionary]) -> bool:
+	if not item.check_collisions:
+		return false
+	for obs in placed:
+		# Россыпь не сверяется с чужими группами своего типа (иначе зависит от порядка обхода).
+		if cluster and obs["item"] == item and obs["group"] != group_id:
+			continue
+		var dx : float = x - obs["x"]
+		var dz : float = z - obs["z"]
+		var min_dist : float = 0.0
+		if obs["is_obstacle"]:
+			if item.collide_only_with_trunks or not item.is_obstacle:
+				# Мелкие детали (камни/кусты/грибы) проверяют коллизию только со стволом дерева
+				min_dist = eff_spacing + obs["trunk_radius"]
+			else:
+				# Дерево против дерева — дистанция крон
+				min_dist = eff_spacing + obs["spacing_radius"]
+		else:
+			if item.collide_only_with_trunks:
+				continue
+			min_dist = eff_spacing + obs["spacing_radius"]
+		if dx * dx + dz * dz < min_dist * min_dist:
+			return true
+	return false
+
+
+## Средний пояс: размер клетки весов биомов, м. Крупнее ближних 2 м — в 16 раз меньше расчётов;
+## веса меняются плавно, поэтому почти все дальние объекты стоят там же, где ближние.
+const FAR_BIOME_CELL_M : float = 8.0
+
+
+## Средний пояс: только типы «виден издалека» (far_visible), по тому же порядку, что items,
+## и их запас за краем плитки — столкновения только между ними (мелочь и не отмеченные не ставятся).
+## Правило «только рядом с» у дальних не учитывается (у деревьев и валунов его нет).
+func _setup_far() -> void:
+	_far_types = PackedInt32Array()
+	for ti in range(items.size()):
+		if items[ti].far_visible:
+			_far_types.append(ti)
+	var n := _far_types.size()
+	var need := PackedFloat64Array()
+	need.resize(n)
+	_far_reach = PackedFloat32Array()
+	_far_reach.resize(n)
+	for a in range(n - 1, -1, -1):
+		var it := items[_far_types[a]]
+		for b in range(a):
+			var c := collision_reach(it, items[_far_types[b]])
+			if c >= 0.0:
+				need[b] = maxf(need[b], need[a] + c)
+		var same := 0.0
+		if it.check_collisions and not is_cluster(it):
+			same = 2.0 * it.spacing_radius * max_scale(it)
+		_far_reach[a] = need[a] + same + spread(it)
+
+
+## Есть ли вообще типы «виден издалека».
+func has_far() -> bool:
+	return not _far_types.is_empty()
+
+
+## Средний пояс: объекты «виден издалека» в квадрате tile × tile_m (tile — номер плитки).
+## Те же ячейки, хэши, сдвиги, масштабы и проверки, что в scatter(), но столкновения только между
+## дальними типами и веса биомов по клеткам FAR_BIOME_CELL_M. Чистая функция плитки, для потоков.
+## Ответ: [{"item": SpawnableItem, "points": PackedFloat32Array}] — на объект 5 чисел:
+## x, y, z от угла плитки (y — от нуля мира), поворот вокруг вертикали, масштаб.
+func scatter_far(tile: Vector2i, tile_m: float) -> Array:
+	var result : Array = []
+	var min_x := float(tile.x) * tile_m
+	var max_x := min_x + tile_m
+	var min_z := float(tile.y) * tile_m
+	var max_z := min_z + tile_m
+	var placed : Array[Dictionary] = []
+	var weight_cache := {}
+	for a in range(_far_types.size()):
+		var ti := _far_types[a]
+		var item : SpawnableItem = items[ti]
+		var type_seed := objects_seed + WorldHash.name_hash(item.name)
+		var type_cell_size := item.spacing_radius * 2.0
+		var max_offset := item.spacing_radius * 0.72
+		var reach := _far_reach[a]
+		var cluster := is_cluster(item)
+		var roll_limit := item.density_multiplier * _max_factor[ti]
+		var points := PackedFloat32Array()
+		for cx in range(floori((min_x - reach) / type_cell_size), ceili((max_x + reach) / type_cell_size) + 1):
+			for cz in range(floori((min_z - reach) / type_cell_size), ceili((max_z + reach) / type_cell_size) + 1):
+				var center_x := (float(cx) + 0.5) * type_cell_size
+				var center_z := (float(cz) + 0.5) * type_cell_size
+				var h := WorldHash.cell_hash(cx, cz, type_seed)
+				var spawn_roll := WorldHash.to_float(h, 0)
+				if spawn_roll > roll_limit:
+					continue
+				var spawn_weight := spawn_weight_at(ti, Vector2(center_x, center_z), weight_cache, FAR_BIOME_CELL_M)
+				if spawn_weight <= 0.05 or spawn_roll > spawn_weight * item.density_multiplier:
+					continue
+				var offset_x := (WorldHash.to_float(h, 1) * 2.0 - 1.0) * max_offset
+				var offset_z := (WorldHash.to_float(h, 2) * 2.0 - 1.0) * max_offset
+				var members := 1
+				if cluster:
+					var span := item.cluster_count.y - item.cluster_count.x + 1
+					members = clampi(item.cluster_count.x + int(WorldHash.to_float(h, 5) * float(span)), 1, item.cluster_count.y)
+				var group_id := Vector2i(cx, cz)
+				for k in range(members):
+					var world_x := center_x + offset_x
+					var world_z := center_z + offset_z
+					var rot_i := 3
+					var scale_i := 4
+					if k > 0:
+						var ang := WorldHash.to_float(h, 8 + k * 4) * TAU
+						var rad := item.cluster_radius * sqrt(WorldHash.to_float(h, 9 + k * 4))
+						world_x += cos(ang) * rad
+						world_z += sin(ang) * rad
+						rot_i = 10 + k * 4
+						scale_i = 11 + k * 4
+					var pos2d := Vector2(world_x, world_z)
+					var h_center := sampler.height_m(pos2d)
+					if not _terrain_ok(item, world_x, world_z, pos2d, h_center):
+						continue
+					var scale_factor := lerpf(item.scale_min, item.scale_max, WorldHash.to_float(h, scale_i))
+					var eff_spacing := item.spacing_radius * scale_factor
+					if _collides(item, cluster, group_id, world_x, world_z, eff_spacing, placed):
+						continue
+					placed.append({
+						"x": world_x,
+						"z": world_z,
+						"spacing_radius": eff_spacing,
+						"trunk_radius": item.trunk_radius * scale_factor,
+						"is_obstacle": item.is_obstacle,
+						"item": item,
+						"group": group_id,
+					})
+					if world_x < min_x or world_x >= max_x or world_z < min_z or world_z >= max_z:
+						continue
+					points.append(world_x - min_x)
+					points.append(h_center + sampler.micro_height(pos2d))
+					points.append(world_z - min_z)
+					points.append(WorldHash.to_float(h, rot_i) * TAU)
+					points.append(scale_factor)
+		if not points.is_empty():
+			result.append({"item": item, "points": points})
+	return result
+
+
+## Объекты чанка c: {"objects": [{item, multimesh, transforms, trunks, trunk_heights, lying, lying_sizes}],
 ## "grass_obstacles": [Vector3(x, z, радиус ствола)]} — препятствия для маски травы,
 ## включая стволы соседей, задевающие край чанка.
 func scatter(c: Vector2) -> Dictionary:
@@ -111,19 +394,23 @@ func scatter(c: Vector2) -> Dictionary:
 	# Препятствия для маски травы: Vector3(x, z, trunk_radius * scale).
 	# Включают деревья из halo-зоны соседей, чьи стволы перекрывают край текущего чанка.
 	var grass_obstacles: Array[Vector3] = []
+	# Веса биомов по клеткам 2×2 м — общие для всех типов объектов этого чанка.
+	var weight_cache := {}
 	
 	for ti in range(items.size()):
 		var item : SpawnableItem = items[ti]
-		var type_seed := objects_seed + ti
+		# Сид типа — по имени, не по номеру в списке: новый объект не сдвигает расстановку старых.
+		var type_seed := objects_seed + WorldHash.name_hash(item.name)
 		var type_spacing := item.spacing_radius
 		var type_trunk := item.trunk_radius
 		var type_cell_size := type_spacing * 2.0
 		var max_offset := type_spacing * 0.72
 		
-		# Динамический радиус охвата за пределы границ чанка:
-		# Учитывает максимальное смещение и радиус влияния (коллизия крон / ствол).
-		# Гарантирует покрытие при любых нестандартных радиусах объектов.
-		var max_reach := max_offset + maxf(type_spacing, type_trunk)
+		# Охват за пределы границ чанка (см. _setup_near_rules).
+		var max_reach := _reach[ti]
+		var near_targets : Array = _near_targets[ti]
+		var near_r_sq := item.near_radius * item.near_radius
+		var cluster := is_cluster(item)
 		var min_cx := floori((chunk_world_min_x - max_reach) / type_cell_size)
 		var max_cx := ceili((chunk_world_max_x + max_reach) / type_cell_size)
 		var min_cz := floori((chunk_world_min_z - max_reach) / type_cell_size)
@@ -137,123 +424,138 @@ func scatter(c: Vector2) -> Dictionary:
 		var mesh_top := item.mesh.get_aabb().end.y if item.mesh != null else TRUNK_COLLISION_HEIGHT_FALLBACK
 		mesh_top = maxf(mesh_top, 0.5)
 		var base_collision_radius := item.trunk_collision_radius if item.trunk_collision_radius > 0.0 else type_trunk
+		# Лежачие капсулы (брёвна): положение и поворот в чанке и размеры (радиус, полная длина).
+		var lying_kind := item.collision_kind == SpawnableItem.CollisionKind.LYING_CAPSULE
+		var lying: Array[Transform3D] = []
+		var lying_sizes := PackedVector2Array()
+		var mesh_aabb := item.mesh.get_aabb() if item.mesh != null else AABB()
+		# Предел броска: выше него вес спавна не поднимется (≤ наибольшего множителя биома).
+		var roll_limit := item.density_multiplier * _max_factor[ti]
 		
 		for cx in range(min_cx, max_cx + 1):
 			for cz in range(min_cz, max_cz + 1):
 				var center_x := (float(cx) + 0.5) * type_cell_size
 				var center_z := (float(cz) + 0.5) * type_cell_size
 				
-				# 1. Проверка маски спавна (собственный шум или лесной покров)
-				var spawn_weight := spawn_weight_at(ti, Vector2(center_x, center_z))
-				if spawn_weight <= 0.05:
-					continue
-				
-				# 2. Детерминированный хэш ячейки
+				# 1. Детерминированный хэш ячейки. Вес спавна не выше наибольшего множителя биома,
+				# поэтому бросок выше предела отсекается сразу, без дорогого расчёта биомов (результат тот же).
 				var h := WorldHash.cell_hash(cx, cz, type_seed)
 				var spawn_roll := WorldHash.to_float(h, 0)
+				if spawn_roll > roll_limit:
+					continue
+				
+				# 2. Маска спавна: биомы (и собственный шум объекта)
+				var spawn_weight := spawn_weight_at(ti, Vector2(center_x, center_z), weight_cache)
+				if spawn_weight <= 0.05:
+					continue
 				if spawn_roll > (spawn_weight * item.density_multiplier):
 					continue
 				
 				# 3. Случайное смещение внутри ячейки (БЕЗ clampf — устраняет просеки)
 				var offset_x_pos := (WorldHash.to_float(h, 1) * 2.0 - 1.0) * max_offset
 				var offset_z_pos := (WorldHash.to_float(h, 2) * 2.0 - 1.0) * max_offset
-				var world_x := center_x + offset_x_pos
-				var world_z := center_z + offset_z_pos
+				# Россыпь: сколько объектов в группе. Член 0 стоит в точке ячейки (одиночные — как раньше),
+				# остальные — вокруг неё в радиусе группы; у каждого свои проверки ниже.
+				var members := 1
+				if cluster:
+					var span := item.cluster_count.y - item.cluster_count.x + 1
+					members = clampi(item.cluster_count.x + int(WorldHash.to_float(h, 5) * float(span)), 1, item.cluster_count.y)
+				var group_id := Vector2i(cx, cz)
+				for k in range(members):
+					var world_x := center_x + offset_x_pos
+					var world_z := center_z + offset_z_pos
+					var rot_i := 3
+					var scale_i := 4
+					if k > 0:
+						var ang := WorldHash.to_float(h, 8 + k * 4) * TAU
+						var rad := item.cluster_radius * sqrt(WorldHash.to_float(h, 9 + k * 4))
+						world_x += cos(ang) * rad
+						world_z += sin(ang) * rad
+						rot_i = 10 + k * 4
+						scale_i = 11 + k * 4
 				
-				var pos2d := Vector2(world_x, world_z)
-				var h_center := sampler.height_m(pos2d)
-				if h_center <= water_level:
-					continue
-				# Голая гора (камень, снег) — без деревьев.
-				if sampler.bare_at(pos2d, h_center) > sampler.bare_cover_limit:
-					continue
-				
-				# 4. Проверка крутизны склона
-				if item.check_slope:
-					var step := 0.5
-					var h_dx := (sampler.height_m(Vector2(world_x + step, world_z)) - sampler.height_m(Vector2(world_x - step, world_z))) / (2.0 * step)
-					var h_dz := (sampler.height_m(Vector2(world_x, world_z + step)) - sampler.height_m(Vector2(world_x, world_z - step))) / (2.0 * step)
-					var slope_tan := sqrt(h_dx * h_dx + h_dz * h_dz)
-					var slope_deg := rad_to_deg(atan(slope_tan))
-					if slope_deg > item.max_slope:
+					var pos2d := Vector2(world_x, world_z)
+					var h_center := sampler.height_m(pos2d)
+					# Вода, «голое», крутизна склона
+					if not _terrain_ok(item, world_x, world_z, pos2d, h_center):
 						continue
 				
-				var rot_y := WorldHash.to_float(h, 3) * TAU
-				var scale_factor := lerpf(item.scale_min, item.scale_max, WorldHash.to_float(h, 4))
-				var eff_spacing := type_spacing * scale_factor
-				var eff_trunk := type_trunk * scale_factor
+					var rot_y := WorldHash.to_float(h, rot_i) * TAU
+					var scale_factor := lerpf(item.scale_min, item.scale_max, WorldHash.to_float(h, scale_i))
+					var eff_spacing := type_spacing * scale_factor
+					var eff_trunk := type_trunk * scale_factor
 				
-				# 5. Проверка коллизий с разделением радиусов (крона vs ствол vs детали)
-				if item.check_collisions and not placed_candidates.is_empty():
-					var collided := false
-					for obs in placed_candidates:
-						var dx : float = world_x - obs["x"]
-						var dz : float = world_z - obs["z"]
-						var dist_sq := dx * dx + dz * dz
-						
-						var min_dist : float = 0.0
-						if obs["is_obstacle"]:
-							if item.collide_only_with_trunks or not item.is_obstacle:
-								# Мелкие детали (камни/кусты/грибы) проверяют коллизию только со стволом дерева!
-								min_dist = eff_spacing + obs["trunk_radius"]
-							else:
-								# Дерево против дерева — дистанция крон
-								min_dist = eff_spacing + obs["spacing_radius"]
-						else:
-							if item.collide_only_with_trunks:
-								continue
-							else:
-								min_dist = eff_spacing + obs["spacing_radius"]
-						
-						if dist_sq < (min_dist * min_dist):
-							collided = true
-							break
-					if collided:
+					# 5. «Только рядом с»: нужен хотя бы один сосед из списка в радиусе (соседи ставятся раньше).
+					if not near_targets.is_empty():
+						var found := false
+						for obs in placed_candidates:
+							if near_targets.has(obs["item"]):
+								var ndx : float = world_x - obs["x"]
+								var ndz : float = world_z - obs["z"]
+								if ndx * ndx + ndz * ndz <= near_r_sq:
+									found = true
+									break
+						if not found:
+							continue
+				
+					# 6. Проверка коллизий с разделением радиусов (крона vs ствол vs детали)
+					if _collides(item, cluster, group_id, world_x, world_z, eff_spacing, placed_candidates):
 						continue
 				
-				# Регистрируем успешного кандидата в общем пуле
-				placed_candidates.append({
-					"x": world_x,
-					"z": world_z,
-					"spacing_radius": eff_spacing,
-					"trunk_radius": eff_trunk,
-					"is_obstacle": item.is_obstacle,
-				})
+					# Регистрируем успешного кандидата в общем пуле
+					placed_candidates.append({
+						"x": world_x,
+						"z": world_z,
+						"spacing_radius": eff_spacing,
+						"trunk_radius": eff_trunk,
+						"is_obstacle": item.is_obstacle,
+						"item": item,
+						"group": group_id,
+					})
 				
-				# Добавляем в маску травы, если ствол касается территории чанка
-				if item.is_obstacle:
-					if (world_x >= chunk_world_min_x - eff_trunk and world_x <= chunk_world_max_x + eff_trunk and
-						world_z >= chunk_world_min_z - eff_trunk and world_z <= chunk_world_max_z + eff_trunk):
-						grass_obstacles.append(Vector3(world_x, world_z, eff_trunk))
+					# Добавляем в маску травы, если ствол касается территории чанка
+					if item.is_obstacle:
+						if (world_x >= chunk_world_min_x - eff_trunk and world_x <= chunk_world_max_x + eff_trunk and
+							world_z >= chunk_world_min_z - eff_trunk and world_z <= chunk_world_max_z + eff_trunk):
+							grass_obstacles.append(Vector3(world_x, world_z, eff_trunk))
 				
-				# 6. Строгое правило владения: в 3D-модель чанка объект попадает ТОЛЬКО если его центр внутри чанка
-				var is_inside_chunk := (
-					world_x >= chunk_world_min_x and world_x < chunk_world_max_x and
-					world_z >= chunk_world_min_z and world_z < chunk_world_max_z
-				)
-				if not is_inside_chunk:
-					continue
+					# 7. Строгое правило владения: в 3D-модель чанка объект попадает ТОЛЬКО если его центр внутри чанка
+					var is_inside_chunk := (
+						world_x >= chunk_world_min_x and world_x < chunk_world_max_x and
+						world_z >= chunk_world_min_z and world_z < chunk_world_max_z
+					)
+					if not is_inside_chunk:
+						continue
 				
-				var world_y := h_center + sampler.micro_height(pos2d)
-				var local_pos := Vector3(
-					world_x - chunk_world_min_x,
-					world_y,
-					world_z - chunk_world_min_z
-				)
-				if item.has_trunk_collision:
-					var col_height := mesh_top * scale_factor + TRUNK_COLLISION_SINK
-					trunks.append(Vector4(local_pos.x, local_pos.y + (col_height * 0.5 - TRUNK_COLLISION_SINK),
-							local_pos.z, base_collision_radius * scale_factor))
-					trunk_heights.append(col_height)
-				if item.mesh == null:
-					var trunk_height := type_spacing * 1.2
-					local_pos.y += (trunk_height * 0.5) * scale_factor
+					var world_y := h_center + sampler.micro_height(pos2d)
+					var local_pos := Vector3(
+						world_x - chunk_world_min_x,
+						world_y,
+						world_z - chunk_world_min_z
+					)
+					if item.has_trunk_collision and lying_kind:
+						# Капсула вдоль оси X модели, лежит на земле; центр — по середине модели.
+						var cap_r := base_collision_radius * scale_factor
+						var cap_len := maxf(mesh_aabb.size.x * scale_factor, cap_r * 2.0)
+						var mid := Vector3(mesh_aabb.get_center().x, 0.0, mesh_aabb.get_center().z) * scale_factor
+						var cap_basis := Basis(Vector3.UP, rot_y) * Basis(Vector3.BACK, PI * 0.5)
+						var cap_pos := local_pos + mid.rotated(Vector3.UP, rot_y) + Vector3(0.0, cap_r, 0.0)
+						lying.append(Transform3D(cap_basis, cap_pos))
+						lying_sizes.append(Vector2(cap_r, cap_len))
+					elif item.has_trunk_collision:
+						var col_height := mesh_top * scale_factor + TRUNK_COLLISION_SINK
+						trunks.append(Vector4(local_pos.x, local_pos.y + (col_height * 0.5 - TRUNK_COLLISION_SINK),
+								local_pos.z, base_collision_radius * scale_factor))
+						trunk_heights.append(col_height)
+					if item.mesh == null:
+						var trunk_height := type_spacing * 1.2
+						local_pos.y += (trunk_height * 0.5) * scale_factor
 				
-				var t := Transform3D()
-				t = t.scaled(Vector3(scale_factor, scale_factor, scale_factor))
-				t = t.rotated(Vector3.UP, rot_y)
-				t.origin = local_pos
-				transforms.append(t)
+					var t := Transform3D()
+					t = t.scaled(Vector3(scale_factor, scale_factor, scale_factor))
+					t = t.rotated(Vector3.UP, rot_y)
+					t.origin = local_pos
+					transforms.append(t)
 		
 		if not transforms.is_empty():
 			# Собираем MultiMesh полностью в фоновом потоке! Без окна (headless) не строим:
@@ -295,6 +597,8 @@ func scatter(c: Vector2) -> Dictionary:
 				"transforms": transforms,
 				"trunks": trunks,
 				"trunk_heights": trunk_heights,
+				"lying": lying,
+				"lying_sizes": lying_sizes,
 			})
 	
 	return {

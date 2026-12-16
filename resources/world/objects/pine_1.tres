@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://bipo6bektcafv"]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/pine_1.res" id="2_mesh"]
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
+seed = 202
+
+[resource]
+script = ExtResource("1_item")
+name = "pine_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 2.7
+trunk_radius = 0.3
+density_multiplier = 0.45
+scale_max = 1.2
+far_visible = true
+spawn_noise = SubResource("FastNoiseLite_spawn")
+spawn_noise_size = 100.0
+spawn_threshold = 0.55

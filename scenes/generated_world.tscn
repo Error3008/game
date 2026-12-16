@@ -3,7 +3,6 @@
 [ext_resource type="Script" uid="uid://bdhpodccv0o5l" path="res://scripts/world_generation.gd" id="1_t7ybp"]
 [ext_resource type="PackedScene" uid="uid://c66uyb1iubm6b" path="res://scenes/player.tscn" id="2_player"]
 [ext_resource type="Script" uid="uid://db6tixsv0asyr" path="res://scripts/time_of_day_manager.gd" id="3_1el6v"]
-[ext_resource type="ArrayMesh" uid="uid://bcwmi06sf0abh" path="res://meshes/grass.res" id="4_gqyw6"]
 [ext_resource type="Material" uid="uid://dejwcycs36i40" path="res://materials/sky_material.tres" id="4_sbtk6"]
 [ext_resource type="Material" uid="uid://fs2nal0mivp2" path="res://materials/grass_material.tres" id="5_3sdm7"]
 [ext_resource type="Resource" uid="uid://c2ccuvoswugqr" path="res://resources/world/world_config.tres" id="7_wcfg"]
@@ -17,7 +16,8 @@
 [ext_resource type="Resource" uid="uid://dfprq3v0b8cmk" path="res://resources/world/biomes/snow.tres" id="9_b_snow"]
 [ext_resource type="Resource" uid="uid://dgdhvhp5q6wvu" path="res://resources/world/biomes/steppe.tres" id="9_b_steppe"]
 [ext_resource type="Resource" uid="uid://uquu00wunp7a" path="res://resources/world/biomes/taiga.tres" id="9_b_taiga"]
-[ext_resource type="Resource" path="res://resources/world/biomes/wasteland.tres" id="9_b_wasteland"]
+[ext_resource type="Resource" uid="uid://dopbmrk3kamb0" path="res://resources/world/biomes/wasteland.tres" id="9_b_wasteland"]
+[ext_resource type="ArrayMesh" path="res://meshes/grass_2.res" id="14_eamn2"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_sbtk6"]
 frequency = 0.015
@@ -73,7 +73,7 @@ forest_noise = SubResource("FastNoiseLite_t7ybp")
 forest_noise_size = 8000.0
 biomes = Array[ExtResource("8_biome")]([ExtResource("9_b_ocean"), ExtResource("9_b_plains"), ExtResource("9_b_hills"), ExtResource("9_b_forest"), ExtResource("9_b_steppe"), ExtResource("9_b_taiga"), ExtResource("9_b_rock_cliff"), ExtResource("9_b_rock_high"), ExtResource("9_b_snow"), ExtResource("9_b_wasteland")])
 spawn_enemies = false
-grass_mesh = ExtResource("4_gqyw6")
+grass_mesh = ExtResource("14_eamn2")
 grass_material = ExtResource("5_3sdm7")
 far_grass_tone = 0.45
 

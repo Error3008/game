@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/branches_1.res" id="2_mesh"]
+
+[resource]
+script = ExtResource("1_item")
+name = "branches_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 0.65
+trunk_radius = 0.3
+density_multiplier = 0.05
+visibility_range = 40.0
+cast_shadows = false
+is_obstacle = false
+collide_only_with_trunks = true
+has_trunk_collision = false

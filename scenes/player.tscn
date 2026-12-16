@@ -57,7 +57,6 @@ mesh = SubResource("SphereMesh_debug_block")
 [node name="SpringArmPivot" type="Node3D" parent="." unique_id=1350710952]
 transform = Transform3D(-1, 0, -8.74228e-08, 0, 1, 0, 8.74228e-08, 0, -1, 0, 1.65, 0)
 script = ExtResource("3_spring_arm")
-show_deadzone_debug = true
 
 [node name="SpringArm3D" type="SpringArm3D" parent="SpringArmPivot" unique_id=623699362]
 shape = SubResource("SphereShape3D_spring")

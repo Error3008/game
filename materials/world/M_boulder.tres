@@ -1,0 +1,18 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[sub_resource type="Image" id="Image_fx1yi"]
+data = {
+"data": PackedByteArray(84, 82, 77, 115, 112, 105, 143, 140, 130, 97, 120, 59),
+"format": "RGB8",
+"height": 1,
+"mipmaps": false,
+"width": 4
+}
+
+[sub_resource type="ImageTexture" id="ImageTexture_fcjsx"]
+image = SubResource("Image_fx1yi")
+
+[resource]
+cull_mode = 2
+albedo_texture = SubResource("ImageTexture_fcjsx")
+texture_filter = 0

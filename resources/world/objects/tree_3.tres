@@ -11,3 +11,4 @@ spacing_radius = 10.0
 trunk_radius = 3.0
 density_multiplier = 0.05
 scale_max = 1.0
+far_visible = true

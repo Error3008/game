@@ -1,0 +1,20 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://b8h5pkstqtnko"]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/birch_1.res" id="2_mesh"]
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
+seed = 201
+
+[resource]
+script = ExtResource("1_item")
+name = "birch_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 2.1
+trunk_radius = 0.25
+density_multiplier = 0.45
+scale_max = 1.2
+far_visible = true
+spawn_noise = SubResource("FastNoiseLite_spawn")
+spawn_noise_size = 80.0
+spawn_threshold = 0.55

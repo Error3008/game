@@ -1,0 +1,25 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://shaders/tree.gdshader" id="1_g4ukx"]
+
+[sub_resource type="Image" id="Image_5hmbf"]
+data = {
+"data": PackedByteArray(158, 92, 51, 107, 69, 43, 33, 77, 51, 51, 107, 69, 77, 133, 77, 224, 219, 204, 61, 56, 54, 133, 173, 51, 92, 133, 41, 148, 102, 59, 102, 66, 36, 237, 184, 107, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128),
+"format": "RGB8",
+"height": 1,
+"mipmaps": false,
+"width": 16
+}
+
+[sub_resource type="ImageTexture" id="ImageTexture_0a1k8"]
+image = SubResource("Image_5hmbf")
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_g4ukx")
+shader_parameter/albedo_texture = SubResource("ImageTexture_0a1k8")
+shader_parameter/wind_strength = 0.05
+shader_parameter/wind_speed = 1.5
+shader_parameter/wind_direction = Vector2(1, 0.5)
+shader_parameter/stiffness = 0.5
+shader_parameter/trunk_flexibility = 0.2

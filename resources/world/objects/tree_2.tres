@@ -1,7 +1,14 @@
-[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://dfvx6g4ig113"]
 
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
 [ext_resource type="ArrayMesh" uid="uid://cl35vupwbgifq" path="res://meshes/tree_2.res" id="2_mesh"]
+
+[sub_resource type="Curve" id="Curve_inverse"]
+_data = [Vector2(0, 1), 0.0, -1.0, 0, 0, Vector2(1, 0), -1.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
+seed = 201
 
 [resource]
 script = ExtResource("1_item")
@@ -10,3 +17,8 @@ mesh = ExtResource("2_mesh")
 density_multiplier = 0.8
 scale_min = 0.5
 scale_max = 1.0
+far_visible = true
+spawn_noise = SubResource("FastNoiseLite_spawn")
+spawn_noise_size = 80.0
+spawn_threshold = 0.45
+spawn_curve = SubResource("Curve_inverse")

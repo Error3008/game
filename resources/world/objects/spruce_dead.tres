@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/spruce_dead.res" id="2_mesh"]
+
+[resource]
+script = ExtResource("1_item")
+name = "spruce_dead"
+mesh = ExtResource("2_mesh")
+spacing_radius = 1.4
+trunk_radius = 0.3
+density_multiplier = 0.015
+scale_min = 0.8
+scale_max = 1.2
+allow_on_bare = true
+far_visible = true

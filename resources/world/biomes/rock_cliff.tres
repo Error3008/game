@@ -1,6 +1,10 @@
 [gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://d30un77cuvr4x"]
 
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_item"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_1.tres" id="o_boulder_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_2.tres" id="o_boulder_2"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_big.tres" id="o_boulder_big"]
 
 [resource]
 script = ExtResource("1_biome")
@@ -11,4 +15,5 @@ height_range = Vector2(50, 100000)
 slope_range = Vector2(35, 91)
 slope_blend = 5.0
 bare = true
+objects = Array[ExtResource("2_item")]([ExtResource("o_boulder_1"), ExtResource("o_boulder_2"), ExtResource("o_boulder_big")])
 grass_density = 0.0

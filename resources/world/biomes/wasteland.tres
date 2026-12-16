@@ -1,6 +1,12 @@
-[gd_resource type="Resource" script_class="BiomeData" format=3]
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://dopbmrk3kamb0"]
 
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_item"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_1.tres" id="o_boulder_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_2.tres" id="o_boulder_2"]
+[ext_resource type="Resource" path="res://resources/world/objects/branches_1.tres" id="o_branches_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/bush_dry.tres" id="o_bush_dry"]
+[ext_resource type="Resource" path="res://resources/world/objects/cactus_1.tres" id="o_cactus_1"]
 
 [resource]
 script = ExtResource("1_biome")
@@ -11,6 +17,7 @@ temperature_range = Vector2(0.55, 10)
 temperature_blend = 0.05
 humidity_range = Vector2(-10, 0.35)
 humidity_blend = 0.04
+objects = Array[ExtResource("2_item")]([ExtResource("o_bush_dry"), ExtResource("o_cactus_1"), ExtResource("o_boulder_1"), ExtResource("o_boulder_2"), ExtResource("o_branches_1")])
 grass_density = 0.15
 grass_color = Color(0.6, 0.5, 0.3, 1)
 grass_color_root = Color(0.3, 0.22, 0.12, 1)

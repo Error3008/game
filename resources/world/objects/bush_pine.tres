@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/bush_pine.res" id="2_mesh"]
+
+[resource]
+script = ExtResource("1_item")
+name = "bush_pine"
+mesh = ExtResource("2_mesh")
+spacing_radius = 0.75
+trunk_radius = 0.3
+density_multiplier = 0.02
+scale_min = 0.8
+scale_max = 1.3
+visibility_range = 100.0
+allow_on_bare = true
+is_obstacle = false
+collide_only_with_trunks = true
+has_trunk_collision = false

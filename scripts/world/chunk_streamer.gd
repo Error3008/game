@@ -1,9 +1,14 @@
 class_name ChunkStreamer
 extends RefCounted
+
 ## Загрузка чанков вокруг игрока: круг radius чанков, при движении ближние запрашиваются первыми,
 ## дальние выгружаются. Расчёт по одному чанку в WorkerThreadPool, очередь готовых данных, добавление
 ## в сцену порциями (spawn_chunks_per_frame), отложенная загрузка травы (grass_uploads_per_frame).
 ## Узел мира создаёт загрузчик в _ready и копирует в него настройки (_configure_streamer).
+
+## Узлы со скрытием по дальности (visibility_range): в отладке «дальность от игрока» мир скрывает их сам
+## (world_generation.gd, _update_lod_ranges) — движок считает дальность только от камеры.
+const LOD_RANGED_GROUP := &"lod_ranged"
 
 ## Узел мира: чанки добавляются его детьми.
 var world : Node3D
@@ -58,13 +63,28 @@ var _stopping : bool = false
 var _after_stop : Callable = Callable()
 # Общие CylinderShape3D для стволов: ключ = Vector2i(радиус в 0.1 м, высота в 0.5 м). Только основной поток.
 var _trunk_shape_cache : Dictionary = {}
+var _capsule_shape_cache : Dictionary = {}
 ## Общий материал рельефа всех чанков (shaders/terrain_chunk.gdshader), создаётся при первом чанке.
 var _terrain_mat : ShaderMaterial = null
 const TERRAIN_SHADER := preload("res://shaders/terrain_chunk.gdshader")
 ## Переход земли к цвету издали: от grass_lod_distance − FAR_FADE_START_M до − FAR_FADE_END_M, м
-## (трава пропадает целым чанком по расстоянию до его центра — раньше края, отсюда запас).
+## (совпадает с плавным исчезновением травинок у края, GRASS_EDGE_FADE).
 const FAR_FADE_START_M := 12.0
 const FAR_FADE_END_M := 2.0
+
+## Густота травы по расстоянию (этап 5.6): с какого расстояния какая доля травинок, м.
+## Переход ступени — ± GRASS_STEP_BAND; у края (grass_lod_distance) доля плавно уходит в ноль
+## на последних GRASS_EDGE_FADE метрах. Те же числа уходят в шейдер травы.
+const GRASS_STEP1 := Vector2(25.0, 0.5)
+const GRASS_STEP2 := Vector2(45.0, 0.25)
+const GRASS_STEP_BAND := 3.0
+const GRASS_EDGE_FADE := 10.0
+## Ширина порога, на котором травинка плавно уменьшается (в долях ранга), — как shrink_band в шейдере.
+const GRASS_SHRINK_BAND := 0.08
+## Новый чанк травы вырастает за это время, мс.
+const GRASS_GROW_MS := 500.0
+## Трава в сцене: обрезка хвоста буфера по расстоянию и рост (_update_grass).
+var _grass_live : Array[MultiMeshInstance3D] = []
 
 ## Начать загрузку круга вокруг чанка center (сборщики и настройки уже заданы).
 func start(center: Vector2i) -> void:
@@ -98,6 +118,7 @@ func stop(then: Callable) -> void:
 	_cancel = true
 	_epoch += 1
 	_grass_upload_queue.clear()
+	_grass_live.clear()
 	_chunk_spawn_queue.clear()
 	_to_request.clear()
 	_pending.clear()
@@ -170,6 +191,8 @@ func process_queues() -> void:
 		_loaded[c] = _spawn_chunk(entry["pos"], entry["mesh"], entry["objects"], entry["terrain"], entry.get("col_shape", null))
 		gen_stats.add_time("spawn_chunk", Time.get_ticks_usec() - t_sp)
 		spawns_done += 1
+
+	_update_grass()
 
 	var unloads_done := 0
 	while not _unload_queue.is_empty() and unloads_done < unload_chunks_per_frame:
@@ -308,6 +331,17 @@ func _get_trunk_shape(trunk_radius: float, height: float) -> CylinderShape3D:
 		_trunk_shape_cache[key] = shape
 	return shape
 
+## Общая капсула для лежачего объекта (бревна): радиус до 0.05 м, длина до 0.25 м. Только основной поток.
+func _get_lying_shape(cap_radius: float, length: float) -> CapsuleShape3D:
+	var key := Vector2i(maxi(1, roundi(cap_radius * 20.0)), maxi(1, roundi(length * 4.0)))
+	var shape := _capsule_shape_cache.get(key) as CapsuleShape3D
+	if shape == null:
+		shape = CapsuleShape3D.new()
+		shape.radius = key.x * 0.05
+		shape.height = maxf(key.y * 0.25, shape.radius * 2.0)
+		_capsule_shape_cache[key] = shape
+	return shape
+
 ## Общий материал рельефа: цвет земли, а где трава не рисуется — цвет издали.
 func _terrain_material() -> ShaderMaterial:
 	if _terrain_mat == null:
@@ -366,6 +400,20 @@ func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : 
 			shape_node.shape = cyl
 			trunk_body.add_child(shape_node)
 			shape_node.position = Vector3(trunk.x, trunk.y, trunk.z)
+		# Лежачие капсулы (брёвна) — в то же тело.
+		var lying: Array = entry.get("lying", [])
+		var lying_sizes: PackedVector2Array = entry.get("lying_sizes", PackedVector2Array())
+		for li in lying.size():
+			if trunk_body == null:
+				trunk_body = StaticBody3D.new()
+				trunk_body.collision_layer = 1
+				trunk_body.collision_mask = 0
+				trunk_body.set_meta(WorldSpawner.TRUNK_BODY_META, true)
+				chunk_node.add_child(trunk_body)
+			var cap_node := CollisionShape3D.new()
+			cap_node.shape = _get_lying_shape(lying_sizes[li].x, lying_sizes[li].y)
+			trunk_body.add_child(cap_node)
+			cap_node.transform = lying[li]
 	gen_stats.add_time("стволы (коллизия)", Time.get_ticks_usec() - t_trunks)
 
 	# Объекты: MultiMesh полностью собран в потоке, здесь только связываем с MultiMeshInstance3D.
@@ -375,6 +423,13 @@ func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : 
 			continue
 		var mm_inst := MultiMeshInstance3D.new()
 		mm_inst.multimesh = mm
+		var item : SpawnableItem = entry["item"]
+		if item.visibility_range > 0.0:
+			mm_inst.visibility_range_end = item.visibility_range
+			mm_inst.visibility_range_end_margin = minf(10.0, item.visibility_range * 0.2)
+			mm_inst.add_to_group(LOD_RANGED_GROUP)
+		if not item.cast_shadows:
+			mm_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		# Для ветра деревьев (tree.gdshader): волна считается от старта, не от нуля сцены.
 		mm_inst.set_instance_shader_parameter(SCENE_TO_START, scene_to_start())
 		chunk_node.add_child(mm_inst)
@@ -435,6 +490,52 @@ func update_scene_to_start() -> void:
 			else:
 				mm.set_instance_shader_parameter(SCENE_TO_START, v)
 
+## Доля травинок на расстоянии d, м (как keep в шейдере травы).
+func grass_keep(d: float) -> float:
+	if grass_lod_distance <= 0.0:
+		return 1.0
+	var k := lerpf(1.0, GRASS_STEP1.y, smoothstep(GRASS_STEP1.x - GRASS_STEP_BAND, GRASS_STEP1.x + GRASS_STEP_BAND, d))
+	k = lerpf(k, GRASS_STEP2.y, smoothstep(GRASS_STEP2.x - GRASS_STEP_BAND, GRASS_STEP2.x + GRASS_STEP_BAND, d))
+	return k * (1.0 - smoothstep(grass_lod_distance - GRASS_EDGE_FADE, grass_lod_distance, d))
+
+## Каждый кадр: у каждого чанка травы рисуем только начало буфера — столько травинок, сколько шейдер
+## покажет в ближайшей к камере точке чанка (дальше доля только меньше, так что картинка та же);
+## новые чанки плавно вырастают.
+func _update_grass() -> void:
+	if _grass_live.is_empty():
+		return
+	var cam := world.get_viewport().get_camera_3d()
+	var now := Time.get_ticks_msec()
+	var i := 0
+	while i < _grass_live.size():
+		# Чанк мог быть выгружен: проверяем до присваивания в типизированную переменную.
+		var raw : Variant = _grass_live[i]
+		if not is_instance_valid(raw) or (raw as Node).is_queued_for_deletion():
+			_grass_live.remove_at(i)
+			continue
+		var inst : MultiMeshInstance3D = raw
+		i += 1
+		var mm := inst.multimesh
+		var mat := inst.material_override as ShaderMaterial
+		if inst.has_meta("grass_born"):
+			var g := clampf((now - int(inst.get_meta("grass_born"))) / GRASS_GROW_MS, 0.0, 1.0)
+			if mat != null:
+				mat.set_shader_parameter("grow", g)
+			if g >= 1.0:
+				inst.remove_meta("grass_born")
+		if cam == null:
+			continue
+		var box := inst.global_transform * inst.custom_aabb
+		var p : Vector3 = world.call("lod_point", cam.global_position)
+		var nearest := p.clamp(box.position, box.end)
+		var keep := grass_keep(p.distance_to(nearest))
+		var n := mm.instance_count
+		var shown := mini(n, ceili(clampf(keep / (1.0 - GRASS_SHRINK_BAND), 0.0, 1.0) * n))
+		if mm.visible_instance_count != shown:
+			mm.visible_instance_count = shown
+		# Пустой чанк скрываем совсем: MultiMesh с нулём видимых травинок всё равно даёт вызов отрисовки.
+		inst.visible = shown > 0
+
 func _upload_grass_chunk(entry: Dictionary) -> void:
 	# Нода могла быть удалена (очистка, телепорт, выгрузка при быстром движении), пока трава ждала
 	# в очереди. Проверяем до присваивания в типизированную переменную: присвоение удалённого
@@ -455,6 +556,8 @@ func _upload_grass_chunk(entry: Dictionary) -> void:
 	var grass_mm_inst := MultiMeshInstance3D.new()
 	# MultiMesh уже полностью собран в фоновом потоке — присваиваем мгновенно.
 	grass_mm_inst.multimesh = grass_mm
+	# Трава тень не отбрасывает: на глаз почти незаметно, экономит 0,35–0,8 мс (замер 5.6).
+	grass_mm_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	# AABB: Y по фактическим высотам, X/Z с запасом на jitter и scale_rnd
 	var margin_below := 1.0
@@ -469,10 +572,9 @@ func _upload_grass_chunk(entry: Dictionary) -> void:
 		)
 	)
 
-	# LOD отсечение
-	if grass_lod_distance > 0.0:
-		grass_mm_inst.visibility_range_end = grass_lod_distance
-		grass_mm_inst.visibility_range_end_margin = 5.0
+	# Отсечение по расстоянию — не целым чанком, а по травинкам: шейдер + _update_grass.
+	grass_mm_inst.set_meta("grass_born", Time.get_ticks_msec())
+	_grass_live.append(grass_mm_inst)
 
 	if base_mat != null:
 		var mat_inst := base_mat.duplicate() as ShaderMaterial
@@ -483,6 +585,16 @@ func _upload_grass_chunk(entry: Dictionary) -> void:
 		mat_inst.set_shader_parameter("chunk_size_world", chunk_world_size)
 		mat_inst.set_shader_parameter("chunk_world_pos", chunk_world_pos)
 		mat_inst.set_shader_parameter(SCENE_TO_START, scene_to_start())
+		mat_inst.set_shader_parameter("step1_dist", GRASS_STEP1.x)
+		mat_inst.set_shader_parameter("step1_keep", GRASS_STEP1.y)
+		mat_inst.set_shader_parameter("step2_dist", GRASS_STEP2.x)
+		mat_inst.set_shader_parameter("step2_keep", GRASS_STEP2.y)
+		mat_inst.set_shader_parameter("step_band", GRASS_STEP_BAND)
+		mat_inst.set_shader_parameter("edge_fade", GRASS_EDGE_FADE)
+		mat_inst.set_shader_parameter("lod_end", grass_lod_distance if grass_lod_distance > 0.0 else 1.0e9)
+		mat_inst.set_shader_parameter("shrink_band", GRASS_SHRINK_BAND)
+		mat_inst.set_shader_parameter("blade_count", grass_mm.instance_count)
+		mat_inst.set_shader_parameter("grow", 0.0)
 		grass_mm_inst.material_override = mat_inst
 
 	chunk_node.add_child(grass_mm_inst)

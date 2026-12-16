@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/boulder_big.res" id="2_mesh"]
+
+[resource]
+script = ExtResource("1_item")
+name = "boulder_big"
+mesh = ExtResource("2_mesh")
+spacing_radius = 2.7
+trunk_radius = 2.4
+density_multiplier = 0.03
+scale_min = 0.7
+scale_max = 1.4
+max_slope = 50.0
+allow_on_bare = true
+trunk_collision_radius = 2.0
+far_visible = true

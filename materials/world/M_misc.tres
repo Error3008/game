@@ -1,0 +1,17 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[sub_resource type="Image" id="Image_bqkje"]
+data = {
+"data": PackedByteArray(122, 74, 36, 224, 209, 168, 46, 92, 31, 102, 153, 56, 97, 143, 77, 61, 102, 56, 230, 115, 158, 143, 89, 41),
+"format": "RGB8",
+"height": 1,
+"mipmaps": false,
+"width": 8
+}
+
+[sub_resource type="ImageTexture" id="ImageTexture_lb2dr"]
+image = SubResource("Image_bqkje")
+
+[resource]
+albedo_texture = SubResource("ImageTexture_lb2dr")
+texture_filter = 0

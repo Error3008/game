@@ -197,6 +197,14 @@ var streamer : ChunkStreamer = null
 const FarTerrain := preload("res://scripts/world/far_terrain.gd")
 @export var enable_far_terrain : bool = true
 var far_terrain : FarTerrain = null
+## Средний пояс (этап 5.5): деревья и крупные валуны «виден издалека» за ближними чанками.
+const MidObjects := preload("res://scripts/world/mid_objects.gd")
+@export var enable_mid_objects : bool = true
+## До какого расстояния рисуются дальние копии деревьев, м; дальше — полог в дальнем рельефе.
+@export_range(200.0, 1000.0, 10.0, "suffix:m") var mid_objects_radius : float = 500.0
+## Полог леса в дальнем рельефе проявляется от mid_objects_radius минус это расстояние до mid_objects_radius, м.
+@export_range(0.0, 500.0, 10.0, "suffix:m") var canopy_fade_m : float = 200.0
+var mid_objects : MidObjects = null
 ## Расстановка объектов; собирается в prepare_generation() до старта потоков, потоки только читают.
 var object_scatter : ObjectScatter = null
 ## Рельеф чанка (сетка, меш, коллизия) и трава; собираются в prepare_generation(), потоки только читают.
@@ -235,6 +243,9 @@ func _ready() -> void:
 		var overlay := DebugStatsOverlay.new()
 		overlay.world = self
 		get_parent().add_child.call_deferred(overlay)
+		var free_cam := DebugFreeCamera.new()   # F2 — свободная камера, G — загрузка за ней
+		free_cam.world = self
+		get_parent().add_child.call_deferred(free_cam)
 		if place_player_on_ground:
 			spawner.hold_player()
 		generate_chunks()
@@ -250,6 +261,8 @@ func _exit_tree() -> void:
 		streamer.wait_all()
 	if far_terrain != null:
 		far_terrain.wait_all()
+	if mid_objects != null:
+		mid_objects.wait_all()
 
 func _process(_delta: float) -> void:
 	if streamer.poll_stop():
@@ -263,6 +276,8 @@ func _process(_delta: float) -> void:
 	streamer.process_queues()
 	if far_terrain != null:
 		far_terrain.process()
+	if mid_objects != null:
+		mid_objects.process()
 
 	# --- Простой спавн врагов: когда все чанки появились (коллайдеры уже есть) ---
 	if _enemies_pending and streamer.chunks_in_scene():
@@ -280,22 +295,98 @@ func _process(_delta: float) -> void:
 
 ## Центр загрузки — чанк игрока (после того как игрок поставлен; до этого — стартовый круг).
 ## Враги-заглушка, под которыми чанк выгружен, замирают (иначе провалятся), и оживают, когда он снова загружен.
+## Если задан stream_anchor (свободная камера F2, клавиша G) — центр загрузки он, а игрок заморожен,
+## пока его чанк не загружен (иначе провалится, когда загрузка уйдёт за камерой).
 func _follow_player() -> void:
 	if Engine.is_editor_hint() or not _gen_player_placed:
 		return
 	var player := get_tree().get_first_node_in_group("player") as Node3D
-	if player != null:
-		_rebase_origin(player)
-		streamer.set_center(_chunk_under(player))
+	var center := stream_anchor if is_instance_valid(stream_anchor) else player
+	if center != null:
+		_rebase_origin(center)
+		streamer.set_center(_chunk_under(center))
+		var local := to_local(center.global_position)
 		if far_terrain != null:
-			var local := to_local(player.global_position)
-			far_terrain.set_center(Vector2(local.x, local.z), player.global_position)
+			far_terrain.set_center(Vector2(local.x, local.z), center.global_position)
+		if mid_objects != null:
+			mid_objects.set_center(Vector2(local.x, local.z))
+	_update_lod(center)
+	if player != null:
+		_update_player_freeze(player)
 	for e: Node in spawner.enemies:
 		var enemy := e as Node3D
 		if enemy == null or not is_instance_valid(enemy):
 			continue
 		var on_ground := streamer.is_loaded(_chunk_under(enemy))
 		enemy.process_mode = Node.PROCESS_MODE_INHERIT if on_ground else Node.PROCESS_MODE_DISABLED
+
+## Центр загрузки вместо игрока (отладка: свободная камера, DebugFreeCamera). null — грузим вокруг игрока.
+var stream_anchor : Node3D = null
+## Игрок заморожен этим миром из-за stream_anchor (а не посадкой/телепортом — те через spawner).
+var _player_frozen_by_anchor : bool = false
+
+## Пока загрузка привязана к якорю, игрок заморожен; после отвязки — оживает, когда его чанк загружен.
+func _update_player_freeze(player: Node3D) -> void:
+	if is_instance_valid(stream_anchor):
+		if not _player_frozen_by_anchor:
+			_player_frozen_by_anchor = true
+			player.process_mode = Node.PROCESS_MODE_DISABLED
+	elif _player_frozen_by_anchor and streamer.is_loaded(_chunk_under(player)):
+		_player_frozen_by_anchor = false
+		player.process_mode = Node.PROCESS_MODE_INHERIT
+
+## Отладка (свободная камера F2): дальность — трава, пластинки и средние деревья, цвет рельефа, скрытие
+## объектов по дальности — считается от центра загрузки (игрока), а не от камеры. Задаёт DebugFreeCamera.
+## Если центр загрузки — сама камера, ничего не меняется. В обычной игре false — всё от камеры.
+var lod_from_center : bool = false
+## Высота точки дальности над ногами центра, м (≈ где камера в обычной игре).
+const LOD_EYE_HEIGHT_M := 1.65
+var _lod_active : bool = false
+var _lod_point : Vector3 = Vector3.ZERO
+
+## Точка, от которой считается дальность (трава на процессоре, chunk_streamer.gd): камера или центр загрузки.
+func lod_point(camera_pos: Vector3) -> Vector3:
+	return _lod_point if _lod_active else camera_pos
+
+func _update_lod(center: Node3D) -> void:
+	var on := lod_from_center and center != null and center != get_viewport().get_camera_3d()
+	if on:
+		_lod_point = center.global_position + Vector3(0.0, LOD_EYE_HEIGHT_M, 0.0)
+		RenderingServer.global_shader_parameter_set(&"lod_center", _lod_point)
+	if on != _lod_active:
+		RenderingServer.global_shader_parameter_set(&"lod_override", on)
+		_lod_active = on
+		if not on:
+			_restore_lod_ranges()
+	if on:
+		_update_lod_ranges()
+
+## Скрытие по дальности от _lod_point вместо движка: дальность узла запоминается в мета и выключается,
+## видимость ставится вручную (как у движка — по центру коробки узла). Новые узлы подхватываются сами.
+func _update_lod_ranges() -> void:
+	for n: Node in get_tree().get_nodes_in_group(ChunkStreamer.LOD_RANGED_GROUP):
+		var g := n as GeometryInstance3D
+		if g == null:
+			continue
+		if not g.has_meta(&"lod_range"):
+			g.set_meta(&"lod_range", Vector2(g.visibility_range_begin, g.visibility_range_end))
+			g.visibility_range_begin = 0.0
+			g.visibility_range_end = 0.0
+		var r : Vector2 = g.get_meta(&"lod_range")
+		var d := _lod_point.distance_to((g.global_transform * g.get_aabb()).get_center())
+		g.visible = d >= r.x and (r.y <= 0.0 or d < r.y)
+
+## Вернуть движку скрытие по дальности (выход из отладки).
+func _restore_lod_ranges() -> void:
+	for n: Node in get_tree().get_nodes_in_group(ChunkStreamer.LOD_RANGED_GROUP):
+		var g := n as GeometryInstance3D
+		if g == null or not g.has_meta(&"lod_range"):
+			continue
+		var r : Vector2 = g.get_meta(&"lod_range")
+		g.visibility_range_begin = r.x
+		g.visibility_range_end = r.y
+		g.remove_meta(&"lod_range")
+		g.visible = true
 
 ## Перенос начала координат (3.4): когда игрок отходит от нуля сцены дальше этого, мир и игрок
 ## сдвигаются обратно к нулю — иначе точность float падает (на 28 км дрожит меч).
@@ -307,16 +398,18 @@ const ORIGIN_SHIFT_GROUP := &"origin_shift"
 ## Сколько раз переносили начало координат (для панели F3).
 var rebase_count : int = 0
 
-## Если игрок дальше REBASE_DISTANCE_M от нуля сцены — переносим всё на кратное REBASE_STEP_M.
+## Если игрок (или якорь загрузки) дальше REBASE_DISTANCE_M от нуля сцены — переносим всё на кратное REBASE_STEP_M.
 ## Двигаются: мир (чанки, коллизии, даль, враги — его дети), игрок (камера — его дочерний узел)
 ## и группа ORIGIN_SHIFT_GROUP. Генерация считается в локальных координатах мира — не меняется.
-func _rebase_origin(player: Node3D) -> void:
-	var p := player.global_position
+func _rebase_origin(center: Node3D) -> void:
+	var p := center.global_position
 	if Vector2(p.x, p.z).length() < REBASE_DISTANCE_M:
 		return
 	var offset := Vector3(-snappedf(p.x, REBASE_STEP_M), 0.0, -snappedf(p.z, REBASE_STEP_M))
 	global_position += offset
-	player.global_position += offset
+	var player := get_tree().get_first_node_in_group("player") as Node3D
+	if player != null:
+		player.global_position += offset
 	get_tree().call_group(ORIGIN_SHIFT_GROUP, "shift_origin", offset)
 	streamer.update_scene_to_start()  # ветер и маска травы в шейдерах считают от старта
 	rebase_count += 1
@@ -609,6 +702,9 @@ func _do_clear_chunks() -> void:
 	if far_terrain != null:
 		far_terrain.wait_all()
 		far_terrain.free_tiles()
+	if mid_objects != null:
+		mid_objects.wait_all()
+		mid_objects.free_tiles()
 
 func generate_chunks():
 	prepare_generation()
@@ -638,6 +734,23 @@ func _do_start_generation() -> void:
 			far_terrain.max_tasks = maxi(1, floori(OS.get_processor_count() * 0.5))
 		far_terrain.sampler = _sampler
 		far_terrain.hole_radius = (generate_radius - 1.5) * chunk_size * cell_size
+		far_terrain.canopy_fade_start = 0.0
+		far_terrain.canopy_fade_end = 0.0
+	if enable_mid_objects and _render_enabled and not Engine.is_editor_hint():
+		if mid_objects == null:
+			mid_objects = MidObjects.new()
+			mid_objects.world = self
+			mid_objects.max_tasks = maxi(1, floori(OS.get_processor_count() * 0.5))
+		mid_objects.scatter = object_scatter
+		mid_objects.fade_in_start = (generate_radius - 1.5) * chunk_size * cell_size
+		mid_objects.fade_in_end = mid_objects.fade_in_start + 20.0
+		mid_objects.outer_m = mid_objects_radius
+		mid_objects.setup()
+		if far_terrain != null:
+			# Полог — там, где дальние копии растворяются: вблизи настоящие деревья, а не полог.
+			far_terrain.canopy_fade_start = maxf(0.0, mid_objects_radius - canopy_fade_m)
+			far_terrain.canopy_fade_end = mid_objects_radius
+			far_terrain.trees_near_m = mid_objects_radius   # пластинки вырастают, где гаснут копии
 
 ## Загрузка ближнего кольца с нуля вокруг точки point (локальные координаты мира, м): замер,
 ## затем посадка игрока и враги (в _process), после посадки — дальний рельеф (_follow_player).

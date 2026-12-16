@@ -1,0 +1,23 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://cnpjdf4sdijae"]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/flowers_1.res" id="2_mesh"]
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
+seed = 101
+
+[resource]
+script = ExtResource("1_item")
+name = "flowers_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 0.5
+trunk_radius = 0.1
+density_multiplier = 0.3
+visibility_range = 40.0
+cast_shadows = false
+spawn_noise = SubResource("FastNoiseLite_spawn")
+spawn_noise_size = 40.0
+spawn_threshold = 0.6
+is_obstacle = false
+collide_only_with_trunks = true
+has_trunk_collision = false

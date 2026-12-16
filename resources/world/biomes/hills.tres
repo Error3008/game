@@ -1,6 +1,12 @@
 [gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://bnlr6qt5rtmri"]
 
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_item"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_1.tres" id="o_boulder_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/boulder_2.tres" id="o_boulder_2"]
+[ext_resource type="Resource" path="res://resources/world/objects/bush_1.tres" id="o_bush_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/flowers_1.tres" id="o_flowers_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/flowers_2.tres" id="o_flowers_2"]
 
 [resource]
 script = ExtResource("1_biome")
@@ -9,5 +15,6 @@ ground_color = Color(0.68, 0.54, 0.33, 1)
 priority = 10
 hilliness_range = Vector2(0.5, 10)
 hilliness_blend = 0.5
+objects = Array[ExtResource("2_item")]([ExtResource("o_flowers_1"), ExtResource("o_flowers_2"), ExtResource("o_bush_1"), ExtResource("o_boulder_1"), ExtResource("o_boulder_2")])
 grass_density = 0.7
 grass_color = Color(0.3, 0.86, 0, 1)

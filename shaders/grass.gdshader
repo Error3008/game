@@ -1,5 +1,11 @@
 shader_type spatial;
 
+// Точка дальности (отладка, свободная камера F2): если lod_override — расстояния для дальности считаются
+// от lod_center (игрок), а не от камеры. В обычной игре lod_override = false — всё от камеры, как было.
+global uniform bool lod_override;
+global uniform vec3 lod_center;
+vec3 lod_eye(vec3 cam) { return lod_override ? lod_center : cam; }
+
 render_mode cull_disabled;
 
 // --- Данные рельефа чанка (R = высота в метрах, G = маска плотности травы 0.0..1.0) ---
@@ -24,6 +30,22 @@ uniform vec2 wind_wave_vec = vec2(-0.1, 0.0);
 uniform vec3 wind_direction = vec3(1.0, -0.5, 0.0);
 uniform float wind_strength = 0.75;
 
+// --- Густота по расстоянию и рост (этап 5.6). Числа задаёт ChunkStreamer (те же, что у его обрезки чанков) ---
+// Доля травинок: 1 → step1_keep у step1_dist, → step2_keep у step2_dist (переход ± step_band),
+// затем до нуля от lod_end − edge_fade до lod_end. Травинка с рангом выше доли не рисуется,
+// у порога — плавно уменьшается (shrink_band — ширина порога в долях).
+uniform float step1_dist = 25.0;
+uniform float step1_keep = 0.5;
+uniform float step2_dist = 45.0;
+uniform float step2_keep = 0.25;
+uniform float step_band = 3.0;
+uniform float edge_fade = 10.0;
+uniform float lod_end = 60.0;
+uniform float shrink_band = 0.08;
+uniform int blade_count = 1;
+// Рост нового чанка: 0 → 1 за полсекунды после загрузки.
+uniform float grow = 1.0;
+
 varying vec2 world_xz; // координаты от точки старта (не зависят от переносов)
 varying float v_grass_mask;
 varying vec3 v_color;  // верхушка
@@ -39,6 +61,16 @@ void vertex() {
 	float terrain_height = terrain_sample.r;
 	float grass_mask = terrain_sample.g;
 	v_grass_mask = grass_mask;
+
+	// Густота по расстоянию: ранг — номер травинки в перемешанном буфере (GrassBuilder._shuffled).
+	float dist = distance(lod_eye(CAMERA_POSITION_WORLD), instance_world_pos + vec3(0.0, terrain_height, 0.0));
+	float keep = mix(1.0, step1_keep, smoothstep(step1_dist - step_band, step1_dist + step_band, dist));
+	keep = mix(keep, step2_keep, smoothstep(step2_dist - step_band, step2_dist + step_band, dist));
+	keep *= 1.0 - smoothstep(lod_end - edge_fade, lod_end, dist);
+	float rank = (float(INSTANCE_ID) + 0.5) / float(max(blade_count, 1)) * (1.0 - shrink_band);
+	float blade_size = clamp((keep - rank) / shrink_band, 0.0, 1.0) * grow;
+	// Вся травинка (все её вершины) сжимается к корню одинаково — спайков нет; при нуле треугольники вырождены.
+	VERTEX *= blade_size;
 	// Цвета травы: центры крайних пикселей — на краях чанка.
 	vec2 grid_px = vec2(textureSize(grass_top, 0));
 	vec2 color_uv = (chunk_uv * (grid_px - 1.0) + 0.5) / grid_px;
@@ -69,7 +101,7 @@ void vertex() {
 	// Перевод мирового смещения ветра в локальные координаты вершины:
 	// mat3(inverse(MODEL_MATRIX)) компенсирует случайный масштаб и поворот
 	// инстанса, иначе амплитуда ветра зависела от scale_rnd и ориентации куста.
-	VERTEX += (mat3(inverse(MODEL_MATRIX)) * global_sway) * blade_height_scale;
+	VERTEX += (mat3(inverse(MODEL_MATRIX)) * global_sway) * blade_height_scale * blade_size;
 }
 
 void fragment() {

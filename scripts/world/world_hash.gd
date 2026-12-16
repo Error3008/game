@@ -14,6 +14,15 @@ static func cell_hash(cx: int, cz: int, seed_val: int) -> int:
 	return h
 
 
+## Хэш строки (FNV-1a по UTF-8, 32 бита): не зависит от версии движка и порядка списков.
+## Нужен для сида типа объекта по имени: новый объект в списке не сдвигает старые.
+static func name_hash(s: String) -> int:
+	var h: int = 0x811c9dc5
+	for b in s.to_utf8_buffer():
+		h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+	return h
+
+
 ## Детерминированное число 0.0 .. 1.0 из хэша; index — номер «броска» для той же ячейки.
 static func to_float(h: int, index: int) -> float:
 	var v: int = h ^ (index * 0x9e3779b9)
