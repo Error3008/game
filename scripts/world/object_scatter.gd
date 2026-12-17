@@ -512,6 +512,7 @@ func _candidates(ti: int, min_cx: int, max_cx: int, min_cz: int, max_cz: int) ->
 			for j in range(col_cells.size()):
 				var cells := col_cells[j]
 				var pts := col_pts[j]
+				@warning_ignore("integer_division")
 				var n := cells.size() / 3
 				var p := cursor[j]
 				while p < n and cells[p * 3] < cx:
@@ -694,6 +695,7 @@ func scatter(c: Vector2) -> Dictionary:
 		var cand := _candidates(ti, min_cx, max_cx, min_cz, max_cz)
 		var cand_cells : PackedInt32Array = cand[0]
 		var cand_pts : PackedFloat64Array = cand[1]
+		@warning_ignore("integer_division")
 		for ci in range(cand_cells.size() / 3):
 			var cx := cand_cells[ci * 3]
 			var cz := cand_cells[ci * 3 + 1]

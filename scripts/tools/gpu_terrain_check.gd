@@ -1,0 +1,448 @@
+extends SceneTree
+## Сверка формулы мира процессор ↔ видеокарта (этап 6.2, шаг 3). Нужно ОКНО (видеокарта без окна недоступна),
+## поэтому не через раннер тестов:
+##   godot --path . -s res://scripts/tools/gpu_terrain_check.gd [-- --out ПАПКА]
+## Точки: сетка карты по всему миру + случайные + трудные места (вершины, хребты, берег, стыки биомов,
+## стыки с голыми биомами — скала/снег, 5 мест замера, даль за краем мира). Сравнение по ступеням:
+## суша → материк → горы → холмы → высота → крутизна → климат → веса → цвет → полог; для каждой точки,
+## вышедшей за допуск, — первая ступень, где разошлось.
+## Два прохода:
+##   А — видеокарта считает всё сама. Веса/цвет/полог, вышедшие за допуск, проверяются ещё раз: процессор
+##       считает их от высоты и крутизны видеокарты. Если тогда совпало — точка «на пороге» (резкий переход
+##       по крутизне/высоте усилил разницу в сантиметры), это не провал.
+##   Б — видеокарте даны высота и крутизна процессора: веса, цвет и полог должны совпасть строго.
+## Карта (ПАПКА/gpu_terrain_map.png): процессор | видеокарта | разница
+## (чёрное — совпало, синее→зелёное — доля допуска, жёлтое — порог, красное — провал).
+## Сторож текста: отпечатки terrain_sampler.gd и biome_data.gd (GpuTerrain.LOGIC_SOURCES) — здесь только
+## предупреждение; провал по нему даёт быстрый тест test_gpu_terrain_sources (раннер).
+
+const GpuTerrain := preload("res://scripts/world/gpu_terrain.gd")
+const SCENE_PATH := "res://scenes/generated_world.tscn"
+const MAP_N := 200          # сетка карты MAP_N × MAP_N по миру
+const RANDOM_N := 20000
+const SEED := 20261217
+
+## Ступени по порядку формулы: [имя, поля Out (несколько — наибольшая разница), допуск].
+## Веса биомов — отдельная ступень с номером поля -1.
+const STAGES : Array = [
+	["суша", [GpuTerrain.Out.LAND], 1e-4],
+	["материк", [GpuTerrain.Out.CONTINENT_M], 0.05],
+	["горы", [GpuTerrain.Out.MOUNTAINS_M], 0.05],
+	["холмы", [GpuTerrain.Out.HILLS_M], 0.05],
+	["высота", [GpuTerrain.Out.HEIGHT], 0.05],
+	["мелкий рельеф", [GpuTerrain.Out.MICRO], 0.005],
+	["крутизна", [GpuTerrain.Out.SLOPE], 1.0],
+	["температура", [GpuTerrain.Out.TEMPERATURE], 1e-4],
+	["влажность", [GpuTerrain.Out.HUMIDITY], 1e-4],
+	["холмистость", [GpuTerrain.Out.HILL_AREA], 1e-4],
+	["веса биомов", [-1], 0.001],
+	["голость", [GpuTerrain.Out.BARE], 0.001],
+	["цвет земли", [GpuTerrain.Out.GROUND_R, GpuTerrain.Out.GROUND_G, GpuTerrain.Out.GROUND_B], 1.0 / 255.0],
+	["цвет издали", [GpuTerrain.Out.FAR_R, GpuTerrain.Out.FAR_G, GpuTerrain.Out.FAR_B], 1.0 / 255.0],
+	["доля полога", [GpuTerrain.Out.CANOPY_COVER], 0.001],
+	["высота полога", [GpuTerrain.Out.CANOPY_HEIGHT], 0.02],
+	["цвет полога", [GpuTerrain.Out.CANOPY_R, GpuTerrain.Out.CANOPY_G, GpuTerrain.Out.CANOPY_B], 1.0 / 255.0],
+]
+## С этой ступени начинаются «биомные» (зависят от высоты и крутизны через пороги).
+const FIRST_BIOME_STAGE := 10
+const GROUPS : PackedStringArray = ["карта", "мир", "старт", "лес", "тайга", "луг", "высокогорье",
+	"вершины", "хребты", "берег", "стыки", "скала/снег", "даль"]
+
+var out_dir := "user://gpu_terrain_check"
+var _done := false
+var sm: TerrainSampler
+var nb := 0
+var st := 0
+var pts := PackedVector2Array()
+var groups := PackedStringArray()
+
+
+func _initialize() -> void:
+	var args := OS.get_cmdline_user_args()
+	var i := args.find("--out")
+	if i >= 0 and i + 1 < args.size():
+		out_dir = args[i + 1]
+
+
+func _process(_dt: float) -> bool:
+	if not _done:
+		_done = true
+		quit(_run())
+	return true
+
+
+func _run() -> int:
+	if DisplayServer.get_name() == "headless":
+		print("НУЖНО ОКНО: запускать без --headless (видеокарта без окна недоступна)")
+		return 2
+	var t0 := Time.get_ticks_msec()
+	var scene := (load(SCENE_PATH) as PackedScene).instantiate()
+	var gen: Node = scene.get_node("ChunkContainer")
+	gen.prepare_generation()
+	sm = gen._sampler
+	nb = sm.biomes.size()
+	var rd := RenderingServer.create_local_rendering_device()
+	var gt := GpuTerrain.new()
+	var err := gt.setup(sm, rd)
+	if err != "":
+		print("ПРОВАЛ: ", err)
+		scene.free()
+		return 1
+	st = gt.stride()
+
+	var src_warn := GpuTerrain.check_sources()
+	if src_warn != "":
+		print("ВНИМАНИЕ (сторож текста):\n", src_warn)
+
+	_collect_points(gen.start_point())
+	var n := pts.size()
+	var line := "Точек %d:" % n
+	for g in GROUPS:
+		line += " %s %d" % [g, groups.count(g)]
+	print(line)
+
+	var a := Time.get_ticks_usec()
+	var given := PackedFloat32Array()
+	var cpu := _cpu_rows(given)
+	var cpu_ms := (Time.get_ticks_usec() - a) / 1000.0
+	a = Time.get_ticks_usec()
+	var gpu := gt.sample_points(pts)
+	var gpu_ms := (Time.get_ticks_usec() - a) / 1000.0
+	var gpu_b := gt.sample_points(pts, 1.0, given)
+	print("Время: процессор %.0f мс (1 поток), видеокарта %.1f мс (с передачей)" % [cpu_ms, gpu_ms])
+
+	# --- проход А ---
+	print("\n===== А: видеокарта считает всё сама =====")
+	var ratio := PackedFloat32Array()   # наибольшая доля допуска по точке (для карты)
+	ratio.resize(n)
+	var status := PackedByteArray()     # 0 — совпало, 1 — порог, 2 — провал
+	status.resize(n)
+	var first_fail := {}                # ступень → {группа → число}
+	var thresholds := {}                # группа → число
+	var stage_max := []
+	var stage_worst := []
+	var stage_over := []
+	for s in STAGES.size():
+		stage_max.append(0.0)
+		stage_worst.append(-1)
+		stage_over.append(0)
+	for i in n:
+		var fail_stage := -1
+		var biome_over := false
+		for s in STAGES.size():
+			var d := _diff(cpu, gpu, i, s)
+			var tol: float = STAGES[s][2]
+			ratio[i] = maxf(ratio[i], d / tol)
+			if d > stage_max[s]:
+				stage_max[s] = d
+				stage_worst[s] = i
+			if d > tol:
+				stage_over[s] += 1
+				if s >= FIRST_BIOME_STAGE:
+					biome_over = true
+				elif fail_stage < 0:
+					fail_stage = s
+		if fail_stage < 0 and biome_over:
+			# порог? — процессор от высоты и крутизны видеокарты должен дать то же, что видеокарта
+			var row := _cpu_biome_row(pts[i], gpu[i * st + GpuTerrain.Out.HEIGHT], gpu[i * st + GpuTerrain.Out.SLOPE])
+			for s in range(FIRST_BIOME_STAGE, STAGES.size()):
+				if _diff_row(row, gpu, i, s) > STAGES[s][2]:
+					fail_stage = s
+					break
+			if fail_stage < 0:
+				status[i] = 1
+				thresholds[groups[i]] = thresholds.get(groups[i], 0) + 1
+		if fail_stage >= 0:
+			status[i] = 2
+			var by_group: Dictionary = first_fail.get(fail_stage, {})
+			by_group[groups[i]] = by_group.get(groups[i], 0) + 1
+			first_fail[fail_stage] = by_group
+	for s in STAGES.size():
+		var l := "%-14s наиб %-9s допуск %-9s" % [STAGES[s][0], _e(stage_max[s]), _e(STAGES[s][2])]
+		if stage_over[s] > 0:
+			l += " сверх допуска %d" % stage_over[s]
+		print(l)
+		if stage_over[s] > 0:
+			_print_point("      худшая", stage_worst[s], cpu, gpu)
+	var n_thr := 0
+	for g: String in thresholds:
+		n_thr += thresholds[g]
+	print("На порогах (не провал): %d — %s" % [n_thr, thresholds])
+	var failures := 0
+	for s: int in first_fail:
+		var by_group: Dictionary = first_fail[s]
+		var cnt := 0
+		for g: String in by_group:
+			cnt += by_group[g]
+		failures += cnt
+		print("!! ПРОВАЛ: разошлось с ступени «%s» — %d точек: %s" % [STAGES[s][0], cnt, by_group])
+
+	# --- проход Б ---
+	print("\n===== Б: высота и крутизна процессора — веса, цвет, полог строго =====")
+	for s in range(FIRST_BIOME_STAGE, STAGES.size()):
+		var mx := 0.0
+		var worst := -1
+		var over := 0
+		for i in n:
+			var d := _diff(cpu, gpu_b, i, s)
+			if d > mx:
+				mx = d
+				worst = i
+			if d > STAGES[s][2]:
+				over += 1
+		var l := "%-14s наиб %-9s допуск %-9s" % [STAGES[s][0], _e(mx), _e(STAGES[s][2])]
+		if over > 0:
+			l += " !! ПРОВАЛ: сверх допуска %d" % over
+			failures += over
+		print(l)
+		if over > 0:
+			_print_point("      худшая", worst, cpu, gpu_b)
+
+	_save_map(cpu, gpu, ratio, status)
+	gt.free_gpu()
+	rd.free()
+	scene.free()
+	print("\nВремя проверки %.1f с" % ((Time.get_ticks_msec() - t0) / 1000.0))
+	print("ИТОГ: %s" % ("OK" if failures == 0 else "ПРОВАЛ (%d точек)" % failures))
+	return 0 if failures == 0 else 1
+
+
+# ---------------- точки ----------------
+
+func _add(p: Vector2, g: String) -> void:
+	pts.append(p)
+	groups.append(g)
+
+
+func _collect_points(start: Vector2) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = SEED
+	var W := sm.world_size
+	for iy in MAP_N:
+		for ix in MAP_N:
+			_add(Vector2((ix + 0.5) / MAP_N, (iy + 0.5) / MAP_N) * W, "карта")
+	for i in RANDOM_N:
+		_add(Vector2(rng.randf_range(0, W), rng.randf_range(0, W)), "мир")
+	var places := {"старт": start, "лес": Vector2(31950, 47184), "тайга": Vector2(33499, 27097),
+			"луг": Vector2(17893, 14203), "высокогорье": Vector2(33863, 36058)}
+	for pname: String in places:
+		var c: Vector2 = places[pname]
+		_add(c, pname)
+		for i in 600:
+			_add(c + Vector2(rng.randf_range(-1500, 1500), rng.randf_range(-1500, 1500)), pname)
+	# горы: вершины (подъём по склону) и хребты (подъём только поперёк — по x)
+	var peaks := 0
+	var ridges := 0
+	var tries := 0
+	while (peaks < 150 or ridges < 600) and tries < 200000:
+		tries += 1
+		var p := Vector2(rng.randf_range(0, W), rng.randf_range(0, W))
+		if sm.mountain_mask(p) <= 0.2:
+			continue
+		if peaks < 150:
+			var top := _climb(p, true)
+			_add(top, "вершины")
+			for k in 4:   # и вокруг вершины
+				_add(top + Vector2(rng.randf_range(-6, 6), rng.randf_range(-6, 6)), "вершины")
+			peaks += 1
+		else:
+			_add(_climb(p, false), "хребты")
+			ridges += 1
+	var got := 0
+	while got < 1500 and tries < 600000:
+		tries += 1
+		var p := Vector2(rng.randf_range(0, W), rng.randf_range(0, W))
+		if absf(sm.continent_land(p)) < 0.01:
+			_add(p, "берег")
+			got += 1
+	# стыки биомов (смесь) и отдельно — стыки с голыми биомами (скала, снег: пороги по крутизне)
+	var mixed := 0
+	var bare_mixed := 0
+	tries = 0
+	while (mixed < 2000 or bare_mixed < 2000) and tries < 400000:
+		tries += 1
+		var p := Vector2(rng.randf_range(0, W), rng.randf_range(0, W))
+		if tries % 2 == 0:   # половину ищем в горах — там голые биомы
+			p = Vector2(rng.randf_range(28000, 46000), rng.randf_range(28000, 40000))
+		var h := sm.height_m(p)
+		var w := sm.biome_weights(p, h, sm.slope_deg(p))
+		var top := 0.0
+		var has_bare := false
+		for bi in nb:
+			top = maxf(top, w[bi])
+			if sm.biomes[bi].bare and w[bi] > 0.02 and w[bi] < 0.98:
+				has_bare = true
+		if top > 0.95:
+			continue
+		if has_bare and bare_mixed < 2000:
+			_add(p, "скала/снег")
+			bare_mixed += 1
+		elif not has_bare and mixed < 2000:
+			_add(p, "стыки")
+			mixed += 1
+	# даль: за краем мира и далеко от нуля
+	for i in 1500:
+		var p := Vector2(rng.randf_range(-1.5 * W, 2.5 * W), rng.randf_range(-1.5 * W, 2.5 * W))
+		if p.x >= 0 and p.x <= W and p.y >= 0 and p.y <= W:
+			p.x += 2.0 * W
+		_add(p, "даль")
+
+
+## Подъём по склону от p: both — по обеим осям (вершина), иначе только по x (поперёк хребта).
+func _climb(p: Vector2, both: bool) -> Vector2:
+	var best := p
+	var best_h := sm.height_m(p)
+	var step := 64.0
+	while step >= 1.0:
+		var moved := true
+		var guard := 0
+		while moved and guard < 200:
+			moved = false
+			guard += 1
+			for d: Vector2 in [Vector2(step, 0), Vector2(-step, 0), Vector2(0, step), Vector2(0, -step)]:
+				if not both and d.y != 0.0:
+					continue
+				var h := sm.height_m(best + d)
+				if h > best_h:
+					best_h = h
+					best += d
+					moved = true
+		step *= 0.5
+	return best
+
+
+# ---------------- процессор ----------------
+
+## Строки процессора по всем точкам (как sample_points); given — высота и крутизна по точкам (для прохода Б).
+func _cpu_rows(given: PackedFloat32Array) -> PackedFloat32Array:
+	var n := pts.size()
+	var cpu := PackedFloat32Array()
+	cpu.resize(n * st)
+	given.resize(n * 2)
+	for i in n:
+		var p := pts[i]
+		var o := i * st
+		var h := sm.height_m(p)
+		var slope := sm.slope_deg(p)
+		given[i * 2] = h
+		given[i * 2 + 1] = slope
+		var vals := [sm.continent_m(p), sm.mountains_m(p), sm.hills_m(p), h, sm.temperature(p, h), sm.humidity(p),
+				sm.hill_area(p), slope, sm.micro_height(p)]
+		for q in vals.size():
+			cpu[o + q] = vals[q]
+		cpu[o + GpuTerrain.Out.LAND] = sm.continent_land(p)
+		_fill_biome(cpu, o, p, h, slope)
+	return cpu
+
+
+## Строка (только биомная часть заполнена) от заданной высоты и крутизны.
+func _cpu_biome_row(p: Vector2, h: float, slope: float) -> PackedFloat32Array:
+	var row := PackedFloat32Array()
+	row.resize(st)
+	_fill_biome(row, 0, p, h, slope)
+	return row
+
+
+## Веса, голость, цвета, полог — как было в старой дали (полог: доля Σ вес×cover, высота Σ вес×cover×height,
+## цвет — средний по вес×cover).
+func _fill_biome(dst: PackedFloat32Array, o: int, p: Vector2, h: float, slope: float) -> void:
+	var w := sm.biome_weights(p, h, slope)
+	var g := sm.color_from_weights(w)
+	var f := sm.far_color_from_weights(w)
+	var c_sum := 0.0
+	var h_sum := 0.0
+	var col := Color(0, 0, 0, 0)
+	for bi in nb:
+		var bd: BiomeData = sm.biomes[bi]
+		dst[o + GpuTerrain.Out.WEIGHTS + bi] = w[bi]
+		var wc := w[bi] * bd.canopy_cover
+		if wc <= 0.0:
+			continue
+		c_sum += wc
+		h_sum += w[bi] * (bd.canopy_cover * bd.canopy_height)
+		col += bd.canopy_color * wc
+	if c_sum > 0.0:
+		col = Color(col.r / c_sum, col.g / c_sum, col.b / c_sum)
+	dst[o + GpuTerrain.Out.BARE] = sm.bare_from_weights(w)
+	var rgb := [g.r, g.g, g.b, f.r, f.g, f.b]
+	for c in 6:
+		dst[o + GpuTerrain.Out.GROUND_R + c] = rgb[c]
+	dst[o + GpuTerrain.Out.CANOPY_COVER] = minf(c_sum, 1.0)
+	dst[o + GpuTerrain.Out.CANOPY_HEIGHT] = h_sum
+	dst[o + GpuTerrain.Out.CANOPY_R] = col.r
+	dst[o + GpuTerrain.Out.CANOPY_G] = col.g
+	dst[o + GpuTerrain.Out.CANOPY_B] = col.b
+
+
+# ---------------- сравнение ----------------
+
+func _diff(a: PackedFloat32Array, b: PackedFloat32Array, i: int, s: int) -> float:
+	return _diff_at(a, i * st, b, i * st, s)
+
+
+func _diff_row(row: PackedFloat32Array, b: PackedFloat32Array, i: int, s: int) -> float:
+	return _diff_at(row, 0, b, i * st, s)
+
+
+func _diff_at(a: PackedFloat32Array, oa: int, b: PackedFloat32Array, ob: int, s: int) -> float:
+	var d := 0.0
+	for q: int in STAGES[s][1]:
+		if q < 0:
+			for bi in nb:
+				d = maxf(d, absf(a[oa + GpuTerrain.Out.WEIGHTS + bi] - b[ob + GpuTerrain.Out.WEIGHTS + bi]))
+		else:
+			d = maxf(d, absf(a[oa + q] - b[ob + q]))
+	return d
+
+
+func _print_point(title: String, i: int, cpu: PackedFloat32Array, gpu: PackedFloat32Array) -> void:
+	var o := i * st
+	print("%s: (%.1f, %.1f) [%s] высота %.3f/%.3f крутизна %.2f/%.2f темп %.5f/%.5f влаж %.5f/%.5f" % [
+			title, pts[i].x, pts[i].y, groups[i], cpu[o + GpuTerrain.Out.HEIGHT], gpu[o + GpuTerrain.Out.HEIGHT],
+			cpu[o + GpuTerrain.Out.SLOPE], gpu[o + GpuTerrain.Out.SLOPE], cpu[o + GpuTerrain.Out.TEMPERATURE],
+			gpu[o + GpuTerrain.Out.TEMPERATURE], cpu[o + GpuTerrain.Out.HUMIDITY], gpu[o + GpuTerrain.Out.HUMIDITY]])
+	var ws := "        веса проц/видео:"
+	for bi in nb:
+		var c := cpu[o + GpuTerrain.Out.WEIGHTS + bi]
+		var g := gpu[o + GpuTerrain.Out.WEIGHTS + bi]
+		if c > 0.0 or g > 0.0:
+			ws += " %s %.4f/%.4f" % [sm.biomes[bi].name, c, g]
+	print(ws)
+
+
+static func _e(x: float) -> String:
+	if x == 0.0:
+		return "0"
+	var ex := floori(log(x) / log(10.0))
+	return "%.2fe%d" % [x / pow(10.0, ex), ex]
+
+
+# ---------------- карта ----------------
+
+func _save_map(cpu: PackedFloat32Array, gpu: PackedFloat32Array, ratio: PackedFloat32Array,
+		status: PackedByteArray) -> void:
+	var img := Image.create_empty(MAP_N * 3, MAP_N, false, Image.FORMAT_RGB8)
+	for iy in MAP_N:
+		for ix in MAP_N:
+			var i := iy * MAP_N + ix   # карта — первые MAP_N² точек
+			img.set_pixel(ix, iy, _far(cpu, i))
+			img.set_pixel(MAP_N + ix, iy, _far(gpu, i))
+			var c := Color.BLACK
+			if status[i] == 2:
+				c = Color.RED
+			elif status[i] == 1:
+				c = Color.YELLOW
+			elif ratio[i] > 0.01:
+				var t := clampf(ratio[i], 0.0, 1.0)
+				c = Color(0.0, t, 1.0 - t * 0.6) * (0.35 + 0.65 * t)
+			img.set_pixel(2 * MAP_N + ix, iy, c)
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	var path := out_dir.path_join("gpu_terrain_map.png")
+	img.save_png(path)
+	print("Карта: %s (процессор | видеокарта | разница)" % ProjectSettings.globalize_path(path))
+
+
+func _far(rows: PackedFloat32Array, i: int) -> Color:
+	var o := i * st
+	var shade := clampf(0.55 + rows[o + GpuTerrain.Out.HEIGHT] / 2500.0, 0.4, 1.0)
+	return Color(rows[o + GpuTerrain.Out.FAR_R], rows[o + GpuTerrain.Out.FAR_G], rows[o + GpuTerrain.Out.FAR_B]) * shade

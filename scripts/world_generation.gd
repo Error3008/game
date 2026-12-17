@@ -193,10 +193,11 @@ extends Node3D
 
 ## Загрузка чанков (потоки, очереди, порционный спавн); создаётся в _ready, настройки копирует _configure_streamer().
 var streamer : ChunkStreamer = null
-## Дальний рельеф до ~10 км (этап 3.2): плитки без коллизии; только в игре и с окном.
-const FarTerrain := preload("res://scripts/world/far_terrain.gd")
+## Дальний вид до ~10 км (этап 6.2): кольца рельефа и деревья-пластинки на видеокарте (far_ring.gd),
+## без коллизии; только в игре и с окном.
+const FarRing := preload("res://scripts/world/far_ring.gd")
 @export var enable_far_terrain : bool = true
-var far_terrain : FarTerrain = null
+var far_ring : FarRing = null
 ## Средний пояс (этап 5.5): деревья и крупные валуны «виден издалека» за ближними чанками.
 const MidObjects := preload("res://scripts/world/mid_objects.gd")
 @export var enable_mid_objects : bool = true
@@ -267,8 +268,7 @@ func _exit_tree() -> void:
 		_map_thread = null
 	if streamer != null:
 		streamer.wait_all()
-	if far_terrain != null:
-		far_terrain.wait_all()
+	_free_far_ring()
 	if mid_objects != null:
 		mid_objects.wait_all()
 
@@ -282,8 +282,8 @@ func _process(_delta: float) -> void:
 
 	_follow_player()
 	streamer.process_queues()
-	if far_terrain != null:
-		far_terrain.process()
+	if far_ring != null:
+		far_ring.process()
 	if mid_objects != null:
 		mid_objects.process()
 
@@ -331,8 +331,8 @@ func _follow_player() -> void:
 		_rebase_origin(center)
 		streamer.set_center(_chunk_under(center))
 		var local := to_local(center.global_position)
-		if far_terrain != null:
-			far_terrain.set_center(Vector2(local.x, local.z), center.global_position)
+		if far_ring != null:
+			far_ring.set_center(Vector2(local.x, local.z), center.global_position)
 		if mid_objects != null:
 			mid_objects.set_center(Vector2(local.x, local.z))
 	_update_lod(center)
@@ -724,12 +724,16 @@ func _do_clear_chunks() -> void:
 		spawner.free_enemies()
 	# Фактическое удаление чанков — вызывается только когда потоки точно завершены
 	print("Cleared generated chunks: ", streamer.free_chunks())
-	if far_terrain != null:
-		far_terrain.wait_all()
-		far_terrain.free_tiles()
 	if mid_objects != null:
 		mid_objects.wait_all()
 		mid_objects.free_tiles()
+
+## Дальние кольца живут и после телепорта (узлы по глобальным номерам клеток), убираются только
+## перед новой генерацией (другой сид) и при выходе.
+func _free_far_ring() -> void:
+	if far_ring != null:
+		far_ring.free_all()
+		far_ring = null
 
 func generate_chunks():
 	prepare_generation()
@@ -737,6 +741,7 @@ func generate_chunks():
 	# Сначала очищаем старые чанки (возможно, после остановки старых потоков), потом стартуем
 	streamer.stop(func() -> void:
 		_do_clear_chunks()
+		_free_far_ring()
 		_do_start_generation())
 
 ## Подготовка к генерации в основном потоке: список объектов, ресурсы травы, запекание кривых.
@@ -752,16 +757,12 @@ func _do_start_generation() -> void:
 	var start := start_point()
 	global_position = Vector3(-start.x, 0, -start.y)
 	_start_ring(start)
-	if enable_far_terrain and _render_enabled and not Engine.is_editor_hint():
-		if far_terrain == null:
-			far_terrain = FarTerrain.new()
-			far_terrain.world = self
-			far_terrain.max_tasks = maxi(1, floori(OS.get_processor_count() * 0.5))
-		far_terrain.sampler = _sampler
-		far_terrain.hole_radius = (generate_radius - 1.5) * chunk_size * cell_size
-		far_terrain.canopy_fade_start = 0.0
-		far_terrain.canopy_fade_end = 0.0
-		far_terrain.prepare_trees()   # атлас пород снимается, пока игрок ждёт ближний круг
+	var far := enable_far_terrain and _render_enabled and not Engine.is_editor_hint() and far_ring == null
+	if far:
+		far_ring = FarRing.new()
+		far_ring.world = self
+		far_ring.sampler = _sampler
+		far_ring.hole_radius = (generate_radius - 1.5) * chunk_size * cell_size
 	if streamer != null:
 		streamer.far_swap_m = 0.0
 	if enable_mid_objects and _render_enabled and not Engine.is_editor_hint():
@@ -777,11 +778,13 @@ func _do_start_generation() -> void:
 		if streamer != null:
 			# Ближние копии «видных издалека» гаснут там же, где проявляются дальние, — без наложения.
 			streamer.far_swap_m = mid_objects.fade_in_start
-		if far_terrain != null:
+		if far:
 			# Полог — там, где дальние копии растворяются: вблизи настоящие деревья, а не полог.
-			far_terrain.canopy_fade_start = maxf(0.0, mid_objects_radius - canopy_fade_m)
-			far_terrain.canopy_fade_end = mid_objects_radius
-			far_terrain.trees_near_m = mid_objects_radius   # пластинки вырастают, где гаснут копии
+			far_ring.canopy_fade_start = maxf(0.0, mid_objects_radius - canopy_fade_m)
+			far_ring.canopy_fade_end = mid_objects_radius
+			far_ring.trees_near_m = mid_objects_radius   # пластинки вырастают, где гаснут копии
+	if far:
+		far_ring.setup()   # атлас пород снимается, пока игрок ждёт ближний круг
 
 ## Загрузка ближнего кольца с нуля вокруг точки point (локальные координаты мира, м): замер,
 ## затем посадка игрока и враги (в _process), после посадки — дальний рельеф (_follow_player).

@@ -29,7 +29,7 @@ uniform float thin_end = 2200.0;
 uniform float thin_grow_w = 1.4;
 uniform float thin_grow_h = 1.2;
 uniform bool use_images = false;
-// Полог вблизи опускается (far_terrain.gdshader, canopy_fade_*, от игрока) — дерево опускается с ним
+// Полог вблизи опускается (far_ring.gdshader, canopy_fade_*, от игрока) — дерево опускается с ним
 // на ту же долю высоты полога в своей точке (INSTANCE_CUSTOM.x), чтобы не висеть в воздухе.
 uniform float canopy_fade_start = 0.0;
 uniform float canopy_fade_end = 0.0;

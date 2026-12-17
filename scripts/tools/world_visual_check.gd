@@ -40,8 +40,8 @@ func _init() -> void:
 
 func _all_loaded() -> bool:
 	var s := gen.get("streamer") as ChunkStreamer
-	var far: Variant = gen.get("far_terrain")
-	var far_ready : bool = far == null or (int((far as Object).call("tile_count")) > 0 and not bool((far as Object).call("busy")))
+	var far: Variant = gen.get("far_ring")
+	var far_ready : bool = far == null or bool((far as Object).call("is_ready"))
 	return bool(gen.get("_gen_player_placed")) and s.chunks_in_scene() and s.spawn_queue_size() == 0 \
 			and s.grass_queue_size() == 0 and far_ready
 

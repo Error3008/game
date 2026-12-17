@@ -1,16 +1,32 @@
 shader_type spatial;
-// Дальний рельеф (этап 3.2): цвет вершин как у ближних чанков (sRGB → линейный),
-// дырка вокруг игрока — там ближние чанки с полной сеткой; чуть ниже настоящей земли,
-// чтобы в полосе перекрытия ближний рельеф всегда был сверху.
-// Полог леса (этап 5.5): вершина уже поднята на высоту крон (UV.x); цвет крон и доля — COLOR,
-// цвет земли — UV2 (r, g) и UV.y (b).
-// Вблизи (до canopy_fade_start) полог убирается: вершина опускается, цвет — земля.
-// Рисунок леса (5.5 шаг 4А), по координатам генерации, три масштаба; каждый слой, мельче пикселя,
-// плавно заменяется своим средним (без ряби):
-//   tone_m  — пятна пород: темнее и холоднее ↔ светлее и желтее, средний цвет тот же;
-//   grove_m — рощи и поляны: доля полога = доля рощ; у рощ свой рельеф (свет и тень от солнца),
-//             на поляне у края леса тень;
-//   crown_cell_m — отдельные кроны-купола (своя нормаль), между ними тень.
+// Дальние кольца (этап 6.2, шаг 4): одна сетка на уровень, данные — в текстурах, которые заполняет
+// видеокарта (gpu_terrain.gd, вход «сетка»; far_ring.gd). Вершина берёт высоту, цвет и полог
+// из текстуры по глобальному номеру клетки (по кругу, mod tex_size; номер — из мировой позиции вершины
+// минус world_offset, так что кусков сетки может быть сколько угодно); нормаль — по соседям (земля + полог),
+// как была у старой дали (плитки, удалены на шаге 7; отсюда же взята фрагментная часть).
+// Стыки уровней без юбок: у края своего квадрата (ring_cells, полоса morph_band клеток) вершина плавно
+// переходит к поверхности уровня покрупнее (o*_tex): на самом краю — ровно его высота (край квадрата лежит
+// на линиях его сетки), так что щели нет. Внутри hole_rect (мировые xz: min.x, min.z, max.x, max.z) —
+// уровень помельче, там не рисуем.
+
+uniform sampler2D h_tex : filter_nearest;   // r — высота земли, g — высота полога, b — мелкий рельеф
+uniform sampler2D g_tex : filter_nearest;   // rgb — цвет издали (sRGB), a — доля полога
+uniform sampler2D c_tex : filter_nearest;   // rgb — цвет крон (sRGB)
+uniform int tex_size = 1;
+uniform float cell_m = 8.0;
+uniform float micro_k = 0.0;                // 1 — добавить мелкий рельеф (уровень 0)
+uniform vec4 hole_rect = vec4(0.0);         // мировые xz; пусто (min = max) — без вырезки
+// Вершины строго внутри этого прямоугольника (глобальные номера клеток: x0, z0, x1, z1) стягиваются
+// на его ближний край — на настоящую вершину края, так что треугольники внутри вырождаются и не рисуются.
+uniform ivec4 collapse_cells = ivec4(0);
+// Переход к уровню покрупнее: свой квадрат (номера клеток), ширина полосы (клеток; 0 — без перехода).
+uniform ivec4 ring_cells = ivec4(0);
+uniform int morph_band = 0;
+uniform sampler2D oh_tex : filter_nearest;
+uniform sampler2D og_tex : filter_nearest;
+uniform sampler2D oc_tex : filter_nearest;
+uniform int outer_tex_size = 1;
+uniform float outer_cell_m = 32.0;
 
 uniform vec3 hole_center = vec3(0.0);   // позиция игрока, мировые координаты
 uniform float hole_radius = 0.0;        // м; 0 — без дырки
@@ -47,15 +63,84 @@ vec3 to_linear(vec3 c) {
 	return mix(pow((c + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), c * (1.0 / 12.92), lessThan(c, vec3(0.04045)));
 }
 
+ivec2 tx(ivec2 gc) {
+	return ((gc % tex_size) + tex_size) % tex_size;
+}
+
+ivec2 otx(ivec2 gc) {
+	return ((gc % outer_tex_size) + outer_tex_size) % outer_tex_size;
+}
+
+float top(ivec2 gc) {
+	vec4 v = texelFetch(h_tex, tx(gc), 0);
+	return v.r + v.g;
+}
+
 void vertex() {
+	vec3 wp0 = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	ivec2 gc = ivec2(round((wp0.xz - world_offset.xz) / cell_m));
+	ivec2 g0 = gc;
+	ivec4 cc = collapse_cells;
+	if (gc.x > cc.x && gc.x < cc.z && gc.y > cc.y && gc.y < cc.w) {
+		int dl = gc.x - cc.x;
+		int dr = cc.z - gc.x;
+		int dt = gc.y - cc.y;
+		int db = cc.w - gc.y;
+		int m = min(min(dl, dr), min(dt, db));
+		if (m == dl) gc.x = cc.x; else if (m == dr) gc.x = cc.z; else if (m == dt) gc.y = cc.y; else gc.y = cc.w;
+		VERTEX.xz += vec2(gc - g0) * cell_m;
+	}
+	vec4 hv = texelFetch(h_tex, tx(gc), 0);
+	vec4 gv = texelFetch(g_tex, tx(gc), 0);
+	vec4 cv = texelFetch(c_tex, tx(gc), 0);
+	float dx = (top(gc + ivec2(1, 0)) - top(gc - ivec2(1, 0))) / (2.0 * cell_m);
+	float dz = (top(gc + ivec2(0, 1)) - top(gc - ivec2(0, 1))) / (2.0 * cell_m);
+	vec3 n = normalize(vec3(-dx, 1.0, -dz));
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float fade = 1.0;
 	if (canopy_fade_end > 0.0) {
 		fade = smoothstep(canopy_fade_start, canopy_fade_end, distance(wp.xz, hole_center.xz));
 	}
-	VERTEX.y -= sink_m + UV.x * (1.0 - fade);
-	ground = vec3(UV2, UV.y);
-	canopy = vec4(COLOR.rgb, COLOR.a * fade);
+	float y = hv.r + hv.g * fade + hv.b * micro_k - sink_m;
+	if (morph_band > 0) {
+		ivec4 r = ring_cells;
+		int d = min(min(gc.x - r.x, r.z - gc.x), min(gc.y - r.y, r.w - gc.y));
+		float k = clamp(1.0 - float(d) / float(morph_band), 0.0, 1.0);
+		if (k > 0.0) {
+			// Поверхность уровня покрупнее в этой точке (на линиях его сетки — ровно как у его треугольников).
+			vec2 po = vec2(gc) * (cell_m / outer_cell_m);
+			vec2 fl = floor(po);
+			ivec2 o = ivec2(fl);
+			vec2 f = po - fl;
+			vec4 h00 = texelFetch(oh_tex, otx(o), 0);
+			vec4 h10 = texelFetch(oh_tex, otx(o + ivec2(1, 0)), 0);
+			vec4 h01 = texelFetch(oh_tex, otx(o + ivec2(0, 1)), 0);
+			vec4 h11 = texelFetch(oh_tex, otx(o + ivec2(1, 1)), 0);
+			vec4 hb = mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+			float t00 = h00.r + h00.g;
+			float t10 = h10.r + h10.g;
+			float t01 = h01.r + h01.g;
+			float t11 = h11.r + h11.g;
+			float odx = mix(t10 - t00, t11 - t01, f.y) / outer_cell_m;
+			float odz = mix(t01 - t00, t11 - t10, f.x) / outer_cell_m;
+			y = mix(y, hb.r + hb.g * fade, k);
+			n = normalize(mix(n, normalize(vec3(-odx, 1.0, -odz)), k));
+			vec4 g00 = texelFetch(og_tex, otx(o), 0);
+			vec4 g10 = texelFetch(og_tex, otx(o + ivec2(1, 0)), 0);
+			vec4 g01 = texelFetch(og_tex, otx(o + ivec2(0, 1)), 0);
+			vec4 g11 = texelFetch(og_tex, otx(o + ivec2(1, 1)), 0);
+			gv = mix(gv, mix(mix(g00, g10, f.x), mix(g01, g11, f.x), f.y), k);
+			vec4 c00 = texelFetch(oc_tex, otx(o), 0);
+			vec4 c10 = texelFetch(oc_tex, otx(o + ivec2(1, 0)), 0);
+			vec4 c01 = texelFetch(oc_tex, otx(o + ivec2(0, 1)), 0);
+			vec4 c11 = texelFetch(oc_tex, otx(o + ivec2(1, 1)), 0);
+			cv = mix(cv, mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y), k);
+		}
+	}
+	NORMAL = n;
+	VERTEX.y = y;
+	ground = gv.rgb;
+	canopy = vec4(cv.rgb, gv.a * fade);
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
@@ -88,6 +173,9 @@ float keep(float px, float size) {
 
 void fragment() {
 	if (hole_radius > 0.0 && distance(world_pos.xz, hole_center.xz) < hole_radius) {
+		discard;
+	}
+	if (all(greaterThanEqual(world_pos.xz, hole_rect.xy)) && all(lessThan(world_pos.xz, hole_rect.zw))) {
 		discard;
 	}
 	float a = canopy.a;
