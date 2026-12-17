@@ -228,6 +228,9 @@ func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 		m.set_shader_parameter("world_offset", wo)
 		m.set_shader_parameter("canopy_fade_start", canopy_fade_start)
 		m.set_shader_parameter("canopy_fade_end", canopy_fade_end)
+		# Где стоят пластинки деревьев, лес на земле не красим (цвет полога возвращается за их дальним краем).
+		m.set_shader_parameter("tint_from", trees_far_m - trees_fade_m if _tree_material != null else 0.0)
+		m.set_shader_parameter("tint_full", trees_far_m if _tree_material != null else 0.0)
 	_levels[0].material.set_shader_parameter("hole_radius", hole_radius)
 	if _tree_material != null:
 		var tm := _tree_material

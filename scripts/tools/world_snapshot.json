@@ -6,7 +6,7 @@
 	"heights_sha256": "9914598ab64d1f6aff6850a85d9fc26f5157b8dfe5247f0255c59efe2516f329",
 	"colors_sha256": "763029cd6891d92d92973452d6e0f4786daf3faa13a7ac2b5c02db889538b136",
 	"objects_sha256": "20c55bdff8d3fcf53d83c20790e339096ee0bc800d3727b07373ab924ca1b620",
-	"grass_texture_sha256": "951137dcda15cc5f513ef4ef04b00896b52ad37404fd5c569f4997e3ee11fdd4",
+	"grass_texture_sha256": "aa0e11618348784475a366420a82addd3c93f0b070e5becf15bdb07bc5f32023",
 	"grass_blades_sha256": "3ca54b04c119377ad562285b23468b6fece4a8c2de801608298e569ea990fa1a",
 	"tree_count": 2228,
 	"trees_by_item": {
@@ -33,7 +33,7 @@
 		"heights_sha256": "ba160e2b67d89bed2e1f651a72e89f0686f5b2cb6e95294cdea20a61530d6228",
 		"colors_sha256": "b46f917c67c26f76b4ecaffa8e18915ac7265bf1664f7adad8f8a2ee633fcca4",
 		"objects_sha256": "efbcd148e3fcc5451c4c11af39146efd3fb87bd2f4e3edf777b79a93f307ef4b",
-		"grass_texture_sha256": "2a836964012763d24423cac94a7479548df8c9afd4ca7754525bccf66f042924",
+		"grass_texture_sha256": "b5cb1b1f567bb0f9dbce5281debb91d74d8e21a84dcfa944a79dcf594fed815a",
 		"grass_blades_sha256": "aede3164b8ae509ca1d3462d2acf9f97a0cbba1ce24029315b81ca8d999067f7",
 		"tree_count": 2355,
 		"trees_by_item": {

@@ -729,8 +729,22 @@ func scatter(c: Vector2) -> Dictionary:
 			# Регистрируем успешного кандидата в общем пуле
 			placed.add(world_x, world_z, eff_spacing, eff_trunk, item.is_obstacle, ti, group_id)
 
-			# Добавляем в маску травы, если ствол касается территории чанка
-			if item.is_obstacle:
+			# Добавляем в маску травы, если ствол касается территории чанка.
+			# Лежачий объект (бревно) — цепочка кругов вдоль его оси (оси X модели), а не один круг в центре.
+			if item.is_obstacle and lying_kind and item.mesh != null:
+				var x0 := mesh_aabb.position.x * scale_factor + eff_trunk * 0.5
+				var x1 := mesh_aabb.end.x * scale_factor - eff_trunk * 0.5
+				var zc := mesh_aabb.get_center().z * scale_factor
+				var steps := maxi(1, ceili((x1 - x0) / maxf(eff_trunk * 0.5, 0.05)))
+				for si in range(steps + 1):
+					var lx := lerpf(x0, x1, float(si) / float(steps)) if x1 > x0 else (x0 + x1) * 0.5
+					var off := Vector3(lx, 0.0, zc).rotated(Vector3.UP, rot_y)
+					var ox := world_x + off.x
+					var oz := world_z + off.z
+					if (ox >= chunk_world_min_x - eff_trunk and ox <= chunk_world_max_x + eff_trunk and
+						oz >= chunk_world_min_z - eff_trunk and oz <= chunk_world_max_z + eff_trunk):
+						grass_obstacles.append(Vector3(ox, oz, eff_trunk))
+			elif item.is_obstacle:
 				if (world_x >= chunk_world_min_x - eff_trunk and world_x <= chunk_world_max_x + eff_trunk and
 					world_z >= chunk_world_min_z - eff_trunk and world_z <= chunk_world_max_z + eff_trunk):
 					grass_obstacles.append(Vector3(world_x, world_z, eff_trunk))

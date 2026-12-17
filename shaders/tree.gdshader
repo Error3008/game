@@ -30,15 +30,17 @@ void vertex() {
     float height_factor = max(0.0, VERTEX.y);
     float wind_time = TIME * wind_speed;
     
-    // Определение ствола по красному Vertex Color
-    float is_trunk = step(0.9, v_color.r) * step(v_color.g, 0.1) * step(v_color.b, 0.1);
+    // Доля кроны по цвету вершины: белый — крона (1), красный — ствол (0). У новых моделей между ними
+    // переход (1, w, w) у места, где крона сидит на стволе (build_world_meshes.gd), — крона не отрывается.
+    // Без цвета вершин (белый по умолчанию) — вся модель как крона.
+    float crown_w = min(v_color.g, v_color.b);
     
     // Базовая волна для всего дерева
     float wave_base = sin(dot(world_xz, wind_direction) + wind_time);
     
     // Мелкая рябь, применяемая только к кроне
     float wave_gusts = sin(dot(world_xz, wind_direction) * 2.5 + wind_time * 3.1) * 0.6;
-    float leaf_flutter = wave_gusts * (1.0 - is_trunk); 
+    float leaf_flutter = wave_gusts * crown_w;
     
     float wind_wave = wave_base + leaf_flutter;
     
@@ -46,7 +48,7 @@ void vertex() {
     float sway = pow(height_factor, stiffness) * wind_strength;
     
     // Ослабление амплитуды раскачивания для ствола
-    sway *= mix(1.0, trunk_flexibility, is_trunk);
+    sway *= mix(trunk_flexibility, 1.0, crown_w);
     
     vec2 wind_dir_norm = normalize(wind_direction);
     VERTEX.x += wind_dir_norm.x * wind_wave * sway;

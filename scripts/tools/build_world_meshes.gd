@@ -14,6 +14,10 @@ extends SceneTree
 ##    FAR_HAND — готовые простые модели владельца `models/<модель>_lod1.glb`;
 ##    FAR_AUTO — встроенное упрощение Godot (ImporterMesh.generate_lods), самый грубый уровень,
 ##    где треугольников не меньше FAR_AUTO_MIN от исходного (грубее форма портится).
+## 5. Маска ствола для ветра (tree.gdshader): вершинам с клетками коры палитры (группа, "trunk") —
+##    цвет вершины красный (ствол почти не качается), кроне — белый, как у старых tree_1..3; у места,
+##    где крона сидит на стволе, — переход (1, w, w), w растёт с расстоянием до ствола (TRUNK_BLEND_M),
+##    чтобы крона там двигалась вместе со стволом и не отрывалась от него.
 ## Печатает размеры: высоту, радиус кроны и радиус основания (у земли) — для настроек SpawnableItem.
 
 const TREE_SHADER := preload("res://shaders/tree.gdshader")
@@ -24,9 +28,9 @@ const OUT_MAT_DIR := "res://materials/world/"
 const GROUPS : Array[Dictionary] = [
 	{"mat": "boulder", "palette": "boulder_palette", "wind": false, "two_sided": true,
 		"models": ["boulder_1", "boulder_2", "boulder_big"]},
-	{"mat": "bush", "palette": "bush_palette", "wind": true, "two_sided": true,
+	{"mat": "bush", "palette": "bush_palette", "wind": true, "two_sided": true, "trunk": [3],
 		"models": ["bush_1", "bush_pine", "bush_dry", "spruce_1", "spruce_2"]},
-	{"mat": "tree", "palette": "tree_palette", "wind": true, "two_sided": true,
+	{"mat": "tree", "palette": "tree_palette", "wind": true, "two_sided": true, "trunk": [0, 1, 5, 6, 9, 10],
 		"models": ["pine_1", "birch_1", "spruce_dead"]},
 	{"mat": "wood", "palette": "wood_palette", "wind": false, "two_sided": true,
 		"models": ["log_1", "stump_1", "branches_1"]},
@@ -43,6 +47,12 @@ const GRASS_MODELS : Array[String] = ["grass_2", "grass_tall"]
 const FAR_HAND : Array[String] = ["spruce_1", "spruce_2", "pine_1"]
 const FAR_AUTO : Array[String] = ["tree_1", "tree_2", "tree_3", "birch_1", "spruce_dead", "boulder_big"]
 const FAR_AUTO_MIN := 0.3
+## Клетки коры в палитрах (поле "trunk" группы): деревья — 0, 1 сосна, 5, 6 берёза (кора и полоски),
+## 9, 10 сухая ель; кусты — 3 (стволы елей и куста).
+## Расстояние от ствола, на котором крона качается уже в полную силу: м, но не больше доли высоты
+## модели (у куста в метр переход на весь куст его бы почти остановил).
+const TRUNK_BLEND_M := 1.5
+const TRUNK_BLEND_K := 0.35
 ## Ветер для новых моделей (как у tree_shader_material.tres, кроме текстуры).
 const WIND := {"wind_strength": 0.05, "wind_speed": 1.5, "wind_direction": Vector2(1, 0.5),
 		"stiffness": 0.5, "trunk_flexibility": 0.2}
@@ -122,6 +132,8 @@ func _build_group(g: Dictionary) -> void:
 			chosen_from, "ветер" if g["wind"] else ("двусторонний" if g["two_sided"] else "односторонний")])
 	for m: String in models:
 		var mesh : ArrayMesh = meshes[m]
+		if g.has("trunk"):
+			mesh = _with_trunk_mask(mesh, g["trunk"], chosen.get_width())
 		for s in range(mesh.get_surface_count()):
 			mesh.surface_set_material(s, mat)
 		_save_mesh(mesh, m)
@@ -133,6 +145,12 @@ func _build_far_hand(m: String) -> void:
 	var mesh := _source_mesh(m + "_lod1")
 	if full == null or mesh == null:
 		return
+	for g: Dictionary in GROUPS:
+		if g.has("trunk") and (g["models"] as Array).has(m):
+			var pal := _load_png("res://models/%s_lod1_%s.png" % [m, g["palette"]])
+			if pal == null:
+				return
+			mesh = _with_trunk_mask(mesh, g["trunk"], pal.get_width())
 	for s in range(mesh.get_surface_count()):
 		mesh.surface_set_material(s, full.surface_get_material(0))
 	_save_mesh(mesh, m + "_far")
@@ -180,6 +198,50 @@ func _grass_mesh(src: ArrayMesh) -> ArrayMesh:
 		arrs[Mesh.ARRAY_TANGENT] = null
 		out.add_surface_from_arrays(src.surface_get_primitive_type(s), arrs)
 	return out
+
+
+## Копия меша с маской ствола в цвете вершин: красный — вершина на клетке коры палитры (по UV.x),
+## крона — (1, w, w), w = плавно от 0 у ствола до 1 на TRUNK_BLEND_M (не больше TRUNK_BLEND_K высоты)
+## от ближайшей вершины ствола.
+## Уровни упрощения (LOD) пересчитываются заново, как при импорте .glb.
+func _with_trunk_mask(src: ArrayMesh, cells: Array, palette_w: int) -> ArrayMesh:
+	var trunk_pts := PackedVector3Array()
+	for s in range(src.get_surface_count()):
+		var a := src.surface_get_arrays(s)
+		var uv_s : PackedVector2Array = a[Mesh.ARRAY_TEX_UV]
+		var v_s : PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		for i in uv_s.size():
+			if cells.has(clampi(int(uv_s[i].x * palette_w), 0, palette_w - 1)):
+				trunk_pts.append(v_s[i])
+	var blend := minf(TRUNK_BLEND_M, TRUNK_BLEND_K * src.get_aabb().size.y)
+	var im := ImporterMesh.new()
+	var trunk := 0
+	var blended := 0
+	var total := 0
+	for s in range(src.get_surface_count()):
+		var arrs := src.surface_get_arrays(s)
+		var uvs : PackedVector2Array = arrs[Mesh.ARRAY_TEX_UV]
+		var verts : PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+		var cols := PackedColorArray()
+		cols.resize(uvs.size())
+		for i in uvs.size():
+			if cells.has(clampi(int(uvs[i].x * palette_w), 0, palette_w - 1)):
+				cols[i] = Color(1, 0, 0)
+				trunk += 1
+				continue
+			var d := INF
+			for p in trunk_pts:
+				d = minf(d, verts[i].distance_to(p))
+			var w := smoothstep(0.0, blend, d)
+			cols[i] = Color(1, w, w)
+			blended += 1 if w < 0.999 else 0
+		total += uvs.size()
+		arrs[Mesh.ARRAY_COLOR] = cols
+		im.add_surface(src.surface_get_primitive_type(s), arrs, [], {}, src.surface_get_material(s),
+				src.surface_get_name(s))
+	im.generate_lods(60.0, 25.0, [])
+	print("  маска ствола: ствол %d, переход %d из %d вершин" % [trunk, blended, total])
+	return im.get_mesh()
 
 
 ## Меш из импортированной модели (копия, чтобы не трогать кэш импорта).
