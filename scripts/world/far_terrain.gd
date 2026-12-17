@@ -99,6 +99,16 @@ func _init() -> void:
 	_card_mesh = FarTrees.make_card_mesh()
 
 
+## Породы деревьев и запуск съёмки их атласа. Мир зовёт это сразу при старте (этап 6.1в): съёмка
+## (снимок из видеокарты и удаление скрытого окна) даёт рывок, пусть он придётся на ожидание ближнего круга,
+## а не на первые секунды после посадки игрока. Повторно — из set_center (после free_tiles).
+func prepare_trees() -> void:
+	if _trees == null and _tasks.is_empty():
+		# Читается в потоках; задаётся только когда задач нет (первый раз и после free_tiles).
+		_trees = FarTrees.make_tree_set(sampler.biomes)
+		_setup_tree_material()
+
+
 ## Позиция игрока: в локальных координатах мира (для плиток) и в мировых (для дырки в шейдере).
 func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 	for m in _materials:
@@ -116,10 +126,7 @@ func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 	_tree_material.set_shader_parameter("far_end", trees_far_m)
 	_tree_material.set_shader_parameter("thin_start", trees_thin_m)
 	_tree_material.set_shader_parameter("thin_end", trees_thin_m + trees_thin_fade_m)
-	if _trees == null and _tasks.is_empty():
-		# Читается в потоках; задаётся только когда задач нет (первый раз и после free_tiles).
-		_trees = FarTrees.make_tree_set(sampler.biomes)
-		_setup_tree_material()
+	prepare_trees()
 	var images := trees_images and _atlas_set
 	_tree_material.set_shader_parameter("use_images", images)
 	_materials[0].set_shader_parameter("sink_m", sink_m)

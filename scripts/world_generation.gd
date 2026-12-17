@@ -226,8 +226,16 @@ var objects_seed : int = 1337  # сид объектов и травы
 var _cfg : WorldConfig = null
 ## Выборка рельефа (высота, веса, цвет); собирается из полей инспектора в _build_sampler().
 var _sampler : TerrainSampler = null
+## Ближний круг (этап 6.1в): игрок ставится на землю, как только в сцене все чанки этого радиуса
+## вокруг центра, — не дожидаясь всего круга загрузки; враги — когда загружен весь круг.
+## 5 чанков = 80 м — как спираль поиска земли у посадки игрока.
+@export_range(1, 20) var player_ring_radius : int = 5
 var _gen_player_placed : bool = false
+var _player_pending : bool = false
 var _enemies_pending : bool = false
+var _enemies_placed : bool = false
+## Номер загрузки: растёт в _start_ring, отложенная посадка или спавн прошлой загрузки (телепорт во время ожидания) не срабатывает.
+var _ring_epoch : int = 0
 ## Посадка игрока и временный спавн врагов; создаётся в _ready, настройки копирует _configure_spawner().
 var spawner : WorldSpawner = null
 
@@ -279,19 +287,36 @@ func _process(_delta: float) -> void:
 	if mid_objects != null:
 		mid_objects.process()
 
-	# --- Простой спавн врагов: когда все чанки появились (коллайдеры уже есть) ---
-	if _enemies_pending and streamer.chunks_in_scene():
+	# --- Посадка игрока: когда в сцене ближний круг (коллайдеры уже есть) ---
+	if _player_pending and streamer.ring_in_scene(player_ring_radius):
+		_player_pending = false
+		_place_player_deferred()
+	# --- Простой спавн врагов: после посадки, когда появились все чанки (враги по всему кругу) ---
+	if _enemies_pending and _gen_player_placed and streamer.chunks_in_scene():
 		_enemies_pending = false
-		# Ждём физический шаг: только что добавленные коллайдеры чанков могут стать видны лучам не сразу.
-		await get_tree().physics_frame
-		if not is_inside_tree():
-			return
-		gen_stats.mark("все чанки в сцене")
-		_configure_spawner()
-		spawner.place_player_on_ground()
-		_spawn_enemies_around_player()
-		gen_stats.mark("игрок на земле, враги")
-		_gen_player_placed = true
+		_spawn_enemies_deferred()
+
+## Посадка через физический шаг: только что добавленные коллайдеры чанков могут стать видны лучам не сразу.
+func _place_player_deferred() -> void:
+	var epoch := _ring_epoch
+	await get_tree().physics_frame
+	if not is_inside_tree() or epoch != _ring_epoch:
+		return
+	gen_stats.mark("ближний круг в сцене")
+	_configure_spawner()
+	spawner.place_player_on_ground()
+	gen_stats.mark("игрок на земле")
+	_gen_player_placed = true
+
+func _spawn_enemies_deferred() -> void:
+	var epoch := _ring_epoch
+	await get_tree().physics_frame
+	if not is_inside_tree() or epoch != _ring_epoch:
+		return
+	gen_stats.mark("все чанки в сцене")
+	_spawn_enemies_around_player()
+	gen_stats.mark("враги")
+	_enemies_placed = true
 
 ## Центр загрузки — чанк игрока (после того как игрок поставлен; до этого — стартовый круг).
 ## Враги-заглушка, под которыми чанк выгружен, замирают (иначе провалятся), и оживают, когда он снова загружен.
@@ -427,7 +452,7 @@ func _update_gen_measure() -> void:
 	if not _gen_threads_marked and streamer.threads_done():
 		_gen_threads_marked = true
 		gen_stats.mark("потоки закончили")
-	if _gen_player_placed and streamer.grass_queue_size() == 0:
+	if _enemies_placed and streamer.grass_queue_size() == 0:
 		_gen_measuring = false
 		gen_stats.mark("трава загружена (конец)")
 		gen_stats.add_count("узлов в сцене", int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)))
@@ -736,6 +761,9 @@ func _do_start_generation() -> void:
 		far_terrain.hole_radius = (generate_radius - 1.5) * chunk_size * cell_size
 		far_terrain.canopy_fade_start = 0.0
 		far_terrain.canopy_fade_end = 0.0
+		far_terrain.prepare_trees()   # атлас пород снимается, пока игрок ждёт ближний круг
+	if streamer != null:
+		streamer.far_swap_m = 0.0
 	if enable_mid_objects and _render_enabled and not Engine.is_editor_hint():
 		if mid_objects == null:
 			mid_objects = MidObjects.new()
@@ -746,6 +774,9 @@ func _do_start_generation() -> void:
 		mid_objects.fade_in_end = mid_objects.fade_in_start + 20.0
 		mid_objects.outer_m = mid_objects_radius
 		mid_objects.setup()
+		if streamer != null:
+			# Ближние копии «видных издалека» гаснут там же, где проявляются дальние, — без наложения.
+			streamer.far_swap_m = mid_objects.fade_in_start
 		if far_terrain != null:
 			# Полог — там, где дальние копии растворяются: вблизи настоящие деревья, а не полог.
 			far_terrain.canopy_fade_start = maxf(0.0, mid_objects_radius - canopy_fade_m)
@@ -759,8 +790,11 @@ func _start_ring(point: Vector2) -> void:
 	_gen_measuring = true
 	_gen_threads_marked = false
 	_gen_player_placed = false
+	_enemies_placed = false
+	_ring_epoch += 1
 	_configure_streamer()
 	streamer.start(get_chunk_coords(point))
+	_player_pending = true
 	_enemies_pending = true
 
 ## Отладочный телепорт (T/Y на панели замера): игрок переносится в точку point (локальные координаты мира, м),

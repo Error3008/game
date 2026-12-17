@@ -27,6 +27,9 @@ var render_enabled : bool = true
 var grass_lod_distance : float = 60.0
 var grass_uploads_per_frame : int = 1
 var spawn_chunks_per_frame : int = 2
+## Ближние копии «видных издалека» (far_visible) не рисуются дальше этого (м от камеры, по каждому
+## объекту): там их сменяют копии среднего пояса (MidObjects.fade_in_start). 0 — до края чанков.
+var far_swap_m : float = 0.0
 ## Точка старта: мир сдвинут на -start, по ней трава считает мировую позицию чанка.
 var start_point : Vector2 = Vector2.ZERO
 
@@ -95,6 +98,7 @@ func start(center: Vector2i) -> void:
 	coords.clear()
 	for c: Vector2i in _circle(center, radius):
 		coords.append(Vector2(c))
+	_prune_scatter_tiles()
 	_refresh()
 
 ## Центр загрузки (чанк игрока). Список запросов пересобирается, только когда чанк сменился.
@@ -102,7 +106,17 @@ func set_center(center: Vector2i) -> void:
 	if not _started or center == _center:
 		return
 	_center = center
+	_prune_scatter_tiles()
 	_refresh()
+
+## Выбросить из общего запаса проверенных мест (ObjectScatter) плитки, которые не понадобятся ни одному
+## чанку круга: дальше радиуса загрузки с запасом в чанк и самой большой каймы.
+func _prune_scatter_tiles() -> void:
+	if object_scatter == null:
+		return
+	var chunk_world := chunk_size * cell_size
+	object_scatter.prune_tiles((Vector2(_center) + Vector2(0.5, 0.5)) * chunk_world,
+			(radius + 2) * chunk_world + object_scatter._max_reach)
 
 ## Чанк в сцене (с коллизией).
 func is_loaded(c: Vector2i) -> bool:
@@ -213,6 +227,17 @@ func threads_done() -> bool:
 ## Весь круг вокруг центра в сцене (трава может ещё догружаться).
 func chunks_in_scene() -> bool:
 	return threads_done() and _pending.is_empty() and _chunk_spawn_queue.is_empty()
+
+## Все чанки круга радиуса r (не больше radius) вокруг центра в сцене — ближний круг для посадки игрока (этап 6.1в).
+func ring_in_scene(r: int) -> bool:
+	if not _started:
+		return false
+	var rr := mini(r, radius)
+	for x in range(-rr, rr + 1):
+		for y in range(-rr, rr + 1):
+			if x * x + y * y <= rr * rr and not _loaded.has(_center + Vector2i(x, y)):
+				return false
+	return true
 
 func spawn_queue_size() -> int:
 	return _chunk_spawn_queue.size()
@@ -424,9 +449,19 @@ func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : 
 		var mm_inst := MultiMeshInstance3D.new()
 		mm_inst.multimesh = mm
 		var item : SpawnableItem = entry["item"]
+		var static_mat := _static_material(item)
+		if static_mat != null:
+			mm_inst.material_override = static_mat
+		# Дальность — по каждому объекту в шейдере (tree.gdshader / object_static.gdshader); сам узел
+		# движок прячет с запасом в полдиагонали чанка, чтобы не срезать объекты раньше шейдера.
+		var fade := Vector2.ZERO
 		if item.visibility_range > 0.0:
-			mm_inst.visibility_range_end = item.visibility_range
-			mm_inst.visibility_range_end_margin = minf(10.0, item.visibility_range * 0.2)
+			fade = Vector2(item.visibility_range - minf(10.0, item.visibility_range * 0.2), item.visibility_range)
+		elif item.far_visible and far_swap_m > 0.0:
+			fade = Vector2(far_swap_m, far_swap_m)
+		if fade.y > 0.0:
+			mm_inst.set_instance_shader_parameter(NEAR_FADE, fade)
+			mm_inst.visibility_range_end = fade.y + chunk_size * cell_size * 0.75
 			mm_inst.add_to_group(LOD_RANGED_GROUP)
 		if not item.cast_shadows:
 			mm_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -467,6 +502,25 @@ func _chunk_origin(pos_of_chunk: Vector2) -> Vector2:
 
 ## Параметр шейдеров травы и деревьев: позиция в сцене + он = позиция от точки старта.
 const SCENE_TO_START := &"scene_to_start"
+const NEAR_FADE := &"near_fade"
+const STATIC_SHADER := preload("res://shaders/object_static.gdshader")
+var _static_mats : Dictionary = {}    # SpawnableItem -> ShaderMaterial (или null: свой шейдер у модели)
+
+## Замена StandardMaterial3D модели на object_static.gdshader с той же текстурой и цветом — чтобы
+## дальность считалась по каждому объекту. У моделей со своим шейдером (tree.gdshader) — null.
+func _static_material(item: SpawnableItem) -> ShaderMaterial:
+	if _static_mats.has(item):
+		return _static_mats[item]
+	var m : ShaderMaterial = null
+	var src : Material = item.mesh.surface_get_material(0) if item.mesh != null and item.mesh.get_surface_count() > 0 else null
+	if src is StandardMaterial3D:
+		var sm := src as StandardMaterial3D
+		m = ShaderMaterial.new()
+		m.shader = STATIC_SHADER
+		m.set_shader_parameter("albedo_texture", sm.albedo_texture)
+		m.set_shader_parameter("albedo_color", sm.albedo_color)
+	_static_mats[item] = m
+	return m
 
 ## Сдвиг сцены к координатам от старта: локальная точка мира p стоит в сцене в p + world.global_position,
 ## а от старта она p - start_point. До переносов начала координат — ноль.

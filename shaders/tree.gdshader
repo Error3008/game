@@ -14,6 +14,14 @@ uniform float trunk_flexibility : hint_range(0.0, 1.0) = 0.5; // Гибкост�
 // переносе начала координат): волна ветра считается от старта и при переносе не сдвигается.
 instance uniform vec2 scene_to_start = vec2(0.0);
 
+// Дальность по каждому объекту (ставит ChunkStreamer на узел объектов чанка):
+// от near_fade.x до near_fade.y объект уменьшается до нуля (плавное появление), дальше near_fade.y
+// не рисуется. near_fade.x == near_fade.y — резкая подмена дальней копией (средний пояс, tree_far.gdshader
+// прячет копию ближе того же расстояния). Расстояние — от основной камеры, и в проходе теней тоже.
+global uniform bool lod_override;
+global uniform vec3 lod_center;
+instance uniform vec2 near_fade = vec2(1.0e9, 1.0e9);
+
 void vertex() {
     vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     vec2 world_xz = world_pos.xz + scene_to_start;
@@ -43,6 +51,14 @@ void vertex() {
     vec2 wind_dir_norm = normalize(wind_direction);
     VERTEX.x += wind_dir_norm.x * wind_wave * sway;
     VERTEX.z += wind_dir_norm.y * wind_wave * sway;
+
+    vec3 eye = lod_override ? lod_center : MAIN_CAM_INV_VIEW_MATRIX[3].xyz;
+    float d = distance(MODEL_MATRIX[3].xyz, eye);
+    if (d >= near_fade.y) {
+        VERTEX = vec3(0.0);  // свёрнут в точку — пикселей нет
+    } else if (near_fade.y > near_fade.x) {
+        VERTEX *= 1.0 - smoothstep(near_fade.x, near_fade.y, d);
+    }
 }
 
 void fragment() {
