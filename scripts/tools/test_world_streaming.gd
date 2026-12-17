@@ -95,7 +95,8 @@ func _fingerprint() -> String:
 		var inst := 0
 		for sub: Node in mi.get_children():
 			if sub is StaticBody3D and sub.has_meta(WorldSpawner.TRUNK_BODY_META):
-				trunks += sub.get_child_count()
+				# Формы стволов — прямо в физическом сервере, без узлов-детей.
+				trunks += PhysicsServer3D.body_get_shape_count((sub as StaticBody3D).get_rid())
 			elif sub is StaticBody3D:
 				for cs: Node in sub.get_children():
 					var shape := (cs as CollisionShape3D).shape as ConcavePolygonShape3D

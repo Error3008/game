@@ -394,51 +394,37 @@ func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : 
 		static_body.add_child(collision_shape)
 		chunk_node.add_child(static_body)
 
-	# Коллизия стволов деревьев (отдельный StaticBody3D, слой 1). Высота цилиндра — по AABB меша
-	# * масштаб (считается в потоке), над кроной стены нет.
-	#
-	# TODO (производительность, СНАЧАЛА ЗАМЕРИТЬ: число стволов на чанк и время этого блока в spawn_chunk):
-	# [3] Не создавать ноды CollisionShape3D, а добавлять шейпы прямо в физический сервер:
-	#     body = PhysicsServer3D.body_create(); body_set_mode(STATIC); body_set_space(get_world_3d().space);
-	#     body_add_shape(body, shape.get_rid(), Transform3D(Basis.IDENTITY, pos)); слой/маску задать через
-	#     body_set_collision_layer/mask. RID тела хранить на чанке и освобождать (PhysicsServer3D.free_rid)
-	#     при выгрузке чанка/в free_chunks — иначе утечка. Убирает сотни узлов на чанк.
-	# [4] Держать коллизию стволов только у чанков рядом с игроком и врагами (радиус 2-3 чанка):
-	#     дальше блок не создавать/удалять, при приближении создавать порциями (как grass_uploads_per_frame).
-	#     Данные "trunks"/"trunk_heights" уже лежат в chunk_objects — их надо сохранить на чанке для
-	#     отложенного создания. Самый большой выигрыш на больших мирах; не забыть про врагов вдали от игрока.
+	# Коллизия стволов деревьев и брёвен: одно StaticBody3D на чанк (слой 1, метка TRUNK_BODY_META),
+	# формы — прямо в физический сервер, без узлов CollisionShape3D (в лесу это тысячи узлов).
+	# Тело — узел: удаляется вместе с чанком (сервер убирает и его формы), луч/пинок получают узел
+	# с меткой как раньше. Сами формы живут в кэшах _trunk_shape_cache / _capsule_shape_cache.
+	# Высота цилиндра — по AABB меша * масштаб (считается в потоке), над кроной стены нет.
+	# Минус: «Видимые формы столкновений» стволов не рисуют (рисуются только узлы-формы).
+	# Отложено до этапа 8: коллизия только рядом с игроком и врагами (2–3 чанка), создание порциями.
 	var trunk_body: StaticBody3D = null
+	var trunk_rid := RID()
 	var t_trunks := Time.get_ticks_usec()
 	for entry: Dictionary in chunk_objects:
 		var trunk_list: Array = entry.get("trunks", [])
 		var trunk_heights: PackedFloat32Array = entry.get("trunk_heights", PackedFloat32Array())
-		for ti in trunk_list.size():
-			var trunk: Vector4 = trunk_list[ti]
-			if trunk_body == null:
-				trunk_body = StaticBody3D.new()
-				trunk_body.collision_layer = 1
-				trunk_body.collision_mask = 0
-				trunk_body.set_meta(WorldSpawner.TRUNK_BODY_META, true)
-				chunk_node.add_child(trunk_body)
-			var cyl := _get_trunk_shape(trunk.w, trunk_heights[ti])
-			var shape_node := CollisionShape3D.new()
-			shape_node.shape = cyl
-			trunk_body.add_child(shape_node)
-			shape_node.position = Vector3(trunk.x, trunk.y, trunk.z)
-		# Лежачие капсулы (брёвна) — в то же тело.
 		var lying: Array = entry.get("lying", [])
 		var lying_sizes: PackedVector2Array = entry.get("lying_sizes", PackedVector2Array())
+		if trunk_body == null and (not trunk_list.is_empty() or not lying.is_empty()):
+			trunk_body = StaticBody3D.new()
+			trunk_body.collision_layer = 1
+			trunk_body.collision_mask = 0
+			trunk_body.set_meta(WorldSpawner.TRUNK_BODY_META, true)
+			chunk_node.add_child(trunk_body)
+			trunk_rid = trunk_body.get_rid()
+		for ti in trunk_list.size():
+			var trunk: Vector4 = trunk_list[ti]
+			var cyl := _get_trunk_shape(trunk.w, trunk_heights[ti])
+			PhysicsServer3D.body_add_shape(trunk_rid, cyl.get_rid(),
+					Transform3D(Basis.IDENTITY, Vector3(trunk.x, trunk.y, trunk.z)))
+		# Лежачие капсулы (брёвна) — в то же тело.
 		for li in lying.size():
-			if trunk_body == null:
-				trunk_body = StaticBody3D.new()
-				trunk_body.collision_layer = 1
-				trunk_body.collision_mask = 0
-				trunk_body.set_meta(WorldSpawner.TRUNK_BODY_META, true)
-				chunk_node.add_child(trunk_body)
-			var cap_node := CollisionShape3D.new()
-			cap_node.shape = _get_lying_shape(lying_sizes[li].x, lying_sizes[li].y)
-			trunk_body.add_child(cap_node)
-			cap_node.transform = lying[li]
+			var cap := _get_lying_shape(lying_sizes[li].x, lying_sizes[li].y)
+			PhysicsServer3D.body_add_shape(trunk_rid, cap.get_rid(), lying[li] as Transform3D)
 	gen_stats.add_time("стволы (коллизия)", Time.get_ticks_usec() - t_trunks)
 
 	# Объекты: MultiMesh полностью собран в потоке, здесь только связываем с MultiMeshInstance3D.
