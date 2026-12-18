@@ -9,6 +9,7 @@ extends RefCounted
 const GpuTerrain := preload("res://scripts/world/gpu_terrain.gd")
 const HydroScript := preload("res://scripts/world/hydro_map.gd")
 const RiverNet := preload("res://scripts/world/river_net.gd")
+const RiverCarve := preload("res://scripts/world/river_carve.gd")
 const EXTENSION_PATH := "res://addons/hydro/hydro.gdextension"
 const NATIVE_CLASS := "HydroMapNative"
 ## Шаг сетки воды, м (как в пробах 7.0.x).
@@ -21,6 +22,8 @@ var use_gpu : bool = true
 var hydro : RefCounted = null
 ## Реки (RiverNet, 7.0.12); null, пока не готово.
 var rivers : RiverNet = null
+## Прорез русел в рельефе (river_carve.gd, этап 7.2); null, пока не готово или рек нет.
+var carve : RiverCarve = null
 ## Маска моря для глади океана (шаг 7.1 В), n×n по STEP_M: 255 — гладь рисуется, 0 — нет (низины ниже
 ## уровня моря, не ставшие морем, с запасом в клетку вокруг). Считается в фоне вместе с проходом.
 var sea_mask : Image = null
@@ -41,6 +44,7 @@ var _cancel : bool = false
 var _result : RefCounted = null
 var _native : bool = false
 var _rivers_result : RiverNet = null
+var _carve_result : RiverCarve = null
 var _rd : RenderingDevice = null
 var _gt : GpuTerrain = null
 var _xs_in := PackedFloat32Array()
@@ -69,6 +73,8 @@ func poll() -> bool:
 	_result = null
 	rivers = _rivers_result
 	_rivers_result = null
+	carve = _carve_result
+	_carve_result = null
 	ready = hydro != null
 	return ready
 
@@ -109,6 +115,10 @@ func _run() -> void:
 		rn.build(hm, _section_heights)
 		times["реки"] = (Time.get_ticks_usec() - t0) / 1e6
 		_rivers_result = rn
+		var rc := RiverCarve.new()
+		rc.build(rn, sampler.world_size)
+		times["прорез"] = rc.build_time
+		_carve_result = rc
 	_free_gpu()
 	times["всего"] = (Time.get_ticks_usec() - t_all) / 1e6
 	_result = hm
@@ -208,6 +218,7 @@ func _sea_mask(hh: PackedFloat64Array, seeds: PackedByteArray, sea: float) -> Im
 	for i in n * n:
 		if seeds[i] == 1 or hh[i] > sea:
 			continue
+		@warning_ignore("integer_division")
 		var y := i / n
 		var x := i - y * n
 		for yy in range(maxi(y - 1, 0), mini(y + 2, n)):

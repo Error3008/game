@@ -12,12 +12,16 @@ extends SceneTree
 ##       считает их от высоты и крутизны видеокарты. Если тогда совпало — точка «на пороге» (резкий переход
 ##       по крутизне/высоте усилил разницу в сантиметры), это не провал.
 ##   Б — видеокарте даны высота и крутизна процессора: веса, цвет и полог должны совпасть строго.
+##   В — прорез русел (этап 7.2): вода мира считается здесь же, точки — поперёк русел; прорезанная высота,
+##       «внутри русла» и крутизна прорезанной земли видеокарты ↔ river_carve.gd cut_at.
 ## Карта (ПАПКА/gpu_terrain_map.png): процессор | видеокарта | разница
 ## (чёрное — совпало, синее→зелёное — доля допуска, жёлтое — порог, красное — провал).
-## Сторож текста: отпечатки terrain_sampler.gd и biome_data.gd (GpuTerrain.LOGIC_SOURCES) — здесь только
+## Сторож текста: отпечатки terrain_sampler.gd, biome_data.gd и river_carve.gd (GpuTerrain.LOGIC_SOURCES) — здесь только
 ## предупреждение; провал по нему даёт быстрый тест test_gpu_terrain_sources (раннер).
 
 const GpuTerrain := preload("res://scripts/world/gpu_terrain.gd")
+const WorldWaterScript := preload("res://scripts/world/world_water.gd")
+const CARVE_N := 6000       # точек поперёк русел
 const SCENE_PATH := "res://scenes/generated_world.tscn"
 const MAP_N := 200          # сетка карты MAP_N × MAP_N по миру
 const RANDOM_N := 20000
@@ -200,6 +204,8 @@ func _run() -> int:
 		if over > 0:
 			_print_point("      худшая", worst, cpu, gpu_b)
 
+	failures += _carve_pass(gt)
+
 	_save_map(cpu, gpu, ratio, status)
 	gt.free_gpu()
 	rd.free()
@@ -207,6 +213,120 @@ func _run() -> int:
 	print("\nВремя проверки %.1f с" % ((Time.get_ticks_msec() - t0) / 1000.0))
 	print("ИТОГ: %s" % ("OK" if failures == 0 else "ПРОВАЛ (%d точек)" % failures))
 	return 0 if failures == 0 else 1
+
+
+# ---------------- прорез русел ----------------
+
+## Проход В. Ответ — число точек сверх допуска.
+func _carve_pass(gt: GpuTerrain) -> int:
+	print("\n===== В: прорез русел =====")
+	var ww := WorldWaterScript.new()
+	ww.sampler = sm
+	ww.start()
+	WorkerThreadPool.wait_for_task_completion(ww._task)
+	ww._task = -1
+	var rc : RefCounted = ww._carve_result
+	if rc == null or int(rc.get("count")) == 0:
+		print("!! ПРОВАЛ: прорез не построен")
+		return 1
+	var count := int(rc.get("count"))
+	var piece : PackedFloat32Array = rc.get("piece")
+	gt.set_carve(rc.call("gpu_bytes"))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = SEED + 7
+	var cp := PackedVector2Array()
+	for i in CARVE_N:
+		var o := rng.randi_range(0, count - 1) * 10
+		var t := rng.randf()
+		var a := Vector2(piece[o], piece[o + 1])
+		var b := Vector2(piece[o + 2], piece[o + 3])
+		var dir := (b - a).normalized() if a != b else Vector2.RIGHT
+		var hw := lerpf(piece[o + 6], piece[o + 7], t)
+		var reach := hw + lerpf(piece[o + 8], piece[o + 9], t) * 2.0 + 10.0
+		# по сетке 1/256 м — точно в float, видеокарта и процессор считают одну и ту же точку
+		var q := a.lerp(b, t) + Vector2(-dir.y, dir.x) * rng.randf_range(-reach, reach)
+		cp.append((q * 256.0).round() / 256.0)
+	var a0 := Time.get_ticks_usec()
+	var gpu := gt.sample_points(cp, 1.0, PackedFloat32Array(), true)
+	var gpu_ms := (Time.get_ticks_usec() - a0) / 1000.0
+	var names := ["высота с прорезом", "внутри русла", "крутизна с прорезом"]
+	var tols := [0.05, 0.02, 1.0]
+	var mx := [0.0, 0.0, 0.0]
+	var worst := [-1, -1, -1]
+	var over := [0, 0, 0]
+	var cut_n := 0
+	var in_n := 0
+	var max_cut := 0.0
+	for i in cp.size():
+		var p := cp[i]
+		var o := i * st
+		var h := sm.height_m(p)
+		var cv : Vector2 = rc.call("cut_at", p.x, p.y, h)
+		var hs := PackedFloat64Array()
+		for d: Vector2 in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			var hd := sm.height_m(p + d)
+			hs.append(hd - (rc.call("cut_at", p.x + d.x, p.y + d.y, hd) as Vector2).x)
+		var sdx := (hs[0] - hs[1]) * 0.5
+		var sdz := (hs[2] - hs[3]) * 0.5
+		var slope := rad_to_deg(atan(sqrt(sdx * sdx + sdz * sdz)))
+		if cv.x > 0.0:
+			cut_n += 1
+			max_cut = maxf(max_cut, cv.x)
+		if cv.y > 0.0:
+			in_n += 1
+		var g_in := gpu[o + GpuTerrain.Out.INSIDE]
+		var d_in := 0.0
+		if is_inf(cv.y) or g_in < -1e29:
+			d_in = 0.0 if (is_inf(cv.y) and g_in < -1e29) else INF
+		else:
+			d_in = absf(cv.y - g_in)
+		var ds := [absf(h - cv.x - gpu[o + GpuTerrain.Out.HEIGHT]), d_in, absf(slope - gpu[o + GpuTerrain.Out.SLOPE])]
+		for k in 3:
+			if ds[k] > mx[k]:
+				mx[k] = ds[k]
+				worst[k] = i
+			if ds[k] > tols[k]:
+				over[k] += 1
+	print("Точек %d (врез > 0 — %d, в русле — %d, наибольший врез %.1f м), видеокарта %.1f мс" % [
+			cp.size(), cut_n, in_n, max_cut, gpu_ms])
+	var fails := 0
+	for k in 3:
+		var l := "%-20s наиб %-9s допуск %-9s" % [names[k], _e(mx[k]), _e(tols[k])]
+		if over[k] > 0:
+			l += " !! ПРОВАЛ: сверх допуска %d" % over[k]
+			fails += over[k]
+			var i : int = worst[k]
+			var h := sm.height_m(cp[i])
+			var cv : Vector2 = rc.call("cut_at", cp[i].x, cp[i].y, h)
+			l += "\n      худшая (%.1f, %.1f): высота %.3f, врез проц %.3f / видео %.3f, внутри %.3f / %.3f, крутизна видео %.2f" % [
+					cp[i].x, cp[i].y, h, cv.x, gpu[i * st + GpuTerrain.Out.CUT], cv.y,
+					gpu[i * st + GpuTerrain.Out.INSIDE], gpu[i * st + GpuTerrain.Out.SLOPE]]
+		print(l)
+		if over[k] > 0 and k == 2:
+			_carve_neighbours(gt, rc, cp[worst[k]])
+	return fails
+
+
+## Крутизна с прорезом: соседи ±1 м худшей точки — высота, врез процессора и видеокарты.
+func _carve_neighbours(gt: GpuTerrain, rc: RefCounted, p: Vector2) -> void:
+	var ds : Array[Vector2] = [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]
+	var nps := PackedVector2Array()
+	for d in ds:
+		nps.append(p + d)
+	var g := gt.sample_points(nps, 1.0, PackedFloat32Array(), true)
+	for j in 4:
+		var h := sm.height_m(nps[j])
+		var cv : Vector2 = rc.call("cut_at", nps[j].x, nps[j].y, h)
+		print("      сосед %s: высота проц %.4f, врез проц %.4f / видео %.4f, итог проц %.4f / видео %.4f" % [
+				ds[j], h, cv.x, g[j * st + GpuTerrain.Out.CUT], h - cv.x, g[j * st + GpuTerrain.Out.HEIGHT]])
+		var lo := INF
+		var hi := -INF
+		for e: Vector2 in [Vector2(0.02, 0), Vector2(-0.02, 0), Vector2(0, 0.02), Vector2(0, -0.02)]:
+			var q := nps[j] + e
+			var c := (rc.call("cut_at", q.x, q.y, sm.height_m(q)) as Vector2).x
+			lo = minf(lo, c)
+			hi = maxf(hi, c)
+		print("        процессор в ±2 см: врез %.4f … %.4f" % [lo, hi])
 
 
 # ---------------- точки ----------------

@@ -60,6 +60,7 @@ func _commit(verts: PackedVector3Array, idx: PackedInt32Array) -> ArrayMesh:
 ## Точка края квадрата с половиной h, n отрезков на сторону; k — номер по обходу (0 … 4n).
 ## Обход общий для ближней и дальней сетки — точки совпадают.
 func _edge_point(h: float, n: int, k: int) -> Vector3:
+	@warning_ignore("integer_division")
 	var s := k / n
 	var t := -h + 2.0 * h * float(k % n) / float(n)
 	match s % 4:

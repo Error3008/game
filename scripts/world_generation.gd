@@ -212,6 +212,10 @@ var mid_objects : MidObjects = null
 const WorldWater := preload("res://scripts/world/world_water.gd")
 @export var enable_water : bool = true
 var water : WorldWater = null
+## Ближний круг ждёт воду (этап 7.2, решение владельца): чанки режутся руслами с первого раза, на глазах
+## ничего не перестраивается. Точка круга — локальные координаты мира, м.
+var _ring_waits_water : bool = false
+var _ring_wait_point : Vector2 = Vector2.ZERO
 ## Гладь океана (этап 7.1): сетка на уровне воды за игроком, шейдер ocean.gdshader; только в игре и с окном.
 const OceanSurface := preload("res://scripts/world/ocean_surface.gd")
 @export var enable_ocean : bool = true
@@ -320,7 +324,6 @@ func _place_player_deferred() -> void:
 	spawner.place_player_on_ground()
 	gen_stats.mark("игрок на земле")
 	_gen_player_placed = true
-	_start_water()
 
 func _spawn_enemies_deferred() -> void:
 	var epoch := _ring_epoch
@@ -782,7 +785,11 @@ func prepare_generation() -> void:
 func _do_start_generation() -> void:
 	var start := start_point()
 	global_position = Vector3(-start.x, 0, -start.y)
-	_start_ring(start)
+	# Замер — с начала ожидания воды; круг стартует в _on_water_ready (без воды — сразу, ниже).
+	gen_stats.start()
+	_gen_measuring = true
+	_ring_waits_water = true
+	_ring_wait_point = start
 	var far := enable_far_terrain and _render_enabled and not Engine.is_editor_hint() and far_ring == null
 	if far:
 		far_ring = FarRing.new()
@@ -816,9 +823,13 @@ func _do_start_generation() -> void:
 		ocean.setup()
 	if far:
 		far_ring.setup()   # атлас пород снимается, пока игрок ждёт ближний круг
-	_stop_water()   # новая генерация — вода считается заново после посадки игрока (_start_water)
+	_stop_water()   # новая генерация — вода считается заново
+	_start_water()
+	if water == null:
+		_ring_waits_water = false
+		_start_ring(start, false)
 
-## Вода — после посадки игрока, чтобы не отнимать поток у ближнего круга; один раз на генерацию.
+## Вода — в начале генерации, ближний круг её ждёт (≈ 1 с); один раз на генерацию.
 func _start_water() -> void:
 	if water != null or not enable_water or Engine.is_editor_hint():
 		return
@@ -853,11 +864,27 @@ func _on_water_ready() -> void:
 				r.edge_count(), r.nodes.size(), r.pulled, r.falls.size(), r.rapids.size(), str(r.fit_bad),
 				r.times.get("сеть", 0.0), r.times.get("разрезы", 0.0), r.times.get("разрезы русла", 0.0),
 				r.times.get("линии", 0.0), r.times.get("уровень", 0.0), r.times.get("цепочки", 0.0), t.get("реки", 0.0)])
+	if water.carve != null:
+		var rc := water.carve
+		print("Прорез русел: кусков %d, наибольший врез %.1f м, память %.2f МБ, сборка %.3f с" % [
+				rc.count, rc.max_cut, rc.memory_bytes() / 1048576.0, rc.build_time])
+	# Прорез — до первого чанка (круг ждёт воду), поэтому чанки и объекты режутся с первого раза.
+	if chunk_builder != null:
+		chunk_builder.carve = water.carve
+	if object_scatter != null:
+		object_scatter.set_carve(water.carve)
+	if far_ring != null:
+		far_ring.set_carve(water.carve)
+	if _ring_waits_water:
+		_ring_waits_water = false
+		_start_ring(_ring_wait_point, false)
 
 ## Загрузка ближнего кольца с нуля вокруг точки point (локальные координаты мира, м): замер,
 ## затем посадка игрока и враги (в _process), после посадки — дальний рельеф (_follow_player).
-func _start_ring(point: Vector2) -> void:
-	gen_stats.start()
+## restart_measure = false — замер уже идёт (начат при ожидании воды).
+func _start_ring(point: Vector2, restart_measure := true) -> void:
+	if restart_measure:
+		gen_stats.start()
 	_gen_measuring = true
 	_gen_threads_marked = false
 	_gen_player_placed = false
@@ -884,6 +911,9 @@ func teleport_to(point: Vector2) -> void:
 		(player as CharacterBody3D).velocity = Vector3.ZERO
 	_rebase_origin(player)  # на новом месте числа снова малы
 	print("Телепорт: (%.0f, %.0f), %.1f км от старта" % [point.x, point.y, point.distance_to(_start) / 1000.0])
+	if _ring_waits_water:
+		_ring_wait_point = point   # круг ещё ждёт воду — стартует сразу у новой точки
+		return
 	_configure_streamer()
 	streamer.stop(func() -> void:
 		_do_clear_chunks()

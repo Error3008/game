@@ -5,9 +5,14 @@ extends RefCounted
 ## Готовится в основном потоке (поля + sampler с запечёнными кривыми), затем grid()/build_mesh()
 ## зовут из рабочих потоков — только чтение.
 
+const RiverCarve := preload("res://scripts/world/river_carve.gd")
+
 var sampler : TerrainSampler
 var chunk_size : int = 16
 var cell_size : float = 1.0
+## Прорез русел (river_carve.gd, этап 7.2): высоты чанка опускаются по руслам до сетки, меша и коллизии;
+## в русле травы нет. Задаёт мир, когда вода готова (до загрузки чанков); null — без прореза.
+var carve : RiverCarve = null
 
 
 ## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
@@ -18,7 +23,8 @@ var cell_size : float = 1.0
 ## Для меша (граница в пикселе, BiomeData.pixel_edge): under_colors / under_far — цвет и цвет издали без
 ## слоёв с такой границей (их рисует шейдер поверх), edge — на вершину 2 числа: температура без высоты
 ## (TerrainSampler.temperature_base) и крутизна, °.
-## Чистая функция от координат; её же проверяет тест детерминизма.
+## river_in — «внутри русла» на точку (RiverCarve.cut_grid, > 0 — в русле), пусто — рек в чанке нет.
+## Чистая функция от координат (и прореза); её же проверяет тест детерминизма.
 func grid(c: Vector2) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
 	var chunk_noise_x := chunk_world_size * c.x
@@ -54,6 +60,25 @@ func grid(c: Vector2) -> Dictionary:
 		for zi in range(-border, grid_size + border):
 			var pos := Vector2(chunk_noise_x + xi * cell_size, chunk_noise_z + zi * cell_size)
 			hx[(xi + border) * ext + zi + border] = sampler.height_m(pos)
+	# Прорез русел — до крутизны и биомов: борта и дно получают свою крутизну и высоту.
+	var river_in := PackedFloat32Array()
+	if carve != null:
+		var hz := PackedFloat32Array()   # cut_grid ждёт точки по строкам z
+		hz.resize(ext * ext)
+		for xi in ext:
+			for zi in ext:
+				hz[zi * ext + xi] = hx[xi * ext + zi]
+		var cg := carve.cut_grid(chunk_noise_x - border * cell_size, chunk_noise_z - border * cell_size,
+				ext, cell_size, hz)
+		if not cg.is_empty():
+			var nn := ext * ext
+			for xi in ext:
+				for zi in ext:
+					hx[xi * ext + zi] -= cg[zi * ext + xi]
+			river_in.resize(grid_size * grid_size)
+			for xi in grid_size:
+				for zi in grid_size:
+					river_in[xi * grid_size + zi] = cg[nn + (zi + border) * ext + xi + border]
 	for xi in range(grid_size):
 		for zi in range(grid_size):
 			var pos := Vector2(chunk_noise_x + xi * cell_size, chunk_noise_z + zi * cell_size)
@@ -74,11 +99,13 @@ func grid(c: Vector2) -> Dictionary:
 			edge[(xi * grid_size + zi) * 2 + 1] = slope
 			var g := sampler.grass_from_weights(w)
 			grass_density[xi * grid_size + zi] = g[0]
+			if not river_in.is_empty() and river_in[xi * grid_size + zi] > 0.0:
+				grass_density[xi * grid_size + zi] = 0.0
 			grass_top[xi * grid_size + zi]     = Color(g[1], g[2], g[3])
 			grass_root[xi * grid_size + zi]    = Color(g[4], g[5], g[6])
 	return {"heights": heights, "raw_h": raw_h, "colors": colors, "far_colors": far_colors,
 			"grass_density": grass_density, "grass_top": grass_top, "grass_root": grass_root,
-			"under_colors": under_colors, "under_far": under_far, "edge": edge}
+			"under_colors": under_colors, "under_far": under_far, "edge": edge, "river_in": river_in}
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.

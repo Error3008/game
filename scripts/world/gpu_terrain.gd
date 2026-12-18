@@ -8,6 +8,7 @@ extends RefCounted
 ## (сверку держит тест процессор ↔ видеокарта).
 
 const NoiseGLSL := preload("res://scripts/world/gpu_noise_glsl.gd")
+const RiverCarve := preload("res://scripts/world/river_carve.gd")
 
 ## Шумы TerrainSampler, которые нужны формуле (в шейдере — номер NZ_<имя без _noise>, есть ли — HAS_<имя>).
 const NOISES : PackedStringArray = [
@@ -30,9 +31,10 @@ const BIOME_STRIDE := 36
 const MAX_BIOMES := 32
 ## Выход режима «точки» (sample_points): номера полей в строке; за ними — веса биомов (biome_count).
 ## UNDER_* — цвет издали без слоёв с границей в пикселе (TerrainSampler.under_weights; его пишет режим GRID).
+## CUT, INSIDE — прорез русла (river_carve.gd cut_at: врез, «внутри русла»; без прореза 0 и −1e30).
 enum Out { CONTINENT_M, MOUNTAINS_M, HILLS_M, HEIGHT, TEMPERATURE, HUMIDITY, HILL_AREA, SLOPE, MICRO, BARE,
 	GROUND_R, GROUND_G, GROUND_B, FAR_R, FAR_G, FAR_B, CANOPY_COVER, CANOPY_HEIGHT, CANOPY_R, CANOPY_G, CANOPY_B,
-	LAND, UNDER_R, UNDER_G, UNDER_B, WEIGHTS }
+	LAND, UNDER_R, UNDER_G, UNDER_B, CUT, INSIDE, WEIGHTS }
 
 ## Сторож: отпечатки (md5 текста) файлов, с которых логика переписана в FORMULA, на момент последней сверки.
 ## Поменялся файл → перенести изменения логики сюда (если были), прогнать с окном
@@ -40,6 +42,7 @@ enum Out { CONTINENT_M, MOUNTAINS_M, HILLS_M, HEIGHT, TEMPERATURE, HUMIDITY, HIL
 const LOGIC_SOURCES := {
 	"res://scripts/world/terrain_sampler.gd": "d8aacdd81edcf7351a046b15a1aa2dc1",
 	"res://scripts/world/biome_data.gd": "1fcc055814549e8d9ba4139533578138",
+	"res://scripts/world/river_carve.gd": "6fb2c7dc0b2be2754d9352f8849f091c",
 }
 
 ## Вход шейдера: POINTS — sample_points (сверка), GRID — сетка в текстуры (дальние кольца, grid_dispatch),
@@ -53,6 +56,8 @@ var species_count : int = 0
 var _shader : RID
 var _pipeline : RID
 var _params : RID
+## Прорез русел (river_carve.gd gpu_bytes) — режимы POINTS и GRID; без рек — пустой (8 нулей).
+var _carve : RID
 
 
 ## Собирает шейдер и данные из sampler (после prepare_generation). device — свой RenderingDevice
@@ -144,7 +149,20 @@ func setup(sampler: TerrainSampler, device: RenderingDevice, p_mode: int = Mode.
 	_shader = rd.shader_create_from_spirv(spirv)
 	_pipeline = rd.compute_pipeline_create(_shader)
 	_params = rd.storage_buffer_create(data.size(), data)
+	if mode != Mode.HEIGHTS:
+		set_carve(PackedByteArray())
 	return ""
+
+
+## Прорез русел для режимов POINTS и GRID (river_carve.gd gpu_bytes; пусто — без прореза).
+## Главное устройство — только из потока отрисовки (как grid_dispatch).
+func set_carve(bytes: PackedByteArray) -> void:
+	if bytes.size() < 32:
+		bytes = PackedByteArray()
+		bytes.resize(32)
+	if _carve.is_valid():
+		rd.free_rid(_carve)
+	_carve = rd.storage_buffer_create(bytes.size(), bytes)
 
 
 func stride() -> int:
@@ -154,8 +172,9 @@ func stride() -> int:
 ## Всё по точкам (для сверки с процессором): строка на точку — поля Out, затем веса биомов.
 ## Крутизна — разностями ±slope_step м (как TerrainSampler.slope_deg при 1 м). given (по 2 числа на точку:
 ## высота, крутизна) — если задано, веса, цвет и полог считаются от них, а не от своих.
+## carve — с прорезом русел (set_carve): высота и крутизна — прорезанные, CUT и INSIDE заполнены.
 func sample_points(pts: PackedVector2Array, slope_step: float = 1.0,
-		given: PackedFloat32Array = PackedFloat32Array()) -> PackedFloat32Array:
+		given: PackedFloat32Array = PackedFloat32Array(), carve: bool = false) -> PackedFloat32Array:
 	var count := pts.size()
 	var in_data := PackedFloat32Array()
 	in_data.resize(count * 4)
@@ -171,7 +190,7 @@ func sample_points(pts: PackedVector2Array, slope_step: float = 1.0,
 	var pc := PackedByteArray()
 	pc.resize(16)
 	pc.encode_s32(0, count)
-	pc.encode_s32(4, 1 if given.size() > 0 else 0)
+	pc.encode_s32(4, (1 if given.size() > 0 else 0) | (2 if carve else 0))
 	pc.encode_float(8, slope_step)
 	pc.encode_s32(12, 5)
 	_run(in_buf, out_buf, pc, count)
@@ -183,8 +202,8 @@ func sample_points(pts: PackedVector2Array, slope_step: float = 1.0,
 
 func _run(in_buf: RID, out_buf: RID, pc: PackedByteArray, count: int) -> void:
 	var uniforms : Array[RDUniform] = []
-	var bufs : Array[RID] = [_params, in_buf, out_buf]
-	for b in 3:
+	var bufs : Array[RID] = [_params, in_buf, out_buf, _carve]
+	for b in 4:
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 		u.binding = b
@@ -223,6 +242,11 @@ func grid_dispatch(tex_h: RID, tex_g: RID, tex_c: RID, tex_e: RID, tex: int, cel
 		u.binding = b + 1
 		u.add_id(texs[b])
 		uniforms.append(u)
+	var uc := RDUniform.new()
+	uc.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+	uc.binding = 5
+	uc.add_id(_carve)
+	uniforms.append(uc)
 	var uset := rd.uniform_set_create(uniforms, _shader, 0)
 	var pc := PackedInt32Array([from.x, from.y, size.x, size.y,
 			skip.position.x, skip.position.y, skip.end.x, skip.end.y, tex, 0, 5, 0]).to_byte_array()
@@ -299,9 +323,10 @@ func _heights_dispatch(total: int, in_buf: RID, n: int, step: float, k: int, t0:
 func free_gpu() -> void:
 	if rd == null:
 		return
-	for r: RID in [_params, _pipeline, _shader]:
+	for r: RID in [_carve, _params, _pipeline, _shader]:
 		if r.is_valid():
 			rd.free_rid(r)
+	_carve = RID()
 	_params = RID()
 	_pipeline = RID()
 	_shader = RID()
@@ -331,9 +356,84 @@ func _source(noise_code: String, const_code: String, biome_head: int, biome_base
 			MAX_BIOMES, NOISE_STRIDE, biome_head, biome_base, BIOME_STRIDE]
 	for key: String in Out.keys():
 		defs += "#define OUT_%s %d\n" % [key, Out[key]]
-	return defs + const_code + NoiseGLSL.SOURCE + noise_code + FORMULA + (MAIN_POINTS if m == Mode.POINTS
+	var carve := CARVE_STUB if m == Mode.HEIGHTS else "#define CARVE_BINDING %d\n#define CARVE_CELL %s\n#define CARVE_BANK_K %s\n#define CARVE_F %d\n" % [
+			3 if m == Mode.POINTS else 5, _f(RiverCarve.CELL_M), _f(RiverCarve.BANK_K), RiverCarve.F] + CARVE
+	return defs + const_code + NoiseGLSL.SOURCE + noise_code + carve + FORMULA + (MAIN_POINTS if m == Mode.POINTS
 			else MAIN_GRID if m == Mode.GRID else MAIN_HEIGHTS)
 
+
+## Прорез русел — river_carve.gd (cut_at) для одной точки. Куски в клетке сетки поиска идут группами по
+## цепочкам (RiverCarve._group_by_chain): ближайший кусок цепочки — за один проход, в конце группы — её врез.
+const CARVE := """
+layout(set = 0, binding = CARVE_BINDING, std430) readonly buffer Carve { uint C[]; };
+
+float CF(int i) { return uintBitsToFloat(C[i]); }
+
+// Врез и «внутри русла» (полуширина − расстояние; рек рядом нет — −1e30) в точке p при высоте рельефа h.
+vec2 carve_at(vec2 p, float h) {
+	int gn = int(C[1]);
+	if (gn == 0) return vec2(0.0, -1e30);
+	int gx = clamp(int(floor(p.x / CARVE_CELL)), 0, gn - 1);
+	int gy = clamp(int(floor(p.y / CARVE_CELL)), 0, gn - 1);
+	int g = gy * gn + gx;
+	int a = int(C[int(C[2]) + g]);
+	int b = int(C[int(C[2]) + g + 1]);
+	int items = int(C[3]);
+	int pbase = int(C[4]);
+	int cbase = int(C[5]);
+	float cut = 0.0;
+	float inside = -1e30;
+	int cur = -1;
+	float bd = 1e30;
+	int bo = 0;
+	float bt = 0.0;
+	for (int i = a; i <= b; i++) {
+		int pi_ = 0;
+		int ch = -2;
+		if (i < b) {
+			pi_ = int(C[items + i]);
+			ch = int(C[cbase + pi_]);
+		}
+		if (ch != cur) {
+			if (cur >= 0) {
+				float hw = mix(CF(bo + 6), CF(bo + 7), bt);
+				float dist = sqrt(bd);
+				inside = max(inside, hw - dist);
+				float side = max(0.0, dist - hw) * CARVE_BANK_K;
+				float c = mix(CF(bo + 8), CF(bo + 9), bt) - side;
+				if (c > cut) {
+					float bed = mix(CF(bo + 4), CF(bo + 5), bt);
+					c = min(c, h - (bed + side));
+					cut = max(cut, c);
+				}
+			}
+			cur = ch;
+			bd = 1e30;
+		}
+		if (i == b) break;
+		int o = pbase + pi_ * CARVE_F;
+		// от начала куска: вычитание близких чисел точное (в мировых координатах ~40 км float теряет мм,
+		// а на изгибе с крутым падением вреза это меняет выбор ближайшего куска)
+		vec2 pa = vec2(CF(o), CF(o + 1));
+		vec2 dv = vec2(CF(o + 2), CF(o + 3)) - pa;
+		vec2 rel = p - pa;
+		float ll = dot(dv, dv);
+		float t = ll > 0.0 ? clamp(dot(rel, dv) / ll, 0.0, 1.0) : 0.0;
+		vec2 e = dv * t - rel;
+		float d2 = dot(e, e);
+		if (d2 < bd) {
+			bd = d2;
+			bo = o;
+			bt = t;
+		}
+	}
+	return vec2(cut, inside);
+}
+"""
+
+const CARVE_STUB := """
+vec2 carve_at(vec2 p, float h) { return vec2(0.0, -1e30); }
+"""
 
 const FORMULA := """
 layout(set = 0, binding = 0, std430) readonly buffer Params { uint D[]; };
@@ -578,23 +678,36 @@ struct Full {
 	float h_sum;
 	float bare;
 	float hw;
+	float cut;      // прорез русла в точке (river_carve.gd), м
+	float inside;   // «внутри русла», м (> 0 — в русле)
 };
 
-Full full_eval(vec2 pos, float step, int samples, bool given, float hg, float sg, out float w[MAX_B]) {
+Full full_eval(vec2 pos, float step, int samples, bool given, float hg, float sg, bool carve, out float w[MAX_B]) {
 	int nb = int(D[BIOME_HEAD]);
 	Full f;
 	float hs[4];
+	f.h = 0.0;
+	f.cut = 0.0;
+	f.inside = -1e30;
 	for (int k = 0; k < samples; k++) {
 		vec2 d = k == 1 ? vec2(step, 0.0) : k == 2 ? vec2(-step, 0.0)
 				: k == 3 ? vec2(0.0, step) : k == 4 ? vec2(0.0, -step) : vec2(0.0);
 		Pt s = eval_point(pos + d, k == 0, 15);
+		float hk = s.h;
+		vec2 cv = vec2(0.0, -1e30);
+		if (carve) {
+			cv = carve_at(pos + d, s.h);
+			hk -= cv.x;
+		}
 		if (k == 0) {
 			f.c = s;
+			f.h = hk;
+			f.cut = cv.x;
+			f.inside = cv.y;
 		} else {
-			hs[k - 1] = s.h;
+			hs[k - 1] = hk;
 		}
 	}
-	f.h = f.c.h;
 	float sdx = (hs[0] - hs[1]) / (2.0 * step);
 	float sdz = (hs[2] - hs[3]) / (2.0 * step);
 	f.slope = degrees(atan(sqrt(sdx * sdx + sdz * sdz)));
@@ -633,6 +746,10 @@ Full full_eval(vec2 pos, float step, int samples, bool given, float hg, float sg
 		f.far_c = mix(f.ground, grass / cover, clamp(cover * K_far_grass_cover, 0.0, 1.0));
 	}
 	if (f.c_sum > 0.0) f.canopy /= f.c_sum;
+	if (f.inside > 0.0) {   // в русле деревьев нет (как object_scatter.gd у ближних)
+		f.c_sum = 0.0;
+		f.h_sum = 0.0;
+	}
 	return f;
 }
 """
@@ -642,6 +759,7 @@ const MAIN_POINTS := """
 layout(set = 0, binding = 1, std430) readonly buffer Inp { vec4 I[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Outp { float O[]; };
 layout(push_constant, std430) uniform PC { int count; int flags; float slope_step; int samples; } pc;
+// flags: 1 — высота и крутизна заданы (I.zw), 2 — с прорезом русел
 
 void main() {
 	int i = int(gl_GlobalInvocationID.x);
@@ -649,7 +767,7 @@ void main() {
 	int nb = int(D[BIOME_HEAD]);
 	int o = i * (OUT_WEIGHTS + nb);
 	float w[MAX_B];
-	Full f = full_eval(I[i].xy, pc.slope_step, pc.samples, (pc.flags & 1) != 0, I[i].z, I[i].w, w);
+	Full f = full_eval(I[i].xy, pc.slope_step, pc.samples, (pc.flags & 1) != 0, I[i].z, I[i].w, (pc.flags & 2) != 0, w);
 	O[o + OUT_CONTINENT_M] = f.c.cm;
 	O[o + OUT_MOUNTAINS_M] = f.c.mm;
 	O[o + OUT_HILLS_M] = f.c.hm;
@@ -672,6 +790,8 @@ void main() {
 	O[o + OUT_CANOPY_G] = f.canopy.g;
 	O[o + OUT_CANOPY_B] = f.canopy.b;
 	O[o + OUT_LAND] = f.c.land;
+	O[o + OUT_CUT] = f.cut;
+	O[o + OUT_INSIDE] = f.inside;
 	float u[MAX_B];
 	under_weights(f.c, f.hw, (pc.flags & 1) != 0 ? I[i].w : f.slope, w, u);
 	vec3 uf = far_color(u);
@@ -688,6 +808,7 @@ void main() {
 ## (TerrainSampler.under_weights; эти слои кладёт шейдер колец), доля полога; img_c — цвет крон (sRGB);
 ## img_e — для границы в пикселе: температура без высоты (r), крутизна, ° (g).
 ## Крутизна — разностями ±cell (как было в старой дали), мелкий рельеф — в img_h.b (для уровня 0).
+## Высота и крутизна — с прорезом русел (set_carve), в русле полога нет.
 ## img_h.a — породы деревьев (если заданы и полог есть): s1 + 16·s2 + 256·round(доля s1 среди двух · 1023),
 ## s1, s2 — две породы с наибольшим весом (как веса пород в старой дали, но только две); −1 — пород нет.
 const MAIN_GRID := """
@@ -703,7 +824,7 @@ void main() {
 	ivec2 gc = pc.from + g;
 	if (gc.x >= pc.skip.x && gc.y >= pc.skip.y && gc.x < pc.skip.z && gc.y < pc.skip.w) return;
 	float w[MAX_B];
-	Full f = full_eval(vec2(gc) * pc.cell, pc.cell, pc.samples, false, 0.0, 0.0, w);
+	Full f = full_eval(vec2(gc) * pc.cell, pc.cell, pc.samples, false, 0.0, 0.0, true, w);
 	ivec2 t = ((gc % pc.tex) + pc.tex) % pc.tex;
 	float code = -1.0;
 #if SP_COUNT > 0

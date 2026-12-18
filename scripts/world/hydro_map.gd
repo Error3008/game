@@ -92,6 +92,7 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 			qh += 1
 			smax = maxf(smax, fill[idx])
 			hmin = minf(hmin, h[idx])
+			@warning_ignore("integer_division")
 			var y := idx / n
 			var x := idx - y * n
 			for d in 8:
@@ -141,6 +142,7 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 	for i in nn:
 		if seed_mask[i] == 1:
 			continue
+		@warning_ignore("integer_division")
 		var y := i / n
 		var x := i - y * n
 		var lowest := INF
@@ -185,6 +187,7 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 		if water[i] > 0.0:
 			receiver[i] = parent[i]
 			continue
+		@warning_ignore("integer_division")
 		var y := i / n
 		var x := i - y * n
 		var best := 0.0
@@ -279,6 +282,7 @@ func _flood(z: PackedFloat64Array, by_index: bool, parent: PackedInt32Array, ord
 		for d in 8:
 			var k := idx + off[d]
 			if not inner:
+				@warning_ignore("integer_division")
 				var yy := idx / n + _DY[d]
 				var xx := col + _DX[d]
 				if yy < 0 or yy >= n or xx < 0 or xx >= n:
@@ -388,6 +392,7 @@ func _sea_cells() -> PackedByteArray:
 		while qh < qt:
 			var idx := queue[qh]
 			qh += 1
+			@warning_ignore("integer_division")
 			var y := idx / n
 			var x := idx - y * n
 			if y == 0 or x == 0 or y == n - 1 or x == n - 1:

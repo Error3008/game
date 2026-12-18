@@ -71,6 +71,8 @@ var pulled : int = 0
 var level := PackedFloat64Array()
 var depth := PackedFloat64Array()
 var carve := PackedFloat64Array()
+## Врез в середине кривой участка (рельеф − дно, ≥ 0), м — по участкам (для прореза в рельефе, 7.2).
+var carve_mid := PackedFloat64Array()
 ## Уровень воды озера или моря, куда впадает цепочка узла (ниже него уровень не опускается).
 var floor_level := PackedFloat64Array()
 ## Прежний уровень (поверхность стока клетки), м — для сравнения.
@@ -462,6 +464,8 @@ func _level(hm: RefCounted) -> void:
 	var bank_node := PackedFloat64Array()
 	var bank_mid := PackedFloat64Array()
 	var center := PackedFloat64Array()
+	var center_mid := PackedFloat64Array()
+	center_mid.resize(ne)
 	bank_node.resize(ne)
 	bank_mid.resize(ne)
 	center.resize(ne)
@@ -473,6 +477,7 @@ func _level(hm: RefCounted) -> void:
 		var fm := curve_frac[e * per + 2]
 		var wm := width[edge_src[e]] * (1.0 - fm) + width[edge_dst[e]] * fm
 		bank_mid[e] = _bank(ne + e, wm, surf, water, h, sea)
+		center_mid[e] = _wet(ne + e, mid_j, surf, water, h, sea)
 	var cap := PackedFloat64Array()
 	cap.resize(m)
 	cap.fill(INF)
@@ -513,6 +518,14 @@ func _level(hm: RefCounted) -> void:
 		var d := edge_dst[e]
 		if down[d] < 0:
 			carve[d] = maxf(carve[d], carve[edge_src[e]])
+	carve_mid.resize(ne)
+	for e in ne:
+		var s := edge_src[e]
+		var d := edge_dst[e]
+		var fm := curve_frac[e * per + 2]
+		var wm := width[s] * (1.0 - fm) + width[d] * fm
+		var zm := level[s] * (1.0 - fm) + level[d] * fm
+		carve_mid[e] = maxf(0.0, center_mid[e] - (zm - (BED_DEPTH_M + wm * BED_DEPTH_K)))
 
 
 ## Цепочки: участок продолжает цепочку участка главного притока; номер цепочки — её верхний участок.

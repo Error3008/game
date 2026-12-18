@@ -106,6 +106,7 @@ var _tree_material : ShaderMaterial = null
 var _card_mesh : Mesh = null
 var _baker : RefCounted = null          # съёмка атласа картинок пород (tree_impostor_baker.gd)
 var _atlas_set : bool = false           # атлас отдан материалу
+var _carve_bytes := PackedByteArray()   # прорез русел для видеокарты (river_carve.gd gpu_bytes)
 
 
 ## Материалы, меши, затем шейдер и текстуры — в потоке отрисовки.
@@ -206,6 +207,7 @@ func _rt_setup() -> void:
 	if err != "":
 		_error = err
 		return
+	_gt.set_carve(_carve_bytes)
 	var formats : Array[int] = [RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT,
 			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,
 			RenderingDevice.DATA_FORMAT_R32G32_SFLOAT]   # последняя — граница в пикселе (температура, крутизна)
@@ -219,6 +221,21 @@ func _rt_setup() -> void:
 			lv.tex_rids.append(rd.texture_create(tf, RDTextureView.new(), []))
 	_setup_ms = (Time.get_ticks_usec() - t0) / 1000.0
 	_gpu_ok = true
+
+
+## Прорез русел (river_carve.gd; null — без прореза): буфер видеокарте (в потоке отрисовки, по порядку
+## с расчётами) и всё посчитанное — заново.
+func set_carve(rc: RefCounted) -> void:
+	_carve_bytes = rc.call("gpu_bytes") if rc != null else PackedByteArray()
+	RenderingServer.call_on_render_thread(_rt_set_carve)
+	for lv in _levels:
+		lv.known = Rect2i()
+		lv.row = 0
+
+
+func _rt_set_carve() -> void:
+	if _gt != null and _gpu_ok:
+		_gt.set_carve(_carve_bytes)
 
 
 ## Позиция игрока: локальные координаты мира (центры сеток) и мировые (дырка, исчезание полога).

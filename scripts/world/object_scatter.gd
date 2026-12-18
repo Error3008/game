@@ -9,6 +9,7 @@ extends RefCounted
 const TRUNK_COLLISION_HEIGHT_FALLBACK : float = 6.0
 ## Насколько цилиндр ствола уходит под землю (м), чтобы на склоне не было щели у основания.
 const TRUNK_COLLISION_SINK : float = 1.0
+const RiverCarve := preload("res://scripts/world/river_carve.gd")
 
 var sampler : TerrainSampler
 var chunk_size : int = 16
@@ -19,6 +20,9 @@ var objects_seed : int = 1337
 var render_enabled : bool = true
 ## Типы объектов, по убыванию spacing_radius (крупные ставятся первыми).
 var items : Array[SpawnableItem] = []
+## Прорез русел (river_carve.gd, этап 7.2): в русле объектов нет, на бортах — по прорезанной земле.
+## Задаёт мир через set_carve, когда вода готова (до загрузки чанков); null — без прореза.
+var carve : RiverCarve = null
 
 # Копии собственных шумов спавна объектов с сидом от сида мира (null — своего шума нет).
 var _spawn_noises : Array[FastNoiseLite] = []
@@ -215,6 +219,25 @@ func spawn_weight_at(ti: int, pos: Vector2, cache: Dictionary = {}, cell_m: floa
 	return w
 
 
+## Прорез русел (null — без прореза). Запас плиток сбрасывается: в нём места без прореза.
+## Звать из основного потока, пока расстановка не идёт (мир ждёт воду до загрузки чанков).
+func set_carve(c: RiverCarve) -> void:
+	carve = c
+	_tiles_mutex.lock()
+	_tiles.clear()
+	_tiles_mutex.unlock()
+
+
+## Высота земли с прорезом русел; NAN — точка в русле (там объектов нет). h — высота рельефа в точке.
+func _carved(x: float, z: float, h: float) -> float:
+	if carve == null:
+		return h
+	var rc := carve.cut_at(x, z, h)
+	if rc.y > 0.0:
+		return NAN
+	return h - rc.x
+
+
 ## Можно ли поставить объект типа item в точке pos2d (высота h_center): вода, высота над водой,
 ## «голое», крутизна склона. Общая для ближней и дальней расстановки.
 ## x, z — в двойной точности (как в расстановке), pos2d = Vector2(x, z).
@@ -231,12 +254,25 @@ func _terrain_ok(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h_cent
 	# Крутизна склона
 	if item.check_slope or item.min_slope > 0.0:
 		var step := 0.5
-		var h_dx := (sampler.height_m(Vector2(x + step, z)) - sampler.height_m(Vector2(x - step, z))) / (2.0 * step)
-		var h_dz := (sampler.height_m(Vector2(x, z + step)) - sampler.height_m(Vector2(x, z - step))) / (2.0 * step)
+		var hx0 := _ground(x - step, z)
+		var hx1 := _ground(x + step, z)
+		var hz0 := _ground(x, z - step)
+		var hz1 := _ground(x, z + step)
+		var h_dx := (hx1 - hx0) / (2.0 * step)
+		var h_dz := (hz1 - hz0) / (2.0 * step)
 		var slope_deg := rad_to_deg(atan(sqrt(h_dx * h_dx + h_dz * h_dz)))
 		if (item.check_slope and slope_deg > item.max_slope) or slope_deg < item.min_slope:
 			return false
 	return true
+
+
+## Высота земли для крутизны: с прорезом бортов (в русле — врез по дну, без отказа).
+func _ground(x: float, z: float) -> float:
+	var h := sampler.height_m(Vector2(x, z))
+	if carve == null:
+		return h
+	var rc := carve.cut_at(x, z, h)
+	return h - rc.x
 
 
 ## Уже поставленные объекты одной расстановки (чанка или плитки пояса) — в сетке клеток CELL_M.
@@ -455,8 +491,8 @@ func scatter_far(tile: Vector2i, tile_m: float) -> Array:
 						rot_i = 10 + k * 4
 						scale_i = 11 + k * 4
 					var pos2d := Vector2(world_x, world_z)
-					var h_center := sampler.height_m(pos2d)
-					if not _terrain_ok(item, world_x, world_z, pos2d, h_center):
+					var h_center := _carved(world_x, world_z, sampler.height_m(pos2d))
+					if is_nan(h_center) or not _terrain_ok(item, world_x, world_z, pos2d, h_center):
 						continue
 					var scale_factor := lerpf(item.scale_min, item.scale_max, WorldHash.to_float(h, scale_i))
 					var eff_spacing := item.spacing_radius * scale_factor
@@ -601,8 +637,8 @@ func _build_tile(ti: int, tx: int, tz: int, tc: int) -> Array:
 
 				# 4. Вода, «голое», крутизна склона
 				var pos2d := Vector2(world_x, world_z)
-				var h_center := sampler.height_m(pos2d)
-				if not _terrain_ok(item, world_x, world_z, pos2d, h_center):
+				var h_center := _carved(world_x, world_z, sampler.height_m(pos2d))
+				if is_nan(h_center) or not _terrain_ok(item, world_x, world_z, pos2d, h_center):
 					continue
 				cells.append(cx)
 				cells.append(cz)
