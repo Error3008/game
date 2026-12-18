@@ -12,6 +12,7 @@ shader_type spatial;
 uniform sampler2D h_tex : filter_nearest;   // r — высота земли, g — высота полога, b — мелкий рельеф
 uniform sampler2D g_tex : filter_nearest;   // rgb — цвет издали (sRGB), a — доля полога
 uniform sampler2D c_tex : filter_nearest;   // rgb — цвет крон (sRGB)
+uniform sampler2D e_tex : filter_nearest;   // граница в пикселе: r — температура без высоты, g — крутизна, °
 uniform int tex_size = 1;
 uniform float cell_m = 8.0;
 uniform float micro_k = 0.0;                // 1 — добавить мелкий рельеф (уровень 0)
@@ -25,6 +26,7 @@ uniform int morph_band = 0;
 uniform sampler2D oh_tex : filter_nearest;
 uniform sampler2D og_tex : filter_nearest;
 uniform sampler2D oc_tex : filter_nearest;
+uniform sampler2D oe_tex : filter_nearest;
 uniform int outer_tex_size = 1;
 uniform float outer_cell_m = 32.0;
 
@@ -42,7 +44,13 @@ uniform float grove_m = 40.0;           // размер рощ и полян, м
 uniform float grove_relief_m = 12.0;    // «высота» рощи для света и тени, м
 uniform float tone_m = 160.0;           // размер пятен пород (оттенок), м
 
+// Граница в пикселе (снег, скалы, песок) и мокрая полоса у воды: g_tex.rgb — цвет без этих слоёв, слои кладёт pixel_edge_layers —
+// тем же кодом, что у ближних чанков. Параметры слоёв задаёт far_ring.gd.
+#include "res://shaders/pixel_edge.gdshaderinc"
+
 varying vec3 world_pos;
+varying vec3 v_gen;    // координаты генерации: x, высота земли (без полога), z
+varying vec2 v_edge;   // температура без высоты, крутизна °
 varying vec3 ground;   // цвет земли (sRGB)
 varying vec4 canopy;   // цвет крон (sRGB) и доля покрытия × видимость полога
 
@@ -88,6 +96,8 @@ void vertex() {
 	vec4 hv = texelFetch(h_tex, tx(gc), 0);
 	vec4 gv = texelFetch(g_tex, tx(gc), 0);
 	vec4 cv = texelFetch(c_tex, tx(gc), 0);
+	vec4 ev = texelFetch(e_tex, tx(gc), 0);
+	float hg = hv.r;
 	float dx = (top(gc + ivec2(1, 0)) - top(gc - ivec2(1, 0))) / (2.0 * cell_m);
 	float dz = (top(gc + ivec2(0, 1)) - top(gc - ivec2(0, 1))) / (2.0 * cell_m);
 	vec3 n = normalize(vec3(-dx, 1.0, -dz));
@@ -130,6 +140,12 @@ void vertex() {
 			vec4 c01 = texelFetch(oc_tex, otx(o + ivec2(0, 1)), 0);
 			vec4 c11 = texelFetch(oc_tex, otx(o + ivec2(1, 1)), 0);
 			cv = mix(cv, mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y), k);
+			vec4 e00 = texelFetch(oe_tex, otx(o), 0);
+			vec4 e10 = texelFetch(oe_tex, otx(o + ivec2(1, 0)), 0);
+			vec4 e01 = texelFetch(oe_tex, otx(o + ivec2(0, 1)), 0);
+			vec4 e11 = texelFetch(oe_tex, otx(o + ivec2(1, 1)), 0);
+			ev = mix(ev, mix(mix(e00, e10, f.x), mix(e01, e11, f.x), f.y), k);
+			hg = mix(hg, hb.r, k);
 		}
 	}
 	NORMAL = n;
@@ -137,6 +153,8 @@ void vertex() {
 	ground = gv.rgb;
 	canopy = vec4(cv.rgb, gv.a * fade);
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_gen = vec3(world_pos.x - world_offset.x, hg, world_pos.z - world_offset.z);
+	v_edge = ev.rg;
 }
 
 float hashf(ivec2 c) {
@@ -173,11 +191,13 @@ void fragment() {
 	if (all(greaterThanEqual(world_pos.xz, hole_rect.xy)) && all(lessThan(world_pos.xz, hole_rect.zw))) {
 		discard;
 	}
-	float a = canopy.a;
+	vec4 px = pixel_edge_layers(v_gen, world_pos, v_edge.y, v_edge.x);
+	vec3 gr = (px.rgb + ground * px.a) * pe_wet(v_gen, world_pos, v_edge.y);
+	float a = canopy.a * px.a;
 	if (tint_full > 0.0) {
 		a *= smoothstep(tint_from, tint_full, distance(world_pos.xz, hole_center.xz));
 	}
-	vec3 c = ground;
+	vec3 c = gr;
 	if (a > 0.01) {
 		vec2 p = world_pos.xz - world_offset.xz;
 		vec2 fw = fwidth(p);
@@ -193,7 +213,7 @@ void fragment() {
 		float m = grove(p);
 		float forest = mix(a, smoothstep(thr - 0.06, thr + 0.06, m), k_grove);
 		// Поляна у края рощи — в тени.
-		vec3 gap = ground * mix(1.0, 0.65, smoothstep(thr - 0.25, thr, m) * k_grove);
+		vec3 gap = gr * mix(1.0, 0.65, smoothstep(thr - 0.25, thr, m) * k_grove);
 		vec3 can_lit = can * 0.9;
 		if (k_grove > 0.0) {
 			// Рельеф рощ: высота = доля леса × рисунок; нормаль — разностями по 1/6 рощи.

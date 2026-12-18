@@ -15,6 +15,9 @@ var cell_size : float = 1.0
 ## far_colors — цвет издали (TerrainSampler.far_color_from_weights), к нему земля переходит там, где кончается трава;
 ## grass_density — плотность травы 0…1, grass_top / grass_root — цвета травы (верхушка, корень),
 ## всё смешано по весам биомов (TerrainSampler.grass_from_weights).
+## Для меша (граница в пикселе, BiomeData.pixel_edge): under_colors / under_far — цвет и цвет издали без
+## слоёв с такой границей (их рисует шейдер поверх), edge — на вершину 2 числа: температура без высоты
+## (TerrainSampler.temperature_base) и крутизна, °.
 ## Чистая функция от координат; её же проверяет тест детерминизма.
 func grid(c: Vector2) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
@@ -28,6 +31,9 @@ func grid(c: Vector2) -> Dictionary:
 	var grass_density : Array[float] = []
 	var grass_top     : Array[Color] = []
 	var grass_root    : Array[Color] = []
+	var under_colors  : Array[Color] = []
+	var under_far     : Array[Color] = []
+	var edge := PackedFloat32Array()
 	heights.resize(grid_size * grid_size)
 	raw_h.resize(grid_size * grid_size)
 	colors.resize(grid_size * grid_size)
@@ -35,6 +41,9 @@ func grid(c: Vector2) -> Dictionary:
 	grass_density.resize(grid_size * grid_size)
 	grass_top.resize(grid_size * grid_size)
 	grass_root.resize(grid_size * grid_size)
+	under_colors.resize(grid_size * grid_size)
+	under_far.resize(grid_size * grid_size)
+	edge.resize(grid_size * grid_size * 2)
 	# Высоты с каймой в одну клетку: крутизна для выбора биома — по соседним точкам,
 	# без пересчёта высоты (как в TerrainSampler.slope_deg, шаг — клетка).
 	const border := 1
@@ -54,15 +63,22 @@ func grid(c: Vector2) -> Dictionary:
 			heights[xi * grid_size + zi] = h + sampler.micro_height(pos)
 			var dx := (hx[k + ext] - hx[k - ext]) / (2.0 * cell_size)
 			var dz := (hx[k + 1] - hx[k - 1]) / (2.0 * cell_size)
-			var w := sampler.biome_weights(pos, h, rad_to_deg(atan(sqrt(dx * dx + dz * dz))))
+			var slope := rad_to_deg(atan(sqrt(dx * dx + dz * dz)))
+			var w := sampler.biome_weights(pos, h, slope)
 			colors[xi * grid_size + zi]  = sampler.color_from_weights(w)
 			far_colors[xi * grid_size + zi] = sampler.far_color_from_weights(w)
+			var u := sampler.under_weights(w, pos, h, slope)
+			under_colors[xi * grid_size + zi] = sampler.color_from_weights(u)
+			under_far[xi * grid_size + zi] = sampler.far_color_from_weights(u)
+			edge[(xi * grid_size + zi) * 2]     = sampler.temperature_base(pos)
+			edge[(xi * grid_size + zi) * 2 + 1] = slope
 			var g := sampler.grass_from_weights(w)
 			grass_density[xi * grid_size + zi] = g[0]
 			grass_top[xi * grid_size + zi]     = Color(g[1], g[2], g[3])
 			grass_root[xi * grid_size + zi]    = Color(g[4], g[5], g[6])
 	return {"heights": heights, "raw_h": raw_h, "colors": colors, "far_colors": far_colors,
-			"grass_density": grass_density, "grass_top": grass_top, "grass_root": grass_root}
+			"grass_density": grass_density, "grass_top": grass_top, "grass_root": grass_root,
+			"under_colors": under_colors, "under_far": under_far, "edge": edge}
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.
@@ -70,8 +86,9 @@ func grid(c: Vector2) -> Dictionary:
 ## прямая сборка PackedArrays + ArrayMesh.add_surface_from_arrays() вместо SurfaceTool.
 func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 	var heights : Array[float] = chunk_grid["heights"]
-	var colors  : Array[Color] = chunk_grid["colors"]
-	var far_colors : Array[Color] = chunk_grid["far_colors"]
+	var colors  : Array[Color] = chunk_grid["under_colors"]
+	var far_colors : Array[Color] = chunk_grid["under_far"]
+	var edge : PackedFloat32Array = chunk_grid["edge"]
 	var grid_size := chunk_size + 1
 	var vert_count  := grid_size * grid_size
 	var index_count := chunk_size * chunk_size * 6
@@ -79,6 +96,7 @@ func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 	var verts         := PackedVector3Array()
 	var vertex_colors := PackedColorArray()
 	# Цвет издали — в CUSTOM0 (RGBA8: 4 байта на вершину), читает shaders/terrain_chunk.gdshader.
+	# Цвета — без слоёв с границей в пикселе; для неё в CUSTOM1 (RG_FLOAT): температура без высоты, крутизна.
 	var far_bytes     := PackedByteArray()
 	var ind_arr       := PackedInt32Array()
 	# Накопитель ненормированных нормалей — суммируем со всех треугольников
@@ -151,11 +169,13 @@ func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 	arrays[Mesh.ARRAY_NORMAL] = normals_packed
 	arrays[Mesh.ARRAY_COLOR]  = vertex_colors
 	arrays[Mesh.ARRAY_CUSTOM0] = far_bytes
+	arrays[Mesh.ARRAY_CUSTOM1] = edge
 	arrays[Mesh.ARRAY_INDEX]  = ind_arr
 
 	var chunk_mesh := ArrayMesh.new()
 	chunk_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {},
-			Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
+			Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
+			| Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
 
 	# Форма физической коллизии чанка (строится в фоновом потоке)
 	var col_faces := PackedVector3Array()

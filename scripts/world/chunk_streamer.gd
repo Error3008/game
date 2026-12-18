@@ -9,6 +9,7 @@ extends RefCounted
 ## Узлы со скрытием по дальности (visibility_range): в отладке «дальность от игрока» мир скрывает их сам
 ## (world_generation.gd, _update_lod_ranges) — движок считает дальность только от камеры.
 const LOD_RANGED_GROUP := &"lod_ranged"
+const DeepWaterEdge := preload("res://scripts/world/deep_water_edge.gd")
 
 ## Узел мира: чанки добавляются его детьми.
 var world : Node3D
@@ -17,6 +18,10 @@ var chunk_builder : ChunkBuilder = null
 var object_scatter : ObjectScatter = null
 var grass_builder : GrassBuilder = null
 var gen_stats : WorldGenStats = null
+## Невидимый край у глубокой воды (шаг 7.1 Г): маску моря даёт мир, когда вода посчитана.
+var deep_edge := DeepWaterEdge.new()
+## Чанки у глубины, построенные до маски моря: их край достраивается в основном потоке (c → высоты).
+var _edge_wait : Dictionary = {}
 ## Настройки из инспектора мира.
 var chunk_size : int = 16
 var cell_size : float = 1.0
@@ -202,9 +207,33 @@ func process_queues() -> void:
 		if not _in_radius(c, radius + unload_margin) or _loaded.has(c):
 			continue  # игрок ушёл, пока чанк считался — не нужен
 		var t_sp := Time.get_ticks_usec()
-		_loaded[c] = _spawn_chunk(entry["pos"], entry["mesh"], entry["objects"], entry["terrain"], entry.get("col_shape", null))
+		var node := _spawn_chunk(entry["pos"], entry["mesh"], entry["objects"], entry["terrain"], entry.get("col_shape", null))
+		_loaded[c] = node
+		var edge_body := DeepWaterEdge.make_body(entry.get("edge_tris", PackedVector3Array()))
+		if edge_body != null:
+			node.add_child(edge_body)
+		var edge_heights : Array[float] = entry.get("edge_heights", [] as Array[float])
+		if not edge_heights.is_empty():
+			_edge_wait[c] = edge_heights
 		gen_stats.add_time("spawn_chunk", Time.get_ticks_usec() - t_sp)
 		spawns_done += 1
+
+	# Края чанков, построенных до маски моря, — по нескольку за кадр, когда маска появилась.
+	if not _edge_wait.is_empty() and deep_edge.ready():
+		for i in 4:
+			if _edge_wait.is_empty():
+				break
+			var c : Vector2i = _edge_wait.keys()[0]
+			var hts : Array[float] = _edge_wait[c]
+			_edge_wait.erase(c)
+			var node := _loaded.get(c) as MeshInstance3D
+			if node == null:
+				continue
+			var t_ed := Time.get_ticks_usec()
+			var body := DeepWaterEdge.make_body(deep_edge.faces(hts, chunk_size, cell_size, Vector2(c) * chunk_size * cell_size))
+			if body != null:
+				node.add_child(body)
+			gen_stats.add_time("край глубины (дозаполнение)", Time.get_ticks_usec() - t_ed)
 
 	_update_grass()
 
@@ -300,6 +329,14 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 	var chunk_mesh : ArrayMesh = built["mesh"]
 	var chunk_col_shape : ConcavePolygonShape3D = built["collision"]
 	t_phase = _stat_phase("сетка+коллизия", t_phase)
+	var edge_tris := PackedVector3Array()
+	var edge_heights : Array[float] = []
+	if deep_edge.may_need(heights):
+		if deep_edge.ready():
+			edge_tris = deep_edge.faces(heights, chunk_size, cell_size, c * chunk_size * cell_size)
+		else:
+			edge_heights = heights
+		t_phase = _stat_phase("край глубины", t_phase)
 
 	var grid_data := object_scatter.scatter(c)
 	var chunk_objects : Array = grid_data["objects"]
@@ -324,7 +361,8 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 	gen_stats.add_count("чанков", 1)
 
 	# Передаём данные в главный поток через очередь — process() контролирует темп.
-	_enqueue_chunk.call_deferred(epoch, c, chunk_mesh, chunk_objects, terrain_data, chunk_col_shape)
+	_enqueue_chunk.call_deferred(epoch, c, chunk_mesh, chunk_objects, terrain_data, chunk_col_shape,
+			edge_tris, edge_heights)
 
 ## Записать время фазы с момента since и вернуть «сейчас» (начало следующей фазы).
 func _stat_phase(phase: String, since: int) -> int:
@@ -333,7 +371,8 @@ func _stat_phase(phase: String, since: int) -> int:
 	return now
 
 ## Вызывается через call_deferred из потока: кладёт готовые данные чанка в очередь.
-func _enqueue_chunk(epoch: int, pos_of_chunk: Vector2, mesh_data: ArrayMesh, chunk_objects: Array, terrain_data: Dictionary, col_shape: Shape3D = null) -> void:
+func _enqueue_chunk(epoch: int, pos_of_chunk: Vector2, mesh_data: ArrayMesh, chunk_objects: Array, terrain_data: Dictionary, col_shape: Shape3D = null,
+		edge_tris := PackedVector3Array(), edge_heights: Array[float] = []) -> void:
 	if epoch != _epoch:
 		return
 	_chunk_spawn_queue.push_back({
@@ -342,6 +381,8 @@ func _enqueue_chunk(epoch: int, pos_of_chunk: Vector2, mesh_data: ArrayMesh, chu
 		"objects":   chunk_objects,
 		"terrain":   terrain_data,
 		"col_shape": col_shape,
+		"edge_tris": edge_tris,
+		"edge_heights": edge_heights,
 	})
 
 ## Общий цилиндр для ствола: размеры округляются (радиус до 0.1 м, высота до 0.5 м), чтобы вместо
@@ -376,6 +417,10 @@ func _terrain_material() -> ShaderMaterial:
 		var fade_start := grass_lod_distance - FAR_FADE_START_M if grass_lod_distance > 0.0 else 1.0e9 - 1.0
 		_terrain_mat.set_shader_parameter("fade_start", fade_start)
 		_terrain_mat.set_shader_parameter("fade_end", fade_end)
+		# Граница в пикселе (снег, скалы): условия и цвета слоёв — из ресурсов биомов.
+		var px := chunk_builder.sampler.pixel_edge_params()
+		for key: String in px:
+			_terrain_mat.set_shader_parameter(key, px[key])
 	return _terrain_mat
 
 func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : Array = [], terrain_data : Dictionary = {}, col_shape: Shape3D = null) -> MeshInstance3D:
@@ -480,6 +525,9 @@ func _spawn_chunk(pos_of_chunk : Vector2, mesh_data: ArrayMesh, chunk_objects : 
 		0,
 		pos_of_chunk.y * chunk_size * cell_size
 	)
+	# Угол чанка в координатах генерации — для шума края в шейдере (не зависит от переноса нуля сцены).
+	chunk_node.set_instance_shader_parameter("chunk_origin",
+			Vector2(chunk_node.position.x, chunk_node.position.z))
 	return chunk_node
 
 ## Угол чанка относительно точки старта (для маски высот травы в шейдере; от переноса не зависит).

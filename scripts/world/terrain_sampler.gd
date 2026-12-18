@@ -11,6 +11,9 @@ var biomes: Array[BiomeData] = []
 ## Индекс водного биома и биомы суши по убыванию приоритета (собирает set_biomes()).
 var _water_index: int = -1
 var _land_order: PackedInt32Array = PackedInt32Array()
+## Сколько верхних слоёв суши рисуются с «границей в пикселе» (BiomeData.pixel_edge), 0…PIXEL_MAX.
+const PIXEL_MAX := 3
+var _pixel_count: int = 0
 
 ## Размер пятна каждого шума, м (частота шума = 1 / размер). Частота в самих шумах сцены не используется.
 var micro_noise_size: float = 66.66667
@@ -150,6 +153,24 @@ func set_biomes(list: Array[BiomeData]) -> void:
 	land.sort_custom(func(a: int, b: int) -> bool:
 		return list[a].priority > list[b].priority or (list[a].priority == list[b].priority and a < b))
 	_land_order = PackedInt32Array(land)
+	_pixel_count = 0
+	for k in range(_land_order.size() - 1):
+		var b := list[_land_order[k]]
+		if not b.pixel_edge:
+			break
+		if _pixel_count >= PIXEL_MAX or not _pixel_ok(b):
+			push_warning("Биом «%s»: граница в пикселе не поддерживается (нужно: среди трёх верхних слоёв, " % b.name
+					+ "без условий влажности и холмистости, без травы) — рисуется по узлам")
+			break
+		_pixel_count += 1
+	for k in range(_pixel_count, _land_order.size()):
+		if list[_land_order[k]].pixel_edge:
+			push_warning("Биом «%s»: граница в пикселе — только у верхних слоёв подряд, здесь не действует" % list[_land_order[k]].name)
+
+
+static func _pixel_ok(b: BiomeData) -> bool:
+	return b.humidity_range.x <= -1.0 and b.humidity_range.y >= 2.0 \
+			and b.hilliness_range.x <= -1.0 and b.hilliness_range.y >= 2.0 and b.grass_density <= 0.0
 
 
 ## Шум по умолчанию, если в инспекторе не задан: гладкий симплекс с октавами.
@@ -208,8 +229,13 @@ func object_factors(item: SpawnableItem) -> PackedFloat32Array:
 
 ## Температура 0…1 (может уйти ниже 0 высоко в горах); h — высота из height_m(), м.
 func temperature(pos: Vector2, h: float) -> float:
-	var t := (temperature_noise.get_noise_2dv(pos) + 1.0) * 0.5
-	return t - maxf(h - water_level, 0.0) * 0.001 * temperature_lapse_per_km
+	return temperature_base(pos) - maxf(h - water_level, 0.0) * 0.001 * temperature_lapse_per_km
+
+
+## Температура без поправки на высоту (только крупный шум), 0…1. Её видеокарта интерполирует между узлами,
+## а высоту берёт свою, в точке экрана (граница в пикселе).
+func temperature_base(pos: Vector2) -> float:
+	return (temperature_noise.get_noise_2dv(pos) + 1.0) * 0.5
 
 
 ## Влажность 0…1: крупный шум, смешанный с мелкими пятнами forest_noise.
@@ -408,6 +434,28 @@ func bare_at(pos: Vector2, h: float) -> float:
 ## Под водой — только водный биом. На суше биомы ложатся слоями по приоритету: каждый берёт
 ## долю (вес своих условий) от того, что осталось; самый нижний забирает остаток.
 func biome_weights(pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
+	return _layer_weights(pos, h, slope, 0)
+
+
+## Веса «под» слоями с границей в пикселе: как если бы этих слоёв не было (их рисует видеокарта поверх).
+## w — веса из biome_weights() для той же точки. Без таких слоёв — сами w.
+func under_weights(w: PackedFloat32Array, pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
+	if _pixel_count == 0 or h <= water_level:
+		return w
+	var rest := 1.0
+	for k in range(_pixel_count):
+		rest -= w[_land_order[k]]
+	if rest < 0.01:
+		return _layer_weights(pos, h, slope, _pixel_count)
+	var u := w.duplicate()
+	for k in range(_pixel_count):
+		u[_land_order[k]] = 0.0
+	for i in range(u.size()):
+		u[i] /= rest
+	return u
+
+
+func _layer_weights(pos: Vector2, h: float, slope: float, first: int) -> PackedFloat32Array:
 	var w := PackedFloat32Array()
 	w.resize(biomes.size())
 	if h <= water_level:
@@ -419,7 +467,7 @@ func biome_weights(pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
 	var hills := hill_area(pos)
 	var remaining := 1.0
 	var last := _land_order.size() - 1
-	for k in range(last):
+	for k in range(first, last):
 		var i := _land_order[k]
 		var share := remaining * biomes[i].climate_window(above, slope, temp, hum, hills)
 		w[i] = share
@@ -428,6 +476,24 @@ func biome_weights(pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
 			return w
 	w[_land_order[last]] = remaining
 	return w
+
+
+## Параметры слоёв с границей в пикселе для шейдеров рельефа (имя uniform → значение).
+## Слой k (0 — верхний): px{k}_on, px{k}_color (sRGB), px{k}_h / px{k}_s / px{k}_t — диапазоны высоты над водой,
+## крутизны, температуры (x, y) и край (z). Общие: px_water, px_lapse (на метр).
+func pixel_edge_params() -> Dictionary:
+	var d := {"px_water": water_level, "px_lapse": 0.001 * temperature_lapse_per_km}
+	for k in PIXEL_MAX:
+		var on := k < _pixel_count
+		d["px%d_on" % k] = on
+		if not on:
+			continue
+		var b := biomes[_land_order[k]]
+		d["px%d_color" % k] = Vector3(b.ground_color.r, b.ground_color.g, b.ground_color.b)
+		d["px%d_h" % k] = Vector3(b.height_range.x, b.height_range.y, b.height_blend)
+		d["px%d_s" % k] = Vector3(b.slope_range.x, b.slope_range.y, b.slope_blend)
+		d["px%d_t" % k] = Vector3(b.temperature_range.x, b.temperature_range.y, b.temperature_blend)
+	return d
 
 
 ## Цвет земли: сумма цветов биомов по весам.

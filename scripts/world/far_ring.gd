@@ -128,6 +128,9 @@ func setup() -> void:
 		m.set_shader_parameter("hole_radius", hole_radius if i == 0 else 0.0)
 		m.set_shader_parameter("micro_k", 1.0 if i == 0 else 0.0)
 		m.set_shader_parameter("morph_band", MORPH[i])
+		var px := sampler.pixel_edge_params()   # граница в пикселе (снег, скалы) — как у ближних чанков
+		for key: String in px:
+			m.set_shader_parameter(key, px[key])
 		if i + 1 < CELLS.size():
 			m.set_shader_parameter("outer_tex_size", SIDE[i + 1] + 3)
 			m.set_shader_parameter("outer_cell_m", CELLS[i + 1])
@@ -204,7 +207,8 @@ func _rt_setup() -> void:
 		_error = err
 		return
 	var formats : Array[int] = [RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT,
-			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM]
+			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,
+			RenderingDevice.DATA_FORMAT_R32G32_SFLOAT]   # последняя — граница в пикселе (температура, крутизна)
 	for lv in _levels:
 		for f in formats:
 			var tf := RDTextureFormat.new()
@@ -387,16 +391,16 @@ func _fill(lv: Level, left: int) -> int:
 	var skip := lv.known.intersection(band) if lv.known.has_area() else Rect2i()
 	_dispatched += work
 	RenderingServer.call_on_render_thread(_gt.grid_dispatch.bind(lv.tex_rids[0], lv.tex_rids[1],
-			lv.tex_rids[2], lv.tex_size, lv.cell, band.position, band.size, skip))
+			lv.tex_rids[2], lv.tex_rids[3], lv.tex_size, lv.cell, band.position, band.size, skip))
 	return left - work
 
 
 func _bind() -> void:
-	var names : Array[String] = ["h_tex", "g_tex", "c_tex"]
-	var outer_names : Array[String] = ["oh_tex", "og_tex", "oc_tex"]
+	var names : Array[String] = ["h_tex", "g_tex", "c_tex", "e_tex"]
+	var outer_names : Array[String] = ["oh_tex", "og_tex", "oc_tex", "oe_tex"]
 	for i in _levels.size():
 		var lv := _levels[i]
-		for t in 3:
+		for t in names.size():
 			var tex := Texture2DRD.new()
 			tex.texture_rd_rid = lv.tex_rids[t]
 			lv.textures.append(tex)
@@ -404,7 +408,7 @@ func _bind() -> void:
 			if i > 0:
 				_levels[i - 1].material.set_shader_parameter(outer_names[t], tex)
 	if _cards != null:
-		_cards.bind(_levels.map(func(l: Level) -> Array: return l.tex_rids))
+		_cards.bind(_levels.map(func(l: Level) -> Array: return l.tex_rids.slice(0, 3)))   # пластинкам — h, g, c
 	_bound = true
 	print("Дальнее кольцо: шейдер %.0f мс, уровни %s" % [_setup_ms, ", ".join(_levels.map(
 			func(l: Level) -> String: return "%d×%d по %.0f м" % [l.cells, l.cells, l.cell]))])
@@ -422,6 +426,14 @@ func set_shown(on: bool) -> void:
 	_shown = on
 	if not on:
 		_set_visible(false)
+
+
+## Высоты ближнего уровня для воды (ocean_surface.gd): [текстура, tex_size, клетка м]; пусто — ещё не готово.
+func near_heights() -> Array:
+	if not _bound or _levels.is_empty() or _levels[0].textures.is_empty():
+		return []
+	var lv := _levels[0]
+	return [lv.textures[0], lv.tex_size, lv.cell]
 
 
 func is_ready() -> bool:

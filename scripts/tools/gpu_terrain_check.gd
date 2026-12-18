@@ -4,7 +4,8 @@ extends SceneTree
 ##   godot --path . -s res://scripts/tools/gpu_terrain_check.gd [-- --out ПАПКА]
 ## Точки: сетка карты по всему миру + случайные + трудные места (вершины, хребты, берег, стыки биомов,
 ## стыки с голыми биомами — скала/снег, 5 мест замера, даль за краем мира). Сравнение по ступеням:
-## суша → материк → горы → холмы → высота → крутизна → климат → веса → цвет → полог; для каждой точки,
+## суша → материк → горы → холмы → высота → крутизна → климат → веса → цвет (и без снега и скал — граница
+## в пикселе) → полог; для каждой точки,
 ## вышедшей за допуск, — первая ступень, где разошлось.
 ## Два прохода:
 ##   А — видеокарта считает всё сама. Веса/цвет/полог, вышедшие за допуск, проверяются ещё раз: процессор
@@ -39,6 +40,7 @@ const STAGES : Array = [
 	["голость", [GpuTerrain.Out.BARE], 0.001],
 	["цвет земли", [GpuTerrain.Out.GROUND_R, GpuTerrain.Out.GROUND_G, GpuTerrain.Out.GROUND_B], 1.0 / 255.0],
 	["цвет издали", [GpuTerrain.Out.FAR_R, GpuTerrain.Out.FAR_G, GpuTerrain.Out.FAR_B], 1.0 / 255.0],
+	["цвет издали без снега и скал", [GpuTerrain.Out.UNDER_R, GpuTerrain.Out.UNDER_G, GpuTerrain.Out.UNDER_B], 1.0 / 255.0],
 	["доля полога", [GpuTerrain.Out.CANOPY_COVER], 0.001],
 	["высота полога", [GpuTerrain.Out.CANOPY_HEIGHT], 0.02],
 	["цвет полога", [GpuTerrain.Out.CANOPY_R, GpuTerrain.Out.CANOPY_G, GpuTerrain.Out.CANOPY_B], 1.0 / 255.0],
@@ -368,6 +370,10 @@ func _fill_biome(dst: PackedFloat32Array, o: int, p: Vector2, h: float, slope: f
 	for c in 6:
 		dst[o + GpuTerrain.Out.GROUND_R + c] = rgb[c]
 	dst[o + GpuTerrain.Out.CANOPY_COVER] = minf(c_sum, 1.0)
+	var uf := sm.far_color_from_weights(sm.under_weights(w, p, h, slope))
+	dst[o + GpuTerrain.Out.UNDER_R] = uf.r
+	dst[o + GpuTerrain.Out.UNDER_G] = uf.g
+	dst[o + GpuTerrain.Out.UNDER_B] = uf.b
 	dst[o + GpuTerrain.Out.CANOPY_HEIGHT] = h_sum
 	dst[o + GpuTerrain.Out.CANOPY_R] = col.r
 	dst[o + GpuTerrain.Out.CANOPY_G] = col.g

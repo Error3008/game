@@ -14,5 +14,6 @@ slope_blend = 7.5
 temperature_range = Vector2(-10, -0.05)
 temperature_blend = 0.04
 bare = true
+pixel_edge = true
 objects = Array[ExtResource("2_item")]([ExtResource("o_boulder_big")])
 grass_density = 0.0

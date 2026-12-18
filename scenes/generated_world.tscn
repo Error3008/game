@@ -17,6 +17,7 @@
 [ext_resource type="Resource" uid="uid://dgdhvhp5q6wvu" path="res://resources/world/biomes/steppe.tres" id="9_b_steppe"]
 [ext_resource type="Resource" uid="uid://uquu00wunp7a" path="res://resources/world/biomes/taiga.tres" id="9_b_taiga"]
 [ext_resource type="Resource" uid="uid://dopbmrk3kamb0" path="res://resources/world/biomes/wasteland.tres" id="9_b_wasteland"]
+[ext_resource type="Resource" path="res://resources/world/biomes/sand.tres" id="14_2a22c"]
 [ext_resource type="ArrayMesh" path="res://meshes/grass_2.res" id="14_eamn2"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_sbtk6"]
@@ -71,7 +72,7 @@ mountain_ridge_noise = SubResource("FastNoiseLite_0ppdd")
 start_on_peak = true
 forest_noise = SubResource("FastNoiseLite_t7ybp")
 forest_noise_size = 8000.0
-biomes = Array[ExtResource("8_biome")]([ExtResource("9_b_ocean"), ExtResource("9_b_plains"), ExtResource("9_b_hills"), ExtResource("9_b_forest"), ExtResource("9_b_steppe"), ExtResource("9_b_taiga"), ExtResource("9_b_rock_cliff"), ExtResource("9_b_rock_high"), ExtResource("9_b_snow"), ExtResource("9_b_wasteland")])
+biomes = Array[ExtResource("8_biome")]([ExtResource("9_b_ocean"), ExtResource("9_b_plains"), ExtResource("9_b_hills"), ExtResource("9_b_forest"), ExtResource("9_b_steppe"), ExtResource("9_b_taiga"), ExtResource("9_b_rock_cliff"), ExtResource("9_b_rock_high"), ExtResource("9_b_snow"), ExtResource("9_b_wasteland"), ExtResource("14_2a22c")])
 spawn_enemies = false
 grass_mesh = ExtResource("14_eamn2")
 grass_material = ExtResource("5_3sdm7")

@@ -1,0 +1,17 @@
+#!/usr/bin/env python
+# Сборка модуля воды (GDExtension). godot-cpp лежит вне проекта, путь — GODOT_CPP (по умолчанию ~/Documents/godot-cpp-src/godot-cpp).
+# Пример: scons platform=linux target=template_debug custom_api_file=<extension_api.json от Godot 4.7.2>
+import os
+
+godot_cpp = os.environ.get("GODOT_CPP", os.path.expanduser("~/Documents/godot-cpp-src/godot-cpp"))
+build_dir = os.environ.get("HYDRO_BUILD", os.path.join(os.path.dirname(godot_cpp), "build_hydro"))
+env = SConscript(os.path.join(godot_cpp, "SConstruct"))
+SConsignFile(os.path.join(build_dir, ".sconsign"))
+# Бит в бит со скриптом: без слияния умножения со сложением и без «быстрой» математики.
+env.Append(CCFLAGS=["/fp:precise"] if env.get("is_msvc", False) else ["-ffp-contract=off"])
+env.Append(CPPPATH=["src/"])
+VariantDir(os.path.join(build_dir, env["suffix"]), "src", duplicate=0)
+sources = Glob(os.path.join(build_dir, env["suffix"], "*.cpp"))
+library = env.SharedLibrary("bin/libhydro{}{}".format(env["suffix"], env["SHLIBSUFFIX"]), source=sources)
+env.NoCache(library)
+Default(library)

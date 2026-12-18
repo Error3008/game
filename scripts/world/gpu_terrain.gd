@@ -29,20 +29,22 @@ const NOISE_STRIDE := 16
 const BIOME_STRIDE := 36
 const MAX_BIOMES := 32
 ## Выход режима «точки» (sample_points): номера полей в строке; за ними — веса биомов (biome_count).
+## UNDER_* — цвет издали без слоёв с границей в пикселе (TerrainSampler.under_weights; его пишет режим GRID).
 enum Out { CONTINENT_M, MOUNTAINS_M, HILLS_M, HEIGHT, TEMPERATURE, HUMIDITY, HILL_AREA, SLOPE, MICRO, BARE,
 	GROUND_R, GROUND_G, GROUND_B, FAR_R, FAR_G, FAR_B, CANOPY_COVER, CANOPY_HEIGHT, CANOPY_R, CANOPY_G, CANOPY_B,
-	LAND, WEIGHTS }
+	LAND, UNDER_R, UNDER_G, UNDER_B, WEIGHTS }
 
 ## Сторож: отпечатки (md5 текста) файлов, с которых логика переписана в FORMULA, на момент последней сверки.
 ## Поменялся файл → перенести изменения логики сюда (если были), прогнать с окном
 ## scripts/tools/gpu_terrain_check.gd и записать новый отпечаток (его печатает check_sources).
 const LOGIC_SOURCES := {
-	"res://scripts/world/terrain_sampler.gd": "e58b623101565855710905ced28ef458",
-	"res://scripts/world/biome_data.gd": "8be3758b6739248f1569ab84f64aec70",
+	"res://scripts/world/terrain_sampler.gd": "d8aacdd81edcf7351a046b15a1aa2dc1",
+	"res://scripts/world/biome_data.gd": "1fcc055814549e8d9ba4139533578138",
 }
 
-## Вход шейдера: POINTS — sample_points (сверка), GRID — сетка в текстуры (дальние кольца, grid_dispatch).
-enum Mode { POINTS, GRID }
+## Вход шейдера: POINTS — sample_points (сверка), GRID — сетка в текстуры (дальние кольца, grid_dispatch),
+## HEIGHTS — только высоты по сетке центров клеток (карта воды, height_grid).
+enum Mode { POINTS, GRID, HEIGHTS }
 
 var rd : RenderingDevice
 var mode : int = Mode.POINTS
@@ -101,6 +103,7 @@ func setup(sampler: TerrainSampler, device: RenderingDevice, p_mode: int = Mode.
 	if sampler._water_index < 0:
 		return "нет водного биома"
 	var order := sampler._land_order
+	const_code += "#define PX_COUNT %d\n" % sampler._pixel_count
 	var head := PackedInt32Array([biome_count, sampler._water_index, order.size()])
 	for i in MAX_BIOMES:
 		head.append(order[i] if i < order.size() else 0)
@@ -200,11 +203,11 @@ func _run(in_buf: RID, out_buf: RID, pc: PackedByteArray, count: int) -> void:
 
 
 ## Режим GRID: посчитать узлы сетки (глобальные номера клеток from … from+size, кроме skip — Rect2i уже
-## посчитанных) в текстуры tex_h, tex_g, tex_c (по кругу, размер tex). Только в списке вычислений
+## посчитанных) в текстуры tex_h, tex_g, tex_c, tex_e (по кругу, размер tex). Только в списке вычислений
 ## устройства rd: на главном устройстве — из потока отрисовки (RenderingServer.call_on_render_thread),
 ## submit/sync там не нужны. На своём устройстве — submit() и sync() после.
-func grid_dispatch(tex_h: RID, tex_g: RID, tex_c: RID, tex: int, cell: float, from: Vector2i, size: Vector2i,
-		skip: Rect2i) -> void:
+func grid_dispatch(tex_h: RID, tex_g: RID, tex_c: RID, tex_e: RID, tex: int, cell: float, from: Vector2i,
+		size: Vector2i, skip: Rect2i) -> void:
 	if size.x <= 0 or size.y <= 0:
 		return
 	var uniforms : Array[RDUniform] = []
@@ -213,8 +216,8 @@ func grid_dispatch(tex_h: RID, tex_g: RID, tex_c: RID, tex: int, cell: float, fr
 	u0.binding = 0
 	u0.add_id(_params)
 	uniforms.append(u0)
-	var texs : Array[RID] = [tex_h, tex_g, tex_c]
-	for b in 3:
+	var texs : Array[RID] = [tex_h, tex_g, tex_c, tex_e]
+	for b in 4:
 		var u := RDUniform.new()
 		u.uniform_type = RenderingDevice.UNIFORM_TYPE_IMAGE
 		u.binding = b + 1
@@ -231,6 +234,66 @@ func grid_dispatch(tex_h: RID, tex_g: RID, tex_c: RID, tex: int, cell: float, fr
 	rd.compute_list_dispatch(cl, ceili(size.x / 8.0), ceili(size.y / 8.0), 1)
 	rd.compute_list_end()
 	rd.free_rid(uset)
+
+
+## Режим HEIGHTS: высоты (TerrainSampler.height_m) в центрах клеток сетки n × n с шагом step м,
+## строки по y: [y · n + x] = высота в ((x + 0.5) · step, (y + 0.5) · step). Своё устройство (submit/sync здесь).
+func height_grid(n: int, step: float) -> PackedFloat32Array:
+	var dummy := rd.storage_buffer_create(16)
+	var out := _heights_dispatch(n * n, dummy, n, step, 0, 0.0)
+	rd.free_rid(dummy)
+	return out
+
+
+## Режим HEIGHTS: поперечные разрезы. sections — по 4 числа на разрез: центр x, y и направление x, y
+## (единичное); в каждом k точек на расстояниях t0, t0 + step, … по направлению. Ответ — высоты, k на разрез.
+func height_sections(sections: PackedFloat32Array, k: int, t0: float, step: float) -> PackedFloat32Array:
+	@warning_ignore("integer_division")
+	var count := sections.size() / 4
+	if count == 0:
+		return PackedFloat32Array()
+	var in_bytes := sections.to_byte_array()
+	var in_buf := rd.storage_buffer_create(in_bytes.size(), in_bytes)
+	var out := _heights_dispatch(count * k, in_buf, count, step, k, t0)
+	rd.free_rid(in_buf)
+	return out
+
+
+## Своё устройство (submit/sync здесь); порциями по ≤ 65535 групп.
+func _heights_dispatch(total: int, in_buf: RID, n: int, step: float, k: int, t0: float) -> PackedFloat32Array:
+	var out_buf := rd.storage_buffer_create(total * 4)
+	var uniforms : Array[RDUniform] = []
+	var bufs : Array[RID] = [_params, out_buf, in_buf]
+	for b in 3:
+		var u := RDUniform.new()
+		u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+		u.binding = b
+		u.add_id(bufs[b])
+		uniforms.append(u)
+	var uset := rd.uniform_set_create(uniforms, _shader, 0)
+	const PART := 65535 * 64
+	var base := 0
+	while base < total:
+		var pc := PackedByteArray()
+		pc.resize(32)
+		pc.encode_s32(0, n)
+		pc.encode_float(4, step)
+		pc.encode_s32(8, k)
+		pc.encode_float(12, t0)
+		pc.encode_s32(16, base)
+		var cl := rd.compute_list_begin()
+		rd.compute_list_bind_compute_pipeline(cl, _pipeline)
+		rd.compute_list_bind_uniform_set(cl, uset, 0)
+		rd.compute_list_set_push_constant(cl, pc, pc.size())
+		rd.compute_list_dispatch(cl, ceili(mini(PART, total - base) / 64.0), 1, 1)
+		rd.compute_list_end()
+		rd.submit()
+		rd.sync()
+		base += PART
+	rd.free_rid(uset)
+	var out := rd.buffer_get_data(out_buf).to_float32_array()
+	rd.free_rid(out_buf)
+	return out
 
 
 func free_gpu() -> void:
@@ -263,12 +326,13 @@ static func _f(v: float) -> String:
 
 func _source(noise_code: String, const_code: String, biome_head: int, biome_base: int, m: int) -> String:
 	var defs := "#version 450\n"
-	defs += "layout(local_size_x = 64) in;\n" if m == Mode.POINTS else "layout(local_size_x = 8, local_size_y = 8) in;\n"
+	defs += "layout(local_size_x = 8, local_size_y = 8) in;\n" if m == Mode.GRID else "layout(local_size_x = 64) in;\n"
 	defs += "#define MAX_B %d\n#define NOISE_STRIDE %d\n#define BIOME_HEAD %d\n#define BIOME_BASE %d\n#define BIOME_STRIDE %d\n" % [
 			MAX_BIOMES, NOISE_STRIDE, biome_head, biome_base, BIOME_STRIDE]
 	for key: String in Out.keys():
 		defs += "#define OUT_%s %d\n" % [key, Out[key]]
-	return defs + const_code + NoiseGLSL.SOURCE + noise_code + FORMULA + (MAIN_POINTS if m == Mode.POINTS else MAIN_GRID)
+	return defs + const_code + NoiseGLSL.SOURCE + noise_code + FORMULA + (MAIN_POINTS if m == Mode.POINTS
+			else MAIN_GRID if m == Mode.GRID else MAIN_HEIGHTS)
 
 
 const FORMULA := """
@@ -439,7 +503,7 @@ float climate_window(int bi, float above, float slope, float temp, float hum, fl
 }
 
 // --- TerrainSampler.biome_weights ---
-void biome_weights(Pt c, float h, float slope, out float w[MAX_B]) {
+void layer_weights(Pt c, float h, float slope, int first, out float w[MAX_B]) {
 	int nb = int(D[BIOME_HEAD]);
 	for (int i = 0; i < MAX_B; i++) w[i] = 0.0;
 	if (h <= K_water_level) {
@@ -452,7 +516,7 @@ void biome_weights(Pt c, float h, float slope, out float w[MAX_B]) {
 	float hills = c.hills;
 	float remaining = 1.0;
 	int last = int(D[BIOME_HEAD + 2]) - 1;
-	for (int k = 0; k < last; k++) {
+	for (int k = first; k < last; k++) {
 		int i = int(D[BIOME_HEAD + 3 + k]);
 		float share = remaining * climate_window(i, above, slope, temp, hum, hills);
 		w[i] = share;
@@ -460,6 +524,44 @@ void biome_weights(Pt c, float h, float slope, out float w[MAX_B]) {
 		if (remaining <= 0.0) return;
 	}
 	w[int(D[BIOME_HEAD + 3 + last])] = remaining;
+}
+
+void biome_weights(Pt c, float h, float slope, out float w[MAX_B]) {
+	layer_weights(c, h, slope, 0, w);
+}
+
+// --- TerrainSampler.under_weights: веса без верхних PX_COUNT слоёв (граница в пикселе) ---
+void under_weights(Pt c, float h, float slope, float w[MAX_B], out float u[MAX_B]) {
+	for (int i = 0; i < MAX_B; i++) u[i] = w[i];
+	if (PX_COUNT == 0 || h <= K_water_level) return;
+	float rest = 1.0;
+	for (int k = 0; k < PX_COUNT; k++) rest -= w[int(D[BIOME_HEAD + 3 + k])];
+	if (rest < 0.01) {
+		layer_weights(c, h, slope, PX_COUNT, u);
+		return;
+	}
+	for (int k = 0; k < PX_COUNT; k++) u[int(D[BIOME_HEAD + 3 + k])] = 0.0;
+	for (int i = 0; i < MAX_B; i++) u[i] /= rest;
+}
+
+// --- TerrainSampler.far_color_from_weights ---
+vec3 far_color(float w[MAX_B]) {
+	int nb = int(D[BIOME_HEAD]);
+	vec3 ground = vec3(0.0);
+	vec3 grass = vec3(0.0);
+	float cover = 0.0;
+	for (int bi = 0; bi < nb; bi++) {
+		int b = BIOME_BASE + bi * BIOME_STRIDE;
+		float wi = w[bi];
+		if (wi > 0.0) ground += vec3(F(b + 16), F(b + 17), F(b + 18)) * wi;
+		float k = wi * F(b + 24);
+		if (k > 0.0) {
+			cover += k;
+			grass += vec3(F(b + 25), F(b + 26), F(b + 27)) * k;
+		}
+	}
+	if (cover > 0.0) return mix(ground, grass / cover, clamp(cover * K_far_grass_cover, 0.0, 1.0));
+	return ground;
 }
 
 // Всё для одной точки: высота, крутизна по ±step (точка и 4 соседа — один вызов eval_point в цикле,
@@ -570,13 +672,21 @@ void main() {
 	O[o + OUT_CANOPY_G] = f.canopy.g;
 	O[o + OUT_CANOPY_B] = f.canopy.b;
 	O[o + OUT_LAND] = f.c.land;
+	float u[MAX_B];
+	under_weights(f.c, f.hw, (pc.flags & 1) != 0 ? I[i].w : f.slope, w, u);
+	vec3 uf = far_color(u);
+	O[o + OUT_UNDER_R] = uf.r;
+	O[o + OUT_UNDER_G] = uf.g;
+	O[o + OUT_UNDER_B] = uf.b;
 	for (int bi = 0; bi < nb; bi++) O[o + OUT_WEIGHTS + bi] = w[bi];
 }
 """
 
 ## Вход «сетка» (дальние кольца): узлы сетки клетки cell м в глобальных номерах клеток from … from+size,
 ## кроме прямоугольника skip (уже посчитаны); пишет в текстуры по кругу (номер mod tex):
-## img_h — высота земли, высота полога; img_g — цвет издали (sRGB), доля полога; img_c — цвет крон (sRGB).
+## img_h — высота земли, высота полога; img_g — цвет издали (sRGB) без слоёв с границей в пикселе
+## (TerrainSampler.under_weights; эти слои кладёт шейдер колец), доля полога; img_c — цвет крон (sRGB);
+## img_e — для границы в пикселе: температура без высоты (r), крутизна, ° (g).
 ## Крутизна — разностями ±cell (как было в старой дали), мелкий рельеф — в img_h.b (для уровня 0).
 ## img_h.a — породы деревьев (если заданы и полог есть): s1 + 16·s2 + 256·round(доля s1 среди двух · 1023),
 ## s1, s2 — две породы с наибольшим весом (как веса пород в старой дали, но только две); −1 — пород нет.
@@ -584,6 +694,7 @@ const MAIN_GRID := """
 layout(set = 0, binding = 1, rgba32f) uniform restrict writeonly image2D img_h;
 layout(set = 0, binding = 2, rgba8) uniform restrict writeonly image2D img_g;
 layout(set = 0, binding = 3, rgba8) uniform restrict writeonly image2D img_c;
+layout(set = 0, binding = 4, rg32f) uniform restrict writeonly image2D img_e;
 layout(push_constant, std430) uniform PC { ivec2 from; ivec2 size; ivec4 skip; int tex; float cell; int samples; int pad; } pc;
 
 void main() {
@@ -616,7 +727,34 @@ void main() {
 	}
 #endif
 	imageStore(img_h, t, vec4(f.h, f.h_sum, f.c.micro, code));
-	imageStore(img_g, t, vec4(f.far_c, min(f.c_sum, 1.0)));
+	float u[MAX_B];
+	under_weights(f.c, f.h, f.slope, w, u);
+	imageStore(img_g, t, vec4(far_color(u), min(f.c_sum, 1.0)));
 	imageStore(img_c, t, vec4(f.canopy, 0.0));
+	imageStore(img_e, t, vec4(f.c.temp_n, f.slope, 0.0, 0.0));
+}
+"""
+
+## Вход «высоты»: k = 0 — сетка (height_grid), одна высота на центр клетки, строки по y;
+## k > 0 — разрезы (height_sections): n разрезов по k точек, точка j разреза s — I[s].xy + (t0 + j·step)·I[s].zw.
+const MAIN_HEIGHTS := """
+layout(set = 0, binding = 1, std430) writeonly buffer Outp { float O[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Inp { vec4 I[]; };
+layout(push_constant, std430) uniform PC { int n; float step; int k; float t0; int base; int pad0; int pad1; int pad2; } pc;
+
+void main() {
+	int i = int(gl_GlobalInvocationID.x) + pc.base;
+	if (pc.k == 0) {
+		if (i >= pc.n * pc.n) return;
+		int y = i / pc.n;
+		int x = i - y * pc.n;
+		O[i] = eval_point(vec2(float(x) + 0.5, float(y) + 0.5) * pc.step, false, 15).h;
+		return;
+	}
+	if (i >= pc.n * pc.k) return;
+	int s = i / pc.k;
+	int j = i - s * pc.k;
+	vec4 c = I[s];
+	O[i] = eval_point(c.xy + (pc.t0 + float(j) * pc.step) * c.zw, false, 15).h;
 }
 """

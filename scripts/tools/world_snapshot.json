@@ -27,28 +27,28 @@
 	"spawn_seed": 1337,
 	"forest": {
 		"region_corner_chunk": [
-			1980,
-			1992
+			1992,
+			1980
 		],
-		"heights_sha256": "ba160e2b67d89bed2e1f651a72e89f0686f5b2cb6e95294cdea20a61530d6228",
-		"colors_sha256": "b46f917c67c26f76b4ecaffa8e18915ac7265bf1664f7adad8f8a2ee633fcca4",
-		"objects_sha256": "efbcd148e3fcc5451c4c11af39146efd3fb87bd2f4e3edf777b79a93f307ef4b",
-		"grass_texture_sha256": "b5cb1b1f567bb0f9dbce5281debb91d74d8e21a84dcfa944a79dcf594fed815a",
-		"grass_blades_sha256": "aede3164b8ae509ca1d3462d2acf9f97a0cbba1ce24029315b81ca8d999067f7",
-		"tree_count": 2355,
+		"heights_sha256": "b7ffdbfab0024631c77523e0fc248d769eec1ba78b8d04ec2db6efaf7f2abfea",
+		"colors_sha256": "7f3f5bbc4800fd1d062fe1a42065046a5ea7793aeeacada55338fac4e22c38ce",
+		"objects_sha256": "6a8874d4ae00ba37df1ed92c49eb52b8f45e4a2b9d274d6fab35347f927413a0",
+		"grass_texture_sha256": "371cf0422dfca9b30cfea7ea03fcbe7cf61723cc0f2a5a618f5c040ba55624b1",
+		"grass_blades_sha256": "2b21b13f90503e2fd008cb103a111a5c9d6d8c3b6665dda42b8aabd9d4dfc86e",
+		"tree_count": 2093,
 		"trees_by_item": {
-			"pine_1": 33,
-			"birch_1": 25,
-			"bush_1": 30,
-			"branches_1": 225,
-			"stump_1": 81,
-			"fern_1": 946,
-			"flowers_3": 714,
-			"mushroom_1": 182,
-			"tree_2": 99,
 			"tree_1": 18,
-			"log_1": 1,
-			"tree_3": 1
+			"tree_2": 82,
+			"branches_1": 240,
+			"stump_1": 75,
+			"fern_1": 879,
+			"mushroom_1": 216,
+			"bush_1": 32,
+			"flowers_3": 480,
+			"pine_1": 35,
+			"birch_1": 34,
+			"tree_3": 1,
+			"log_1": 1
 		}
 	}
 }

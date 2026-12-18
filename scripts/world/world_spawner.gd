@@ -5,6 +5,8 @@ extends RefCounted
 
 ## Метка на StaticBody3D стволов: лучи спавна пропускают такие тела (см. _ground_point).
 const TRUNK_BODY_META : StringName = &"is_trunk_body"
+## Невидимый край у глубокой воды — свой слой (камера и лучи его не видят); игрок и враги в него упираются.
+const LAYER_DEEP_EDGE : int = preload("res://scripts/world/deep_water_edge.gd").LAYER
 
 ## Радиус и высота центра сферы проверки "не в стволе" при спавне игрока/врага (м).
 const SPAWN_CLEARANCE_RADIUS : float = 0.5
@@ -52,6 +54,8 @@ func hold_player() -> void:
 func release_player() -> void:
 	if is_instance_valid(_held_player):
 		_held_player.process_mode = Node.PROCESS_MODE_INHERIT
+		if _held_player is CollisionObject3D:
+			(_held_player as CollisionObject3D).collision_mask |= LAYER_DEEP_EDGE
 	_held_player = null
 
 
@@ -114,6 +118,8 @@ func spawn_enemies(area_min: Vector2, area_max: Vector2) -> void:
 		enemy.set("stats", load(ENEMY_BUILDS.pick_random()))
 		enemy.set("personality", load(ENEMY_PERSONALITIES.pick_random()))
 		world.add_child(enemy)
+		if enemy is CollisionObject3D:
+			(enemy as CollisionObject3D).collision_mask |= LAYER_DEEP_EDGE
 		enemy.global_position = (pos as Vector3) + Vector3.UP * 0.2
 		# Тело НЕ вращаем: cmd_face_point считает угол как мировой для $pawn.
 		var pawn := enemy.get_node_or_null("pawn") as Node3D

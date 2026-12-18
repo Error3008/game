@@ -116,6 +116,16 @@ shift={
 ]
 }
 
+[physics]
+
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+
+textures/canvas_textures/default_texture_filter=0
+rendering_device/driver.windows="d3d12"
+anti_aliasing/quality/msaa_3d=2
+
 [shader_globals]
 
 lod_override={
@@ -126,13 +136,3 @@ lod_center={
 "type": "vec3",
 "value": Vector3(0, 0, 0)
 }
-
-[physics]
-
-3d/physics_engine="Jolt Physics"
-
-[rendering]
-
-textures/canvas_textures/default_texture_filter=0
-rendering_device/driver.windows="d3d12"
-anti_aliasing/quality/msaa_3d=2

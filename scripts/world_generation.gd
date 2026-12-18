@@ -149,6 +149,7 @@ extends Node3D
 	preload("res://resources/world/biomes/rock_cliff.tres"),
 	preload("res://resources/world/biomes/rock_high.tres"),
 	preload("res://resources/world/biomes/snow.tres"),
+	preload("res://resources/world/biomes/sand.tres"),
 ]
 
 @export_group("Enemies (временный простой спавн)")
@@ -206,6 +207,15 @@ const MidObjects := preload("res://scripts/world/mid_objects.gd")
 ## Полог леса в дальнем рельефе проявляется от mid_objects_radius минус это расстояние до mid_objects_radius, м.
 @export_range(0.0, 500.0, 10.0, "suffix:m") var canopy_fade_m : float = 200.0
 var mid_objects : MidObjects = null
+## Вода мира (этап 7.0.11): сетка высот и проход воды одной фоновой задачей при загрузке (world_water.gd).
+## Пока только расчёт, без вида; только в игре.
+const WorldWater := preload("res://scripts/world/world_water.gd")
+@export var enable_water : bool = true
+var water : WorldWater = null
+## Гладь океана (этап 7.1): сетка на уровне воды за игроком, шейдер ocean.gdshader; только в игре и с окном.
+const OceanSurface := preload("res://scripts/world/ocean_surface.gd")
+@export var enable_ocean : bool = true
+var ocean : OceanSurface = null
 ## Расстановка объектов; собирается в prepare_generation() до старта потоков, потоки только читают.
 var object_scatter : ObjectScatter = null
 ## Рельеф чанка (сетка, меш, коллизия) и трава; собираются в prepare_generation(), потоки только читают.
@@ -271,6 +281,7 @@ func _exit_tree() -> void:
 	_free_far_ring()
 	if mid_objects != null:
 		mid_objects.wait_all()
+	_stop_water()
 
 func _process(_delta: float) -> void:
 	if streamer.poll_stop():
@@ -286,6 +297,8 @@ func _process(_delta: float) -> void:
 		far_ring.process()
 	if mid_objects != null:
 		mid_objects.process()
+	if water != null and water.poll():
+		_on_water_ready()
 
 	# --- Посадка игрока: когда в сцене ближний круг (коллайдеры уже есть) ---
 	if _player_pending and streamer.ring_in_scene(player_ring_radius):
@@ -307,6 +320,7 @@ func _place_player_deferred() -> void:
 	spawner.place_player_on_ground()
 	gen_stats.mark("игрок на земле")
 	_gen_player_placed = true
+	_start_water()
 
 func _spawn_enemies_deferred() -> void:
 	var epoch := _ring_epoch
@@ -335,6 +349,12 @@ func _follow_player() -> void:
 			far_ring.set_center(Vector2(local.x, local.z), center.global_position)
 		if mid_objects != null:
 			mid_objects.set_center(Vector2(local.x, local.z))
+		if ocean != null:
+			ocean.set_center(Vector2(local.x, local.z))
+			if far_ring != null and not ocean.has_heights():
+				var hs := far_ring.near_heights()
+				if not hs.is_empty():
+					ocean.bind_heights(hs[0] as Texture2D, int(hs[1]), float(hs[2]))
 	_update_lod(center)
 	if player != null:
 		_update_player_freeze(player)
@@ -470,6 +490,9 @@ func _configure_streamer() -> void:
 	streamer.object_scatter = object_scatter
 	streamer.grass_builder = grass_builder
 	streamer.gen_stats = gen_stats
+	streamer.deep_edge.enabled = enable_water
+	if _sampler != null:
+		streamer.deep_edge.water_level = _sampler.water_level
 	streamer.chunk_size = chunk_size
 	streamer.cell_size = cell_size
 	streamer.objects_seed = objects_seed
@@ -734,6 +757,9 @@ func _free_far_ring() -> void:
 	if far_ring != null:
 		far_ring.free_all()
 		far_ring = null
+	if ocean != null:
+		ocean.free_all()
+		ocean = null
 
 func generate_chunks():
 	prepare_generation()
@@ -783,8 +809,50 @@ func _do_start_generation() -> void:
 			far_ring.canopy_fade_start = maxf(0.0, mid_objects_radius - canopy_fade_m)
 			far_ring.canopy_fade_end = mid_objects_radius
 			far_ring.trees_near_m = mid_objects_radius   # пластинки вырастают, где гаснут копии
+	if enable_ocean and _render_enabled and not Engine.is_editor_hint() and ocean == null:
+		ocean = OceanSurface.new()
+		ocean.world = self
+		ocean.water_level = water_level
+		ocean.setup()
 	if far:
 		far_ring.setup()   # атлас пород снимается, пока игрок ждёт ближний круг
+	_stop_water()   # новая генерация — вода считается заново после посадки игрока (_start_water)
+
+## Вода — после посадки игрока, чтобы не отнимать поток у ближнего круга; один раз на генерацию.
+func _start_water() -> void:
+	if water != null or not enable_water or Engine.is_editor_hint():
+		return
+	if streamer != null:
+		streamer.deep_edge.set_mask(null, WorldWater.STEP_M)   # край глубины — по маске новой воды
+	water = WorldWater.new()
+	water.sampler = _sampler
+	water.use_gpu = _render_enabled
+	water.start()
+
+func _stop_water() -> void:
+	if water != null:
+		water.wait()
+		water = null
+
+func _on_water_ready() -> void:
+	if _gen_measuring:
+		gen_stats.mark("вода готова")
+	var t := water.times
+	print("Вода мира: сетка %d×%d по %.0f м, высоты (%s) %.2f с%s, проход (%s) %.2f с, всего %.2f с%s" % [
+			water.n, water.n, WorldWater.STEP_M, water.heights_source, t.get("высоты", 0.0),
+			", сборка шейдера %.2f с" % t["сборка шейдера"] if t.has("сборка шейдера") else "",
+			water.pass_source, t.get("проход", 0.0), t.get("всего", 0.0),
+			"" if water.gpu_error == "" else " (видеокарта: %s)" % water.gpu_error])
+	if ocean != null:
+		ocean.bind_sea_mask(water.sea_mask, WorldWater.STEP_M)
+	if streamer != null and water.sea_mask != null:
+		streamer.deep_edge.set_mask(water.sea_mask, WorldWater.STEP_M)
+	if water.rivers != null:
+		var r := water.rivers
+		print("Реки мира: участков %d, узлов %d, подтянуто к дну %d, водопадов %d, порогов %d, подбор уровня %s; сеть %.2f с, разрезы %.2f + %.2f с, линии %.2f с, уровень %.2f с, цепочки %.2f с, всего %.2f с" % [
+				r.edge_count(), r.nodes.size(), r.pulled, r.falls.size(), r.rapids.size(), str(r.fit_bad),
+				r.times.get("сеть", 0.0), r.times.get("разрезы", 0.0), r.times.get("разрезы русла", 0.0),
+				r.times.get("линии", 0.0), r.times.get("уровень", 0.0), r.times.get("цепочки", 0.0), t.get("реки", 0.0)])
 
 ## Загрузка ближнего кольца с нуля вокруг точки point (локальные координаты мира, м): замер,
 ## затем посадка игрока и враги (в _process), после посадки — дальний рельеф (_follow_player).

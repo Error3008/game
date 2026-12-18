@@ -213,7 +213,6 @@ animation = &"Stagger"
 animation = &"Combat_Thrust"
 
 [resource]
-graph_offset = Vector2(-495.94406, 538.637)
 nodes/output/position = Vector2(820, 180)
 nodes/SpeedScale/node = SubResource("AnimationNodeTimeScale_speed")
 nodes/SpeedScale/position = Vector2(240, 140)

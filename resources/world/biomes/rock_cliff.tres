@@ -15,5 +15,6 @@ height_range = Vector2(50, 100000)
 slope_range = Vector2(35, 91)
 slope_blend = 5.0
 bare = true
+pixel_edge = true
 objects = Array[ExtResource("2_item")]([ExtResource("o_boulder_1"), ExtResource("o_boulder_2"), ExtResource("o_boulder_big")])
 grass_density = 0.0

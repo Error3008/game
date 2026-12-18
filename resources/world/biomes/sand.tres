@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Песок"
+ground_color = Color(0.84, 0.77, 0.57, 1)
+priority = 85
+height_range = Vector2(-1, 2)
+height_blend = 0.15
+slope_range = Vector2(-1, 15)
+slope_blend = 1.0
+bare = true
+pixel_edge = true
+grass_density = 0.0
