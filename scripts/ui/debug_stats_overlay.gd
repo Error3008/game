@@ -102,14 +102,14 @@ func _process(delta: float) -> void:
 		var player := get_tree().get_first_node_in_group("player") as Node3D
 		if player != null:
 			var local := (world as Node3D).to_local(player.global_position)
-			lines.append("игрок: мир (%.2f, %.2f) км, высота %.0f м   от нуля сцены %.2f км   переносов нуля %d" % [
-					local.x / 1000.0, local.z / 1000.0, local.y, player.global_position.length() / 1000.0,
+			lines.append("игрок: мир (%.0f, %.0f) м, высота %.0f м   от нуля сцены %.2f км   переносов нуля %d" % [
+					local.x, local.z, local.y, player.global_position.length() / 1000.0,
 					int(world.get("rebase_count"))])
 		var cam := get_viewport().get_camera_3d()
 		if cam is DebugFreeCamera:   # свободная камера F2 — где она сама
 			var cl := (world as Node3D).to_local(cam.global_position)
-			lines.append("камера: мир (%.2f, %.2f) км, высота %.0f м   до игрока %.0f м   (P — игрок сюда)" % [
-					cl.x / 1000.0, cl.z / 1000.0, cl.y,
+			lines.append("камера: мир (%.0f, %.0f) м, высота %.0f м   до игрока %.0f м   (P — игрок сюда, J — к координатам)" % [
+					cl.x, cl.z, cl.y,
 					cam.global_position.distance_to(player.global_position) if player != null else 0.0])
 	_label.text = "\n".join(lines)
 	_acc = 0.0

@@ -955,6 +955,25 @@ func teleport_to(point: Vector2) -> void:
 		_do_clear_chunks()
 		_start_ring(point))
 
+## Сторона мира, м.
+func world_size_m() -> float:
+	return _cfg.world_size if _cfg != null else 64000.0
+
+## Верх земли или воды в точке (м, локальные координаты мира): рельеф с руслами, реки, озёра, море.
+## Для отладочной камеры (J). Вода ещё не посчитана — рельеф без русел.
+func surface_m(point: Vector2) -> float:
+	if _sampler == null:
+		return water_level
+	var h := _sampler.height_m(point)
+	if water != null and water.ready and water.carve != null:
+		h -= water.carve.cut_at(point.x, point.y, h).x
+		var fw := chunk_builder.fresh_water
+		if fw.enabled():
+			var lv := fw.point_level(point, h)[0]
+			if not is_nan(lv):
+				h = maxf(h, lv)
+	return maxf(h, water_level)
+
 ## Случайная точка на суше (выше уровня воды) не ближе min_dist_m от старта; до 50 попыток,
 ## иначе последняя проверенная. Локальные координаты мира, м.
 func random_land_point(min_dist_m: float, rng: RandomNumberGenerator) -> Vector2:
