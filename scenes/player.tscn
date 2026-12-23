@@ -40,14 +40,18 @@ parameters/SpeedScale/scale = 1.0
 parameters/BlockMode/blend_amount = 0.0
 parameters/CombatMode/blend_amount = 0.0
 parameters/Locomotion/blend_position = 0.0
+parameters/Locomotion/observer = null
 parameters/CombatMovement/blend_position = Vector2(0, 0)
+parameters/CombatMovement/observer = null
 parameters/ActionSelect/current_state = "heavy_attack"
 parameters/ActionSelect/transition_request = ""
 parameters/ActionSelect/current_index = -1
+parameters/ActionSelect/observer = null
 parameters/ActionTimeScale/scale = 1.0
 parameters/ActionOneShot/active = false
 parameters/ActionOneShot/internal_active = false
 parameters/ActionOneShot/request = 0
+parameters/ActionOneShot/observer = null
 
 [node name="BlockDebugIndicator" type="MeshInstance3D" parent="." unique_id=987654321]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.15, 0)

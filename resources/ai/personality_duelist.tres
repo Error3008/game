@@ -1,9 +1,9 @@
-[gd_resource type="Resource" script_class="AIPersonality" format=3]
+[gd_resource type="Resource" script_class="AIPersonality" format=3 uid="uid://veaojmrpy7ax"]
 
-[ext_resource type="Script" path="res://scripts/combat/ai/ai_personality.gd" id="1_gj383"]
-[ext_resource type="Script" path="res://scripts/combat/ai/trait_profile.gd" id="2_j56g5"]
-[ext_resource type="Resource" path="res://resources/ai/trait_patient.tres" id="3_qegtl"]
-[ext_resource type="Resource" path="res://resources/ai/trait_assertive.tres" id="4_hkce0"]
+[ext_resource type="Script" uid="uid://bejy1f4mgqph" path="res://scripts/combat/ai/ai_personality.gd" id="1_gj383"]
+[ext_resource type="Script" uid="uid://dajr76hqrvm33" path="res://scripts/combat/ai/trait_profile.gd" id="2_j56g5"]
+[ext_resource type="Resource" uid="uid://ngy6ijd11l5c" path="res://resources/ai/trait_patient.tres" id="3_qegtl"]
+[ext_resource type="Resource" uid="uid://cxbf4b2revqq7" path="res://resources/ai/trait_assertive.tres" id="4_hkce0"]
 
 [resource]
 script = ExtResource("1_gj383")

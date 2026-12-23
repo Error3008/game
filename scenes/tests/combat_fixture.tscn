@@ -1,4 +1,4 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://dxl5xrj63fdx3"]
 
 [ext_resource type="PackedScene" uid="uid://c66uyb1iubm6b" path="res://scenes/player.tscn" id="1_player"]
 [ext_resource type="Material" uid="uid://dejwcycs36i40" path="res://materials/sky_material.tres" id="2_sky"]
@@ -140,4 +140,3 @@ mesh = SubResource("BoxMesh_wall_room")
 transform = Transform3D(-1, 0, -8.74228e-08, 0, 1, 0, 8.74228e-08, 0, -1, 0, 0.05, 8)
 is_dummy = true
 stats = ExtResource("7_agile")
-

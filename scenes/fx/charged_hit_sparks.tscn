@@ -1,4 +1,4 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene format=3 uid="uid://cgkn1lfbedsm5"]
 
 [sub_resource type="Gradient" id="g"]
 offsets = PackedFloat32Array(0, 0.35, 1)
@@ -22,8 +22,8 @@ scale_max = 1.4
 color_ramp = SubResource("gt")
 
 [sub_resource type="StandardMaterial3D" id="mat"]
-shading_mode = 0
 blend_mode = 1
+shading_mode = 0
 vertex_color_use_as_albedo = true
 billboard_mode = 1
 
@@ -31,7 +31,7 @@ billboard_mode = 1
 material = SubResource("mat")
 size = Vector2(0.09, 0.09)
 
-[node name="charged_hit_sparks" type="GPUParticles3D"]
+[node name="charged_hit_sparks" type="GPUParticles3D" unique_id=1164858347]
 emitting = false
 amount = 30
 lifetime = 0.5
@@ -40,7 +40,7 @@ explosiveness = 1.0
 process_material = SubResource("pm")
 draw_pass_1 = SubResource("q")
 
-[node name="Flash" type="OmniLight3D" parent="."]
+[node name="Flash" type="OmniLight3D" parent="." unique_id=1175780479]
 light_color = Color(1, 0.45, 0.12, 1)
 light_energy = 0.0
 omni_range = 4.5

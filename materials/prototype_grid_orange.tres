@@ -1,4 +1,4 @@
-[gd_resource type="StandardMaterial3D" format=3]
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://bvv7c4gtvotel"]
 
 [ext_resource type="Texture2D" uid="uid://b5hah24cmgjv3" path="res://textures/prototype_grid_orange.png" id="1_tex"]
 
@@ -7,6 +7,5 @@ resource_name = "prototype_grid_orange"
 cull_mode = 2
 albedo_texture = ExtResource("1_tex")
 roughness = 0.8
-uv1_scale = Vector3(1, 1, 1)
 uv1_triplanar = true
 uv1_world_triplanar = true

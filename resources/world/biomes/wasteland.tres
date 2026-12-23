@@ -2,7 +2,7 @@
 
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_item"]
-[ext_resource type="Resource" path="res://resources/world/objects/boulder_1.tres" id="o_boulder_1"]
+[ext_resource type="Resource" uid="uid://dsjpdgcjfbi7w" path="res://resources/world/objects/boulder_1.tres" id="o_boulder_1"]
 [ext_resource type="Resource" path="res://resources/world/objects/boulder_2.tres" id="o_boulder_2"]
 [ext_resource type="Resource" path="res://resources/world/objects/branches_1.tres" id="o_branches_1"]
 [ext_resource type="Resource" path="res://resources/world/objects/bush_dry.tres" id="o_bush_dry"]

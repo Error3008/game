@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://dant3r0drk6yg"]
 
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
 [ext_resource type="ArrayMesh" uid="uid://ciuap4eynwct3" path="res://meshes/tree_3.res" id="2_mesh"]

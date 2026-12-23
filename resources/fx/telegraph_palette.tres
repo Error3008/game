@@ -1,18 +1,18 @@
-[gd_resource type="Resource" script_class="TelegraphPalette" load_steps=2 format=3]
+[gd_resource type="Resource" script_class="TelegraphPalette" format=3 uid="uid://d1y4b6xxhjork"]
 
-[ext_resource type="Script" path="res://scripts/fx/telegraph_palette.gd" id="1_pal"]
+[ext_resource type="Script" uid="uid://daqx2ygcw66ge" path="res://scripts/fx/telegraph_palette.gd" id="1_pal"]
 
 [resource]
 script = ExtResource("1_pal")
 colors = {
 &"": Color(0.85, 0.9, 1, 0.55),
-&"unblockable": Color(1, 0.1, 0.08, 0.9),
-&"uninterruptible": Color(1, 0.5, 0.1, 0.9),
-&"unparryable": Color(1, 0.5, 0.1, 0.9),
 &"blade_charge": Color(1, 0.35, 0.1, 0.9),
+&"block": Color(0.15, 0.5, 1, 1),
+&"parry": Color(1, 0.84, 0, 1),
+&"parry_penalty": Color(1, 0.15, 0.15, 1),
 &"pushback": Color(0.65, 0.88, 1, 0.9),
 &"riposte": Color(1, 0.84, 0, 1),
-&"parry": Color(1, 0.84, 0, 1),
-&"block": Color(0.15, 0.5, 1, 1),
-&"parry_penalty": Color(1, 0.15, 0.15, 1)
+&"unblockable": Color(1, 0.1, 0.08, 0.9),
+&"uninterruptible": Color(1, 0.5, 0.1, 0.9),
+&"unparryable": Color(1, 0.5, 0.1, 0.9)
 }

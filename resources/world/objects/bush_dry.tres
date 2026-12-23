@@ -1,7 +1,7 @@
-[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://djkvrg7j365nr"]
 
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
-[ext_resource type="ArrayMesh" path="res://meshes/bush_dry.res" id="2_mesh"]
+[ext_resource type="ArrayMesh" uid="uid://c4kaqnca3fcnx" path="res://meshes/bush_dry.res" id="2_mesh"]
 
 [resource]
 script = ExtResource("1_item")
@@ -9,12 +9,12 @@ name = "bush_dry"
 mesh = ExtResource("2_mesh")
 spacing_radius = 0.5
 trunk_radius = 0.2
+density_multiplier = 0.006
 scale_min = 1.2
 scale_max = 1.9
-density_multiplier = 0.006
 visibility_range = 100.0
 is_obstacle = false
 collide_only_with_trunks = true
-has_trunk_collision = false
 cluster_count = Vector2i(2, 4)
 cluster_radius = 2.5
+has_trunk_collision = false

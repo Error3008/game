@@ -1,7 +1,8 @@
-[gd_resource type="Resource" script_class="SchoolData" format=3]
+[gd_resource type="Resource" script_class="SchoolData" format=3 uid="uid://dq8l4jmyf41qf"]
 
 [ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
 [ext_resource type="Resource" path="res://resources/techniques/pushback.tres" id="2_pushback"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="3_h6lpg"]
 [ext_resource type="Resource" path="res://resources/techniques/riposte.tres" id="3_riposte"]
 [ext_resource type="Script" uid="uid://ij5yqlcct6vd" path="res://scripts/combat/stats/stat_modifier.gd" id="4_mod"]
 
@@ -40,6 +41,6 @@ script = ExtResource("1_school")
 id = &"stance"
 display_name = "Стойка"
 native_stats = Array[StringName]([&"armor", &"strength"])
-techniques = Array[Object]([ExtResource("2_pushback"), ExtResource("3_riposte")])
+techniques = Array[ExtResource("3_h6lpg")]([ExtResource("2_pushback"), ExtResource("3_riposte")])
 stat_modifiers = Array[ExtResource("4_mod")]([SubResource("Mod_parry_window"), SubResource("Mod_parry_stagger"), SubResource("Mod_parry_stamina"), SubResource("Mod_dash_speed"), SubResource("Mod_dash_cooldown")])
 can_kick = false

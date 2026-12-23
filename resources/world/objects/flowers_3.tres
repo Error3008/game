@@ -1,7 +1,7 @@
 [gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://c7u1txlikui6r"]
 
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
-[ext_resource type="ArrayMesh" path="res://meshes/flowers_3.res" id="2_mesh"]
+[ext_resource type="ArrayMesh" uid="uid://c4ej17imkbf7s" path="res://meshes/flowers_3.res" id="2_mesh"]
 
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
 seed = 103

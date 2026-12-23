@@ -1,6 +1,7 @@
-[gd_resource type="Resource" script_class="TechniqueData" format=3]
+[gd_resource type="Resource" script_class="TechniqueData" format=3 uid="uid://cmf3mhkxjfwh5"]
 
-[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_m7ate"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
 
 [resource]
 script = ExtResource("1_tech")
@@ -9,7 +10,6 @@ display_name = "Контрудар"
 school = &"stance"
 kind = 3
 trigger = &"after_parry"
-stamina_cost = 0.0
 cooldown = 4.0
 duration = 0.75
 telegraph = &"riposte"
@@ -17,11 +17,6 @@ action_anim_name = &"riposte"
 effect_time = 0.25
 reach = 2.2
 knockback = 4.0
-stagger_duration = 0.5
-followup_window = 1.0
-followup_delay = 0.2
 damage = 29.75
 damage_scale = 0.85
-swing_start = 0.167
-swing_end = 0.35
 break_multiplier = 1.5

@@ -1,4 +1,4 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene format=3 uid="uid://t3mcrlju0nm8"]
 
 [sub_resource type="Gradient" id="g"]
 colors = PackedColorArray(0.6, 0.85, 1, 1, 0.2, 0.4, 1, 0)
@@ -27,7 +27,7 @@ billboard_mode = 1
 material = SubResource("mat")
 size = Vector2(0.06, 0.06)
 
-[node name="block_sparks" type="GPUParticles3D"]
+[node name="block_sparks" type="GPUParticles3D" unique_id=708552029]
 emitting = false
 amount = 12
 lifetime = 0.3

@@ -1,15 +1,15 @@
-[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+[gd_resource type="Resource" script_class="SpawnableItem" format=3 uid="uid://bd1kj11rkn1fa"]
 
 [ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
-[ext_resource type="ArrayMesh" path="res://meshes/mushroom_1.res" id="2_mesh"]
-[ext_resource type="Resource" path="res://resources/world/objects/tree_1.tres" id="n_tree_1"]
-[ext_resource type="Resource" path="res://resources/world/objects/tree_2.tres" id="n_tree_2"]
-[ext_resource type="Resource" path="res://resources/world/objects/tree_3.tres" id="n_tree_3"]
-[ext_resource type="Resource" path="res://resources/world/objects/birch_1.tres" id="n_birch_1"]
-[ext_resource type="Resource" path="res://resources/world/objects/pine_1.tres" id="n_pine_1"]
+[ext_resource type="ArrayMesh" uid="uid://dlr8rurxjj7sn" path="res://meshes/mushroom_1.res" id="2_mesh"]
+[ext_resource type="Resource" uid="uid://b8h5pkstqtnko" path="res://resources/world/objects/birch_1.tres" id="n_birch_1"]
+[ext_resource type="Resource" uid="uid://bipo6bektcafv" path="res://resources/world/objects/pine_1.tres" id="n_pine_1"]
 [ext_resource type="Resource" path="res://resources/world/objects/spruce_1.tres" id="n_spruce_1"]
 [ext_resource type="Resource" path="res://resources/world/objects/spruce_2.tres" id="n_spruce_2"]
 [ext_resource type="Resource" path="res://resources/world/objects/spruce_dead.tres" id="n_spruce_dead"]
+[ext_resource type="Resource" uid="uid://mr2csgsc4ly6" path="res://resources/world/objects/tree_1.tres" id="n_tree_1"]
+[ext_resource type="Resource" uid="uid://dfvx6g4ig113" path="res://resources/world/objects/tree_2.tres" id="n_tree_2"]
+[ext_resource type="Resource" path="res://resources/world/objects/tree_3.tres" id="n_tree_3"]
 
 [resource]
 script = ExtResource("1_item")
@@ -17,15 +17,15 @@ name = "mushroom_1"
 mesh = ExtResource("2_mesh")
 spacing_radius = 0.3
 trunk_radius = 0.1
+density_multiplier = 0.004
 scale_min = 1.2
 scale_max = 2.0
-density_multiplier = 0.004
 visibility_range = 30.0
 cast_shadows = false
 is_obstacle = false
 collide_only_with_trunks = true
-has_trunk_collision = false
 near_items = Array[ExtResource("1_item")]([ExtResource("n_tree_1"), ExtResource("n_tree_2"), ExtResource("n_tree_3"), ExtResource("n_birch_1"), ExtResource("n_pine_1"), ExtResource("n_spruce_1"), ExtResource("n_spruce_2"), ExtResource("n_spruce_dead")])
 near_radius = 3.0
 cluster_count = Vector2i(3, 6)
 cluster_radius = 1.2
+has_trunk_collision = false

@@ -1,8 +1,8 @@
-[gd_resource type="ShaderMaterial" format=3]
+[gd_resource type="ShaderMaterial" format=3 uid="uid://g6dooa23va4w"]
 
-[ext_resource type="Shader" path="res://shaders/tree.gdshader" id="1_c6kt2"]
+[ext_resource type="Shader" uid="uid://cmjojfpymfljn" path="res://shaders/tree.gdshader" id="1_c6kt2"]
 
-[sub_resource type="Image" id="Image_a43tn"]
+[sub_resource type="Image" id="Image_c6kt2"]
 data = {
 "data": PackedByteArray(122, 74, 36, 224, 209, 168, 46, 92, 31, 102, 153, 56, 97, 143, 77, 61, 102, 56, 230, 115, 158, 143, 89, 41),
 "format": "RGB8",
@@ -12,7 +12,7 @@ data = {
 }
 
 [sub_resource type="ImageTexture" id="ImageTexture_ts12i"]
-image = SubResource("Image_a43tn")
+image = SubResource("Image_c6kt2")
 
 [resource]
 render_priority = 0

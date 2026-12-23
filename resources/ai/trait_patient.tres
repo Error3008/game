@@ -1,4 +1,4 @@
-[gd_resource type="Resource" script_class="TraitProfile" format=3]
+[gd_resource type="Resource" script_class="TraitProfile" format=3 uid="uid://ngy6ijd11l5c"]
 
 [ext_resource type="Script" uid="uid://8c141uvif4n3" path="res://scripts/combat/ai/trait_effect.gd" id="1_eff"]
 [ext_resource type="Script" uid="uid://dajr76hqrvm33" path="res://scripts/combat/ai/trait_profile.gd" id="2_prof"]

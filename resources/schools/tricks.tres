@@ -1,14 +1,16 @@
-[gd_resource type="Resource" script_class="SchoolData" format=3]
+[gd_resource type="Resource" script_class="SchoolData" format=3 uid="uid://cjjk7rokvn0uh"]
 
 [ext_resource type="Script" uid="uid://cvgq7iy3b1ykq" path="res://scripts/combat/techniques/school_data.gd" id="1_school"]
-[ext_resource type="Resource" path="res://resources/techniques/piercing_lunge.tres" id="2_piercing_lunge"]
-[ext_resource type="Resource" path="res://resources/techniques/feint.tres" id="3_feint"]
-[ext_resource type="Resource" path="res://resources/techniques/blade_charge.tres" id="4_blade_charge"]
+[ext_resource type="Script" uid="uid://ij5yqlcct6vd" path="res://scripts/combat/stats/stat_modifier.gd" id="2_gee7n"]
+[ext_resource type="Resource" uid="uid://x14p44d3gc7i" path="res://resources/techniques/piercing_lunge.tres" id="2_piercing_lunge"]
+[ext_resource type="Resource" uid="uid://byhemv5vieff4" path="res://resources/techniques/feint.tres" id="3_feint"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="3_ybf1u"]
+[ext_resource type="Resource" uid="uid://b5ev4mo7wr3dh" path="res://resources/techniques/blade_charge.tres" id="4_blade_charge"]
 
 [resource]
 script = ExtResource("1_school")
 id = &"tricks"
 display_name = "Уловки"
 native_stats = Array[StringName]([&"dexterity", &"agility"])
-techniques = Array[Object]([ExtResource("2_piercing_lunge"), ExtResource("3_feint"), ExtResource("4_blade_charge")])
+techniques = Array[ExtResource("3_ybf1u")]([ExtResource("2_piercing_lunge"), ExtResource("3_feint"), ExtResource("4_blade_charge")])
 can_parry = false

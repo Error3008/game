@@ -1,6 +1,7 @@
-[gd_resource type="Resource" script_class="BiomeData" format=3]
+[gd_resource type="Resource" script_class="BiomeData" format=3 uid="uid://c8k8w6367ychf"]
 
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_w250q"]
 
 [resource]
 script = ExtResource("1_biome")

@@ -1,6 +1,7 @@
-[gd_resource type="Resource" script_class="TechniqueData" format=3]
+[gd_resource type="Resource" script_class="TechniqueData" format=3 uid="uid://d33mwpbb7vn1b"]
 
-[ext_resource type="Script" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
+[ext_resource type="Script" uid="uid://dk73laiho0gyf" path="res://scripts/combat/weapon_data.gd" id="1_ejata"]
+[ext_resource type="Script" uid="uid://057baf3bifpb" path="res://scripts/combat/techniques/technique_data.gd" id="1_tech"]
 
 [resource]
 script = ExtResource("1_tech")
@@ -13,7 +14,5 @@ stamina_cost = 15.0
 duration = 0.625
 telegraph = &"pushback"
 action_anim_name = &"shove"
-effect_time = 0.17
-reach = 1.8
 knockback = 4.0
 stagger_duration = 0.7

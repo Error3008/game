@@ -1,4 +1,4 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene format=3 uid="uid://rce8qwfq7cd5"]
 
 [sub_resource type="Gradient" id="g"]
 colors = PackedColorArray(1, 0.95, 0.7, 1, 1, 0.3, 0.05, 0)
@@ -27,7 +27,7 @@ billboard_mode = 1
 material = SubResource("mat")
 size = Vector2(0.11, 0.11)
 
-[node name="guard_break_sparks" type="GPUParticles3D"]
+[node name="guard_break_sparks" type="GPUParticles3D" unique_id=1360894189]
 emitting = false
 amount = 40
 lifetime = 0.6
@@ -36,7 +36,7 @@ explosiveness = 1.0
 process_material = SubResource("pm")
 draw_pass_1 = SubResource("q")
 
-[node name="Flash" type="OmniLight3D" parent="."]
+[node name="Flash" type="OmniLight3D" parent="." unique_id=990682433]
 light_color = Color(1, 0.6, 0.2, 1)
 light_energy = 0.0
 omni_range = 4.0

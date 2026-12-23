@@ -1,4 +1,4 @@
-[gd_resource type="StandardMaterial3D" format=3]
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://fyemu3g52byk"]
 
 [ext_resource type="Texture2D" uid="uid://wlp6tcwe6vwv" path="res://textures/prototype_checker.png" id="1_tex"]
 
@@ -7,6 +7,5 @@ resource_name = "prototype_checker"
 cull_mode = 2
 albedo_texture = ExtResource("1_tex")
 roughness = 0.8
-uv1_scale = Vector3(1, 1, 1)
 uv1_triplanar = true
 uv1_world_triplanar = true

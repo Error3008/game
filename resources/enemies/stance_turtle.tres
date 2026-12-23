@@ -1,9 +1,9 @@
 [gd_resource type="Resource" script_class="EnemyArchetype" format=3 uid="uid://0purmfc86at2"]
 
 [ext_resource type="Script" uid="uid://bc4chpb3ix82y" path="res://scripts/combat/ai/enemy_archetype.gd" id="1_arch"]
-[ext_resource type="Resource" path="res://resources/stats/enemy_armored.tres" id="2_stats"]
+[ext_resource type="Resource" uid="uid://cp4uh6j3oi6or" path="res://resources/stats/enemy_armored.tres" id="2_stats"]
 [ext_resource type="Resource" path="res://resources/schools/stance.tres" id="3_school"]
-[ext_resource type="Resource" path="res://resources/ai/personality_turtle.tres" id="4_pers"]
+[ext_resource type="Resource" uid="uid://xgc1pljnia2h" path="res://resources/ai/personality_turtle.tres" id="4_pers"]
 
 [resource]
 script = ExtResource("1_arch")
@@ -11,4 +11,3 @@ display_name = "Стойка · Черепаха"
 stats = ExtResource("2_stats")
 school = ExtResource("3_school")
 personality = ExtResource("4_pers")
-professionalism = 0.75
