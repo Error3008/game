@@ -36,6 +36,26 @@ func _spawn(scene_root: Node) -> Enemy:
 	return e
 
 
+## Удар игрока в упор по замершему врагу, до живого боя. В самом бою ИИ может увернуться от всех ударов,
+## и исхода удара в записи не было бы.
+func _sure_hit(enemy: Enemy) -> void:
+	enemy.ai_controller.is_dummy = true
+	enemy.global_position = Vector3(0.0, 0.0, -1.4)
+	player.cmd_face_point(enemy.global_position, 1.0)
+	await _wait_physics(5)
+	var hp := enemy.health_component.current_health
+	assert(player.cmd_attack(), "sure hit starts")
+	await _wait_physics(80)
+	assert(enemy.health_component.current_health < hp, "sure hit lands")
+	player.restore_full()
+	enemy.restore_full()
+	player.global_position = Vector3.ZERO
+	enemy.global_position = Vector3(0.0, 0.0, -2.2)
+	enemy.ai_controller.is_dummy = false
+	enemy.ai_controller.current_state = EnemyAIController.State.COMBAT
+	enemy.ai_controller.attack_cooldown_timer = 0.5
+
+
 func _read(path: String) -> String:
 	var f := FileAccess.open(path, FileAccess.READ)
 	assert(f != null, "log file exists: %s" % path)
@@ -68,6 +88,7 @@ func _run_tests() -> void:
 	rec.start(player, enemy, "ТЫ", "ВРАГ", "тест")
 	assert(rec.recording and enemy.ai_controller.explain, "recording on, AI explains")
 	files.append(rec.path)
+	await _sure_hit(enemy)
 	for i in 7:
 		for f in 10:
 			player.cmd_face_point(enemy.global_position, 0.1)

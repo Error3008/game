@@ -20,6 +20,10 @@ func _run_tests() -> void:
 	var cam: Camera3D = player.spring_arm_pivot.get_node("Camera3D") as Camera3D
 	shake.enabled = true
 	shake._camera = cam
+	# время в тесте своё: иначе первый tick(1000) отсчитался бы от настоящих часов движка, и при быстром
+	# запуске (раньше ~375 мс) вся травма успевала затухнуть
+	shake.set_process(false)
+	shake._last_msec = -1
 
 	print("\n[TEST 1] trauma clamps, shakes, decays, camera resets")
 	shake.add_trauma(0.8)
