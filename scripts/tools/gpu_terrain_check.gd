@@ -27,6 +27,7 @@ const RiverCarveScript := preload("res://scripts/world/river_carve.gd")
 const CARVE_N := 6000       # точек поперёк русел
 const CASCADE_N := 6000
 const WATER_N := 6000       # точек у воды рек
+const FUNNEL_N := 3000      # точек вокруг истоков из озёр
 const LAKE_N := 3000        # точек у озёр
 const FOAM_N := 2000        # точек у кусков рек с пеной (шаг Г1)
 const FreshWaterMeshScript := preload("res://scripts/world/fresh_water_mesh.gd")
@@ -404,15 +405,25 @@ func _water_pass(gt: GpuTerrain) -> int:
 		var hi := Vector2(box[k * 4 + 2] + 3, box[k * 4 + 3] + 3) * step
 		var q := Vector2(rng.randf_range(lo.x, hi.x), rng.randf_range(lo.y, hi.y))
 		cp.append((q * 256.0).round() / 256.0)
+	# воронка у истоков из озёр: вокруг быстрин
+	var outs := PackedInt32Array()
+	var okind := int(rw.get_script().get_script_constant_map()["KIND_OUTLET"])
+	for k in rcount:
+		if (rw.get("kind") as PackedByteArray)[k] == okind:
+			outs.append(k)
+	for i in FUNNEL_N:
+		var o := outs[rng.randi_range(0, outs.size() - 1)] * pf
+		var q := Vector2(piece[o], piece[o + 1]) + Vector2(rng.randf_range(-45.0, 45.0), rng.randf_range(-45.0, 45.0))
+		cp.append((q * 256.0).round() / 256.0)
 	_add_cascade(cp, rw)
 	var a0 := Time.get_ticks_usec()
 	var gpu := gt.sample_points(cp, 1.0, PackedFloat32Array(), true)
 	var gpu_ms := (Time.get_ticks_usec() - a0) / 1000.0
-	var names := ["есть уровень", "в воде", "уровень", "течение", "вид", "полог в воде", "пена"]
-	var tols := [0.0, 0.0, 0.01, 0.01, 0.0, 0.0, 0.01]
-	var mx := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-	var over := [0, 0, 0, 0, 0, 0, 0]
-	var worst := [-1, -1, -1, -1, -1, -1, -1]
+	var names := ["есть уровень", "в воде", "уровень", "течение", "вид", "полог в воде", "пена", "доля озера"]
+	var tols := [0.0, 0.0, 0.01, 0.01, 0.0, 0.0, 0.01, 0.01]
+	var mx := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	var over := [0, 0, 0, 0, 0, 0, 0, 0]
+	var worst := [-1, -1, -1, -1, -1, -1, -1, -1]
 	var foam_n := 0
 	var wet_n := 0
 	var lake_n := 0
@@ -429,7 +440,7 @@ func _water_pass(gt: GpuTerrain) -> int:
 		var gg := gpu[o + GpuTerrain.Out.HEIGHT]
 		var c_has := not is_nan(lc)
 		var g_has := lg > GpuTerrain.NO_WATER + 1.0
-		var ds := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+		var ds := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 		# есть ли уровень — важно только там, где вода видна (у той стороны, где уровень есть, он выше земли)
 		if c_has != g_has and ((c_has and lc > g + 0.01) or (g_has and lg > gg + 0.01)):
 			ds[0] = 1.0
@@ -450,6 +461,7 @@ func _water_pass(gt: GpuTerrain) -> int:
 			ds[3] = maxf(absf(pl[1] - gpu[o + GpuTerrain.Out.WATER_FX]), absf(pl[2] - gpu[o + GpuTerrain.Out.WATER_FZ]))
 			ds[4] = 0.0 if int(pl[4]) == int(gpu[o + GpuTerrain.Out.WATER_KIND]) else 1.0
 			ds[6] = absf(pl[5] - gpu[o + GpuTerrain.Out.WATER_FOAM])
+			ds[7] = absf(pl[6] - gpu[o + GpuTerrain.Out.WATER_SHARE])
 			if pl[5] > 0.0:
 				foam_n += 1
 		# правило объектов: уровень реки (внутри глади) и озера (доля > 0), выше — полога нет
@@ -465,7 +477,7 @@ func _water_pass(gt: GpuTerrain) -> int:
 			blocked_n += 1
 			if gpu[o + GpuTerrain.Out.CANOPY_COVER] > 0.0:
 				ds[5] = 1.0
-		for k in 7:
+		for k in 8:
 			if ds[k] > mx[k]:
 				mx[k] = ds[k]
 				worst[k] = i
@@ -474,7 +486,7 @@ func _water_pass(gt: GpuTerrain) -> int:
 	print("Точек %d (в воде — %d, из них озеро — %d, с пеной — %d; на линии берега ±2 см — %d; полог убран по правилу — %d), видеокарта %.1f мс" % [
 			cp.size(), wet_n, lake_n, foam_n, edge_n, blocked_n, gpu_ms])
 	var fails := 0
-	for k in 7:
+	for k in 8:
 		var l := "%-14s наиб %-9s допуск %-9s" % [names[k], _e(mx[k]), _e(tols[k])]
 		if over[k] > 0:
 			l += " !! ПРОВАЛ: сверх допуска %d" % over[k]

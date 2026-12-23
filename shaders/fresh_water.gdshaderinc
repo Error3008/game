@@ -9,7 +9,9 @@
 //  * Цвет по глубине ступенями (color_bands полос с чётким краем), у берега светлая полоса с чётким краем.
 //  * Край мягкий по толще воды.
 // Течение flow: x, z — направление (единичное), z-я компонента вектора (flow.z) — уклон глади (падение на метр),
-// w — вид (0 река, 1 пороги, 2 водопад, 3 устье, 4 озеро). foam — пена 0…1 (шаг Г1: водопады, пороги, пятно под ними).
+// w — вид (0 река, 1 пороги, 2 водопад, 3 устье, 4 озеро) + 8 · доля озера в 15-х. Номер вида между вершинами
+// смешивать нельзя (между 3 и 0 прошёл бы через «водопад» — ложные белые линии), поэтому в vertex() он
+// разбирается на две доли (fw_kind): look.x — струи пены, look.y — озеро; смешиваются они. foam — пена 0…1 (шаг Г1: водопады, пороги, пятно под ними).
 // Пена (шаг Г2): на порогах и водопадах — быстрые белые полосы вдоль течения, на пятне у подножия — «кипящие»
 // пятна с рваным краем; где пены много — вода светлая и непрозрачная. Вдали узора нет — просто светлее вода.
 
@@ -51,7 +53,10 @@ uniform float foam_boil_rate = 0.35;     // скорость кипения, к�
 uniform float foam_edge = 0.9;           // насколько узор рвёт край пены
 uniform float foam_streak_edge = 1.4;    // на порогах и водопадах узор рвёт пену сильнее — видны полосы
 uniform float foam_streak_gain = 0.8;    // и сплошной пены там меньше
-uniform float foam_edge_soft = 0.08;     // мягкость края пятна
+uniform float foam_edge_soft = 0.08;     // мягкость края полос
+uniform float foam_boil_gain = 0.74;     // и в пятнах пены меньше сплошной: видна вода
+uniform float foam_boil_soft = 0.16;     // мягкость края пятен
+uniform vec2 streak_slope = vec2(0.25, 0.7); // водопад: струи — от первого уклона глади до второго набирают силу, положе — пятна
 uniform float foam_near_m = 120.0;       // дальше узор пены гаснет…
 uniform float foam_far_m = 250.0;        // …и дальше вода просто светлее
 uniform float foam_far_strength = 0.55;  // насколько светлее вдали (при пене 1)
@@ -98,6 +103,15 @@ bool near_at(vec2 p) {
 // Воду здесь рисует океан (точка gen_xz в координатах генерации, уровень глади water_y).
 bool fw_is_sea(vec2 gen_xz, float water_y) {
 	return water_y <= sea_level + sea_clip_m && texture(sea_mask, gen_xz / sea_mask_span_m).r >= 0.5;
+}
+
+// Вид из вершины (вид + 8 · доля озера в 15-х) и уклон глади → доли: x — струи пены (пороги — всегда, водопад — где
+// гладь крутая: ровная вода перед обрывом — без струй), y — озеро.
+vec2 fw_kind(float w, float slope) {
+	float kind = mod(w, 8.0);
+	float streak = kind > 0.5 && kind < 1.5 ? 1.0
+			: (kind > 1.5 && kind < 2.5 ? smoothstep(streak_slope.x, streak_slope.y, slope) : 0.0);
+	return vec2(streak, clamp(floor(w / 8.0 + 0.01) / 15.0, 0.0, 1.0));
 }
 
 // Хэш узла по целым числам (как в ocean.gdshader: без потери точности на десятках километров).
@@ -202,9 +216,9 @@ float fw_boil(vec2 p, float time) {
 // screen_uv — SCREEN_UV, матрицы — как в fragment(). surf_sink_m — насколько сама гладь опущена ниже настоящего
 // уровня (дальняя вода уровня 0; ближняя — 0). Глубина и толща — как если бы и гладь, и дно были на настоящей высоте.
 // Выход: albedo, alpha, normal (в пространстве камеры), foam_k — доля пены (для шероховатости и блеска).
-void fw_shade(vec2 gen_xz, vec4 flow, float foam, vec3 vertex, vec2 screen_uv, mat4 inv_proj, mat4 inv_view, mat4 view,
+void fw_shade(vec2 gen_xz, vec3 flow, vec2 look, float foam, vec3 vertex, vec2 screen_uv, mat4 inv_proj, mat4 inv_view, mat4 view,
 		float time, float surf_sink_m, out vec3 albedo, out float alpha, out vec3 normal, out float foam_k) {
-	float lake_k = smoothstep(3.0, 4.0, flow.w);
+	float lake_k = look.y;
 
 	// Дно за водой: точка из буфера глубины → мир.
 	float d = texture(depth_tex, screen_uv).r;
@@ -220,7 +234,12 @@ void fw_shade(vec2 gen_xz, vec4 flow, float foam, vec3 vertex, vec2 screen_uv, m
 	}
 	float depth_v = max(depth_raw - lower, 0.0);           // глубина по вертикали — для цвета
 	if (lower != 0.0) {
-		thick *= clamp(depth_v / max(depth_raw, 1e-4), 0.0, 10.0);
+		// Поправка толщи — только для ровной глади, на которую смотрят сверху. Фон не ниже глади (взгляд вверх: небо,
+		// горы) и крутая струя — без неё: иначе толща обнулялась бы, и кромка водопада на фоне неба пропадала.
+		vec3 tri = cross(dFdx(surf_w), dFdy(surf_w));
+		float flat_k = smoothstep(0.9, 0.97, abs(tri.y) / max(length(tri), 1e-9));
+		if (depth_raw <= 0.0) flat_k = 0.0;
+		thick *= mix(1.0, clamp(depth_v / max(depth_raw, 1e-4), 0.0, 10.0), flat_k);
 	}
 
 	// Рябь по течению: два слоя со сдвигом на полпериода; каждый плывёт по течению и сбрасывается,
@@ -243,7 +262,7 @@ void fw_shade(vec2 gen_xz, vec4 flow, float foam, vec3 vertex, vec2 screen_uv, m
 		if (far_k < 1.0) {
 			float fs = min(speed * foam_speed_k, foam_speed_max);
 			// Полосы — на порогах и водопадах, пятна — на остальной воде (подножие).
-			float sk = smoothstep(0.5, 1.0, flow.w) * (1.0 - smoothstep(2.0, 2.5, flow.w));
+			float sk = clamp(look.x, 0.0, 1.0);
 			float pat = 0.5;
 			if (sk > 0.0) {
 				float s0 = fw_streak(gen_xz, fdir, fs * t0 * flow_period_s);
@@ -259,8 +278,9 @@ void fw_shade(vec2 gen_xz, vec4 flow, float foam, vec3 vertex, vec2 screen_uv, m
 			}
 			pat = clamp(pat, 0.0, 1.0);
 			float edge = mix(foam_edge, foam_streak_edge, sk);
-			float gain = mix(1.0, foam_streak_gain, sk);
-			near_cover = smoothstep(0.5 - foam_edge_soft, 0.5 + foam_edge_soft, foam * gain + (pat - 0.5) * edge);
+			float gain = mix(foam_boil_gain, foam_streak_gain, sk);
+			float soft = mix(foam_boil_soft, foam_edge_soft, sk);
+			near_cover = smoothstep(0.5 - soft, 0.5 + soft, foam * gain + (pat - 0.5) * edge);
 			shade = mix(0.72 + 0.4 * pat, 1.0, far_k);
 		}
 		cover = mix(near_cover, foam * foam_far_strength, far_k);

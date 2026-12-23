@@ -39,11 +39,11 @@ const MAX_BIOMES := 32
 ## UNDER_* — цвет издали без слоёв с границей в пикселе (TerrainSampler.under_weights; его пишет режим GRID).
 ## CUT, INSIDE — прорез русла (river_carve.gd cut_at: врез, «внутри русла»; без прореза 0 и −1e30).
 ## WATER_* — гладь рек и озёр (с прорезом; fresh_water_mesh.gd point_level): уровень (NO_WATER — нет), течение x, z,
-## уклон, вид, пена (шаг Г1); WATER_OBJ — уровень для правила «объекты не в воде» (object_scatter.gd _fresh_level; −1e30 — нет).
+## уклон, вид, пена (шаг Г1), доля озера; WATER_OBJ — уровень для правила «объекты не в воде» (object_scatter.gd _fresh_level; −1e30 — нет).
 enum Out { CONTINENT_M, MOUNTAINS_M, HILLS_M, HEIGHT, TEMPERATURE, HUMIDITY, HILL_AREA, SLOPE, MICRO, BARE,
 	GROUND_R, GROUND_G, GROUND_B, FAR_R, FAR_G, FAR_B, CANOPY_COVER, CANOPY_HEIGHT, CANOPY_R, CANOPY_G, CANOPY_B,
 	LAND, UNDER_R, UNDER_G, UNDER_B, CUT, INSIDE, WATER_LEVEL, WATER_FX, WATER_FZ, WATER_SLOPE, WATER_KIND,
-	WATER_FOAM, WATER_OBJ, ROCK, WEIGHTS }
+	WATER_FOAM, WATER_SHARE, WATER_OBJ, ROCK, WEIGHTS }
 ## Уровень «воды нет» в выходе и в текстуре воды колец, м.
 const NO_WATER := -10000.0
 ## Русло в дальней сетке: уже стольких клеток — не режется, шире FAR_CARVE_FULL — целиком (7.3Е).
@@ -60,9 +60,9 @@ const LOGIC_SOURCES := {
 	"res://scripts/world/biome_data.gd": "1fcc055814549e8d9ba4139533578138",
 	"res://scripts/world/river_cascade.gd": "fd3f0a518955dd2c8b12d2c6d9976a23",
 	"res://scripts/world/river_carve.gd": "ca142821820962ec1f39ff8d9d6b6bf7",
-	"res://scripts/world/river_water.gd": "1b6e030fd1ed153e8f80d462c6fd0bfa",
+	"res://scripts/world/river_water.gd": "3fab6700d44e7c29d3ccd17aae05827a",
 	"res://scripts/world/lake_map.gd": "04b8866be3037f75a3dd8035913ce7b0",
-	"res://scripts/world/fresh_water_mesh.gd": "ac98763bfd000af70ce248799a00191f",
+	"res://scripts/world/fresh_water_mesh.gd": "99e08b15b80a821ad8cd06a53e2bb098",
 }
 
 ## Вход шейдера: POINTS — sample_points (сверка), GRID — сетка в текстуры (дальние кольца, grid_dispatch),
@@ -434,6 +434,8 @@ func _source(noise_code: String, const_code: String, biome_head: int, biome_base
 	defs += "#define FAR_CARVE_FROM %s\n#define FAR_CARVE_FULL %s\n" % [_f(FAR_CARVE_FROM), _f(FAR_CARVE_FULL)]
 	defs += "#define NO_WATER %s\n#define NO_LAKE %s\n#define RW_CELL %s\n#define RW_BLEND %s\n#define RW_MARGIN %s\n#define RW_F %d\n" % [
 			_f(NO_WATER), _f(LakeMap.NO_LAKE), _f(RiverWater.CELL_M), _f(RiverWater.BLEND_M), _f(RiverWater.MARGIN_M), RiverWater.F]
+	defs += "#define LAKE_FADE %s\n#define FUNNEL_SLOPE %s\n#define FUNNEL_FULL %s\n#define FUNNEL_REACH %s\n#define SHARE_STEPS %s\n" % [_f(RiverWater.LAKE_FADE_M),
+			_f(RiverWater.FUNNEL_SLOPE), _f(RiverWater.FUNNEL_FULL_M), _f(RiverWater.FUNNEL_REACH_M), _f(float(FreshWaterMesh.SHARE_STEPS))]
 	defs += "#define KIND_OUTLET %s\n#define KIND_RAPIDS %s\n" % [_f(float(RiverWater.KIND_OUTLET)), _f(float(RiverWater.RiverNet.KIND_RAPIDS))]
 	defs += "#define KIND_LAKE %s\n#define SKIRT_M %s\n#define SHORE_M %s\n#define LAKE_OVER_M %s\n" % [
 			_f(float(FreshWaterMesh.KIND_LAKE)), _f(FreshWaterMesh.SKIRT_M), _f(ObjectScatter.SHORE_M),
@@ -619,6 +621,8 @@ struct RW {
 	float kind;
 	float foam;
 	float low;
+	float share;
+	float outlet;
 };
 
 // river_water.gd water_at
@@ -632,6 +636,8 @@ RW water_river(vec2 p) {
 	r.kind = 0.0;
 	r.foam = 0.0;
 	r.low = 1e30;
+	r.share = 0.0;
+	r.outlet = 1e30;
 	if (W[0] == 0u) return r;
 	int gn = int(W[1]);
 	int gx = clamp(int(floor(p.x / RW_CELL)), 0, gn - 1);
@@ -649,11 +655,14 @@ RW water_river(vec2 p) {
 	float b_sl = 0.0;
 	float b_kind = 0.0;
 	float b_fo = 0.0;
+	float b_la = 0.0;
+	float b_out = 1e30;
 	float sw = 0.0;
 	float lv = 0.0;
 	vec2 fl = vec2(0.0);
 	float sl = 0.0;
 	float fo = 0.0;
+	float la = 0.0;
 	float low = 1e30;
 	int i = a;
 	while (i < b) {
@@ -661,11 +670,16 @@ RW water_river(vec2 p) {
 		int casc = 0;
 		int j = i;
 		float dmin = 1e30;
+		float outlet = 1e30;
 		int nj = i;
 		while (j < b) {
 			int pj = int(W[items + j]);
 			if ((W[cbase + pj] & 0xffffu) != ch) break;
-			float d = water_piece(pbase + pj * RW_F, p).x;
+			vec2 pd = water_piece(pbase + pj * RW_F, p);
+			float d = pd.x;
+			if (float(W[cbase + pj] >> 28) == KIND_OUTLET) {
+				outlet = min(outlet, d - mix(WF(pbase + pj * RW_F + 6), WF(pbase + pj * RW_F + 7), pd.y));
+			}
 			if (d < dmin) {
 				dmin = d;
 				nj = j;
@@ -679,6 +693,7 @@ RW water_river(vec2 p) {
 		vec2 wf = vec2(0.0);
 		float wsl = 0.0;
 		float wfo = 0.0;
+		float wla = 0.0;
 		for (int q = i; q < j; q++) {
 			int o = pbase + int(W[items + q]) * RW_F;
 			vec2 dt = water_piece(o, p);
@@ -693,6 +708,7 @@ RW water_river(vec2 p) {
 			wl += w * mix(WF(o + 4), WF(o + 5), dt.y);
 			wh += w * mix(WF(o + 6), WF(o + 7), dt.y);
 			wfo += w * mix(WF(o + 8), WF(o + 9), dt.y);
+			wla += w * mix(WF(o + 10), WF(o + 11), dt.y);
 			casc = max(casc, int((W[cbase + int(W[items + q])] >> 16) & 0xfffu));
 			if (len_m > 0.0) {
 				wf += w * dv / len_m;
@@ -723,6 +739,8 @@ RW water_river(vec2 p) {
 			b_sl = wsl / ws;
 			b_kind = pool ? KIND_TAIL : float(W[cbase + int(W[items + nj])] >> 28);
 			b_fo = wfo / ws;
+			b_la = wla / ws;
+			b_out = outlet;
 		}
 		if (ins > 0.0) {
 			sw += ins;
@@ -730,19 +748,21 @@ RW water_river(vec2 p) {
 			fl += ins * wf / ws;
 			sl += ins * wsl / ws;
 			fo += ins * wfo / ws;
+			la += ins * wla / ws;
 		}
 		i = j;
 	}
-	if (best_in < -RW_MARGIN) return r;
+	if (best_in < -FUNNEL_REACH) return r;   // found — только ближе RW_MARGIN, остальное — для воронки и перехода к озеру
 	if (sw <= 0.0) {
 		sw = 1.0;
 		lv = b_lv;
 		fl = b_fl;
 		sl = b_sl;
 		fo = b_fo;
+		la = b_la;
 	}
 	float fn = length(fl);
-	r.found = true;
+	r.found = best_in >= -RW_MARGIN;
 	r.level = lv / sw;
 	r.low = low;
 	r.inside = best_in;
@@ -750,7 +770,15 @@ RW water_river(vec2 p) {
 	r.slope = sl / sw;
 	r.kind = b_kind;
 	r.foam = fo / sw;
+	r.share = la / sw;
+	r.outlet = b_out;
 	return r;
+}
+
+// river_water.gd funnel
+float lake_funnel(RW r, float level) {
+	if (r.outlet > 1e29) return level;
+	return min(level, r.level + FUNNEL_SLOPE * max(-r.inside, 0.0) + max(r.outlet - FUNNEL_FULL, 0.0));
 }
 
 // Линия реки для дальней сетки: вектор от p до ближайшего места реки (x, z), полуширина глади, пена.
@@ -805,8 +833,8 @@ float lake_level(vec2 p) {
 }
 
 // Гладь в точке p при высоте земли g: fresh_water_mesh.gd point_level (x — уровень или NO_WATER, y, z — течение,
-// w — уклон; kind — вид; foam — пена) и уровень для правила объектов (object_scatter.gd _fresh_level, −1e30 — нет).
-vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float obj) {
+// w — уклон; kind — вид; foam — пена; share — доля озера) и уровень для правила объектов (object_scatter.gd _fresh_level, −1e30 — нет).
+vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float share, out float obj) {
 	RW r = water_river(p);
 	bool has = r.found;
 	float level = min(r.level, max(r.low, g + CASC_WADE));   // river_cascade.gd shallow
@@ -815,26 +843,34 @@ vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float obj)
 	float sl = r.slope;
 	kind = r.kind;
 	foam = r.foam;
+	share = r.share;
 	obj = r.found && r.inside > 0.0 ? r.level : -1e30;
 	bool outlet = r.found && r.kind == KIND_OUTLET;
 	if (outlet) kind = KIND_RAPIDS;
 	float ll = lake_level(p);
 	if (ll > NO_LAKE) {
 		obj = max(obj, ll);
+		float lf = lake_funnel(r, ll);
+		bool lowered = lf < ll - LAKE_OVER_M;
+		ll = lf;
 		bool l_wet = ll > g;
-		if (!(outlet && wet) && (!has || (l_wet && (!wet || ll > level + LAKE_OVER_M)))) {
+		if (!(outlet && wet) && (!has || (l_wet && !(lowered && wet) && (!wet || ll > level + LAKE_OVER_M)))) {
 			has = true;
 			level = ll;
 			wet = l_wet;
-			fl = vec2(0.0);
-			sl = 0.0;
+			float off = smoothstep(0.0, LAKE_FADE, -r.inside);
+			bool riv = off < 1.0;
+			fl = riv ? r.flow : vec2(0.0);
+			sl = riv ? r.slope * (1.0 - off) : 0.0;
 			kind = KIND_LAKE;
-			foam = 0.0;
+			foam = riv ? r.foam * (1.0 - off) : 0.0;
+			share = riv ? mix(r.share, 1.0, off) : 1.0;
 		}
 	}
 	if (!has) {
 		kind = 0.0;
 		foam = 0.0;
+		share = 0.0;
 		return vec4(NO_WATER, 0.0, 0.0, 0.0);
 	}
 	if (!wet && level > g) level = g - SKIRT_M;
@@ -843,7 +879,7 @@ vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float obj)
 """
 
 const WATER_STUB := """
-vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float obj) { kind = 0.0; foam = 0.0; obj = -1e30; return vec4(NO_WATER, 0.0, 0.0, 0.0); }
+vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float share, out float obj) { kind = 0.0; foam = 0.0; share = 0.0; obj = -1e30; return vec4(NO_WATER, 0.0, 0.0, 0.0); }
 """
 
 const FORMULA := """
@@ -1102,6 +1138,7 @@ struct Full {
 	vec4 water;     // гладь (fresh_level): уровень или NO_WATER, течение x, z, уклон
 	float w_kind;   // вид глади
 	float w_foam;   // пена
+	float w_share;  // доля озера
 	float w_obj;    // уровень для правила объектов (−1e30 — нет)
 };
 
@@ -1185,9 +1222,10 @@ Full full_eval(vec2 pos, float step, int samples, bool given, float hg, float sg
 	f.water = vec4(NO_WATER, 0.0, 0.0, 0.0);
 	f.w_kind = 0.0;
 	f.w_foam = 0.0;
+	f.w_share = 0.0;
 	f.w_obj = -1e30;
 	if (carve) {
-		f.water = fresh_level(pos, f.h, f.w_kind, f.w_foam, f.w_obj);
+		f.water = fresh_level(pos, f.h, f.w_kind, f.w_foam, f.w_share, f.w_obj);
 		if (f.w_obj > f.h - SHORE_M) {   // в воде деревьев нет (object_scatter.gd _terrain_ok, шаг Б5)
 			f.c_sum = 0.0;
 			f.h_sum = 0.0;
@@ -1241,6 +1279,7 @@ void main() {
 	O[o + OUT_WATER_SLOPE] = f.water.w;
 	O[o + OUT_WATER_KIND] = f.w_kind;
 	O[o + OUT_WATER_FOAM] = f.w_foam;
+	O[o + OUT_WATER_SHARE] = f.w_share;
 	O[o + OUT_WATER_OBJ] = f.w_obj;
 	O[o + OUT_ROCK] = f.rock;
 	float u[MAX_B];
@@ -1261,8 +1300,8 @@ void main() {
 ## Крутизна — разностями ±cell (как было в старой дали), мелкий рельеф — в img_h.b (для уровня 0).
 ## Высота и крутизна — с прорезом русел (set_carve), в русле полога нет, цвет дна — галька (RiverCarve.bed_mix).
 ## img_w — гладь рек и озёр (set_water, fresh_water_mesh.gd point_level): уровень (NO_WATER — нет), течение x, z,
-## в a — вид + 8 · round(пена · 100) + min(уклон, 0.999) (целая часть: вид — остаток от деления на 8, пена — частное,
-## сотые доли; дробная — уклон; far_water.gdshader); где вода (правило объектов), полога нет.
+## в a — вид + 8 · доля озера в SHARE_STEPS-х + 128 · round(пена · 100) + min(уклон, 0.999) (целая часть: остаток от
+## деления на 128 — вид и доля, частное — пена, сотые; дробная — уклон; far_water.gdshader); где вода (правило объектов), полога нет.
 ## img_h.a — породы деревьев (если заданы и полог есть): s1 + 16·s2 + 256·round(доля s1 среди двух · 1023),
 ## s1, s2 — две породы с наибольшим весом (как веса пород в старой дали, но только две); −1 — пород нет.
 const MAIN_GRID := """
@@ -1314,7 +1353,7 @@ void main() {
 	if (rl.z > 0.0 && (f.h < K_water_level || (f.w_kind == KIND_LAKE && f.water.x > f.h))) rl.z = 0.0;   // под озером и морем линии нет
 	imageStore(img_r, t, rl);
 	imageStore(img_w, t, vec4(f.water.xyz,
-			f.w_kind + 8.0 * round(clamp(f.w_foam, 0.0, 1.0) * 100.0) + clamp(f.water.w, 0.0, 0.999)));
+			f.w_kind + 8.0 * round(clamp(f.w_share, 0.0, 1.0) * SHARE_STEPS) + 128.0 * round(clamp(f.w_foam, 0.0, 1.0) * 100.0) + clamp(f.water.w, 0.0, 0.999)));
 }
 """
 

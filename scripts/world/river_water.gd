@@ -22,8 +22,9 @@ const MARGIN_M := 8.0
 ## Кусок ищется не ближе чем за столько метров: линии рек в дальней сетке (gpu_terrain.gd river_line) нужны узлы
 ## клетки 32 м за краем самой широкой реки (полуширина 25 м + диагональ клетки 45 м).
 const FAR_REACH_M := 72.0
-## Полей на кусок: x0, y0, x1, y1, уровень0, уровень1, полуширина глади0, полуширина глади1, пена0, пена1.
-const F := 10
+## Полей на кусок: x0, y0, x1, y1, уровень0, уровень1, полуширина глади0, полуширина глади1, пена0, пена1,
+## доля озера0, доля озера1 (1 — цвет и рябь озера, 0 — реки).
+const F := 12
 ## Полуширина глади = STEP_HW0 + STEP_HW1 · ширина дна (_water при своём уровне).
 const STEP_HW0 := FILL * RiverNet.BED_DEPTH_M / RiverCarve.BANK_K
 const STEP_HW1 := 0.5 + FILL * RiverNet.BED_DEPTH_K / RiverCarve.BANK_K
@@ -41,6 +42,16 @@ const OUTLET_NEAR_M := 24.0
 const OUTLET_FOAM_DROP_M := 2.0
 ## Озеро выше реки меньше чем на столько — стены нет, быстрина не нужна, м.
 const OUTLET_MIN_M := 0.02
+## Воронка у истока (funnel): гладь озера поднимается от края быстрины и реки под ней не круче этого (положе бортов
+## русла 1:2 — вода упирается в землю обычным берегом); дальше FUNNEL_FULL_M от быстрины сходит на нет.
+const FUNNEL_SLOPE := 0.3
+const FUNNEL_FULL_M := 24.0
+## Воронке (и переходу «река ↔ озеро») нужна река не дальше этого от края глади, м.
+const FUNNEL_REACH_M := 40.0
+## Переход вида «река ↔ озеро» вдоль русла и поперёк от края реки, м.
+const LAKE_FADE_M := 14.0
+## Пена, входящая в слияние, гаснет вверх по второй реке за столько, м.
+const FOAM_BACK_M := 25.0
 ## Пена (этап 7.3 Г1), 0…1 на концах кусков. На водопаде — FOAM_FALLS + FOAM_FALLS_K · уклон, на порогах —
 ## FOAM_RAPIDS + FOAM_RAPIDS_K · уклон (уклон — падение уровня на метр, по участку), не выше FOAM_*_MAX.
 ## Под водопадом и порогами — пятно: пена конца ряда гаснет вниз по течению за FOOT_*_M метров как
@@ -107,12 +118,13 @@ func build(rn: RiverNet, rc: RiverCarve, world_size: float, sea_level: float, se
 	var pf : PackedFloat32Array = foot[0]
 	var node_foot : PackedFloat32Array = foot[1]
 	var raised := _outlets(rn, order, floor_, lakes)
+	var sh := _mouth_share(rn, rc, sea_end)
 	for e in ne:
 		var s := rn.edge_src[e]
 		var d := rn.edge_dst[e]
 		var fl := minf(floor_[s], floor_[d])
 		if raised.has(e):
-			reach = maxf(reach, _raised_edge(rn, e, fl, pf, raised[e]))
+			reach = maxf(reach, _raised_edge(rn, e, fl, pf, sh, raised[e]))
 			continue
 		for q in RiverNet.CURVE_PARTS:
 			var f0 := rn.curve_frac[e * per + q]
@@ -125,7 +137,7 @@ func build(rn: RiverNet, rc: RiverCarve, world_size: float, sea_level: float, se
 			var a := _water(z0, w0, fl)
 			var b := _water(z1, w1, fl)
 			piece.append_array([rn.curve[o], rn.curve[o + 1], rn.curve[o + 2], rn.curve[o + 3], a.x, b.x, a.y, b.y,
-					pf[e * per + q], pf[e * per + q + 1]])
+					pf[e * per + q], pf[e * per + q + 1], sh[e * per + q], sh[e * per + q + 1]])
 			chain.append(rn.edge_chain[e])
 			kind.append(rn.edge_kind[e])
 			casc.append(cascade.of_edge[e])
@@ -140,7 +152,8 @@ func build(rn: RiverNet, rc: RiverCarve, world_size: float, sea_level: float, se
 		var nf := d * 3
 		piece.append_array([rc.tail_data[o + 1], rc.tail_data[o + 2], rc.tail_data[o + 3], rc.tail_data[o + 4],
 				a.x, a.x, a.y, a.y, _fade(node_foot[nf], node_foot[nf + 1], node_foot[nf + 2]),
-				_fade(node_foot[nf], node_foot[nf + 1] + tl, node_foot[nf + 2])])
+				_fade(node_foot[nf], node_foot[nf + 1] + tl, node_foot[nf + 2]),
+				0.0 if sea_end[d] == 1 else maxf(0.0, 1.0 - tl / LAKE_FADE_M), 0.0 if sea_end[d] == 1 else 1.0])
 		chain.append(rn.edge_chain[e])
 		kind.append(KIND_TAIL)
 		casc.append(0)
@@ -157,7 +170,36 @@ func build(rn: RiverNet, rc: RiverCarve, world_size: float, sea_level: float, se
 	build_time = (Time.get_ticks_usec() - t0) / 1e6
 
 
-## Подъём глади у озёр: участок → [уровень через каждый метр пути (−INF — своя вода), пена, быстрина 0/1].
+## Доля озера по точкам кривых (как пена, CURVE_PARTS + 1 на участок): у устья в озеро — от 1 на конце продлённого
+## устья (или в самом устье) до 0 за LAKE_FADE_M вверх по реке.
+func _mouth_share(rn: RiverNet, rc: RiverCarve, sea_end: PackedByteArray) -> PackedFloat32Array:
+	var per := RiverNet.CURVE_PARTS + 1
+	var sh := PackedFloat32Array()
+	sh.resize(rn.edge_count() * per)
+	var tail := {}   # узел устья → длина продлённого устья, м
+	for t in rc.tails:
+		var o := t * RiverCarve.TAIL_F
+		tail[rn.edge_dst[int(rc.tail_data[o])]] = Vector2(rc.tail_data[o + 3] - rc.tail_data[o + 1],
+				rc.tail_data[o + 4] - rc.tail_data[o + 2]).length()
+	for e in rn.edge_count():
+		var d := rn.edge_dst[e]
+		if rn.down[d] >= 0 or sea_end[d] == 1:
+			continue
+		var dist : float = tail.get(d, 0.0)
+		sh[e * per + per - 1] = maxf(0.0, 1.0 - dist / LAKE_FADE_M)
+		for q in range(RiverNet.CURVE_PARTS - 1, -1, -1):
+			dist += _part_len(rn, e, q)
+			sh[e * per + q] = maxf(0.0, 1.0 - dist / LAKE_FADE_M)
+	return sh
+
+
+## Длина куска q кривой участка e, м.
+static func _part_len(rn: RiverNet, e: int, q: int) -> float:
+	var o := (e * (RiverNet.CURVE_PARTS + 1) + q) * 2
+	return Vector2(rn.curve[o + 2] - rn.curve[o], rn.curve[o + 3] - rn.curve[o + 1]).length()
+
+
+## Подъём глади у озёр: участок → [уровень через каждый метр пути (−INF — своя вода), пена, быстрина 0/1, доля озера].
 ## По участкам вниз по течению; быстрина и пена под ней переходят на следующие участки через узел.
 func _outlets(rn: RiverNet, order: PackedInt32Array, floor_: PackedFloat64Array, lakes: LakeMap) -> Dictionary:
 	var out := {}
@@ -225,10 +267,13 @@ func _outlets(rn: RiverNet, order: PackedInt32Array, floor_: PackedFloat64Array,
 		foam.resize(cnt)
 		var ramp := PackedByteArray()
 		ramp.resize(cnt)
+		var share := PackedFloat64Array()
+		share.resize(cnt)
 		var any := false
 		for i in cnt:
 			if lake[i] > -INF:
 				up[i] = lake[i]
+				share[i] = 1.0
 				st = [0.0, lake[i] - own[i]]
 				any = true
 				continue
@@ -237,6 +282,7 @@ func _outlets(rn: RiverNet, order: PackedInt32Array, floor_: PackedFloat64Array,
 			any = true
 			if i > 0:   # шаг пути ~1 м; начало участка — тот же узел
 				st[0] += 1.0
+			share[i] = maxf(0.0, 1.0 - st[0] / LAKE_FADE_M)
 			var drop : float = st[1]
 			var amp := minf(drop / OUTLET_FOAM_DROP_M, 1.0)
 			var peak := minf(FOAM_RAPIDS + FOAM_RAPIDS_K * OUTLET_SLOPE, FOAM_RAPIDS_MAX) * amp
@@ -251,12 +297,12 @@ func _outlets(rn: RiverNet, order: PackedInt32Array, floor_: PackedFloat64Array,
 				foam[i] = peak
 				continue
 			var fo := _fade(peak, st[0] - drop / OUTLET_SLOPE, FOOT_RAPIDS_M * amp)
-			if fo <= 0.0:
+			if fo <= 0.0 and share[i] <= 0.0:
 				st = []
 				continue
 			foam[i] = fo
 		if any:
-			out[e] = [up, foam, ramp]
+			out[e] = [up, foam, ramp, share]
 		if not st.is_empty():
 			var old : Array = carry.get(d, [])
 			if old.is_empty() or st[1] - OUTLET_SLOPE * st[0] > old[1] - OUTLET_SLOPE * old[0]:
@@ -297,10 +343,12 @@ func _near_lake(rn: RiverNet, e: int, lakes: LakeMap) -> bool:
 
 ## Куски участка с поднятой гладью (_outlets): где вода своя — куски кривой как обычно, где поднята — по метру
 ## уровней, слитые в прямые. Возвращает наибольшую полуширину.
-func _raised_edge(rn: RiverNet, e: int, fl: float, pf: PackedFloat32Array, r: Array) -> float:
+func _raised_edge(rn: RiverNet, e: int, fl: float, pf: PackedFloat32Array, sh: PackedFloat32Array,
+		r: Array) -> float:
 	var up : PackedFloat64Array = r[0]
 	var foam : PackedFloat64Array = r[1]
 	var ramp : PackedByteArray = r[2]
+	var share : PackedFloat64Array = r[3]
 	var per := RiverNet.CURVE_PARTS + 1
 	var s := rn.edge_src[e]
 	var d := rn.edge_dst[e]
@@ -328,10 +376,12 @@ func _raised_edge(rn: RiverNet, e: int, fl: float, pf: PackedFloat32Array, r: Ar
 				if st != 0 and lift > v.x:
 					v = Vector2(lift, v.y + (lift - v.x) / RiverCarve.BANK_K)
 				reach = maxf(reach, v.y)
-				ends.append([a.lerp(b, t), v, 0.0 if st == 1 else maxf(lerpf(pf[e * per + q], pf[e * per + q + 1], t), foam[base + i])])
+				ends.append([a.lerp(b, t), v, 0.0 if st == 1 else maxf(lerpf(pf[e * per + q], pf[e * per + q + 1], t), foam[base + i]),
+						1.0 if st == 1 else maxf(lerpf(sh[e * per + q], sh[e * per + q + 1], t), share[base + i])])
 			var e0 : Array = ends[0]
 			var e1 : Array = ends[1]
-			piece.append_array([e0[0].x, e0[0].y, e1[0].x, e1[0].y, e0[1].x, e1[1].x, e0[1].y, e1[1].y, e0[2], e1[2]])
+			piece.append_array([e0[0].x, e0[0].y, e1[0].x, e1[0].y, e0[1].x, e1[1].x, e0[1].y, e1[1].y, e0[2], e1[2],
+					e0[3], e1[3]])
 			chain.append(rn.edge_chain[e])
 			kind.append(KIND_OUTLET if st == 2 else KIND_LAKE_LEVEL if st == 1 else rn.edge_kind[e])
 			casc.append(cascade.of_edge[e] if st == 0 else 0)
@@ -400,6 +450,17 @@ func _foam(rn: RiverNet, order: PackedInt32Array) -> Array:
 			nf[d * 3] = peak
 			nf[d * 3 + 1] = dist
 			nf[d * 3 + 2] = foot_m
+	# слияние: пена одной реки гаснет вверх по другой, а не обрывается на стыке
+	for e in ne:
+		var d := rn.edge_dst[e]
+		var v := _fade(nf[d * 3], nf[d * 3 + 1], nf[d * 3 + 2])
+		if v <= 0.0:
+			continue
+		var back := 0.0
+		for q in range(RiverNet.CURVE_PARTS, -1, -1):
+			if q < RiverNet.CURVE_PARTS:
+				back += _part_len(rn, e, q)
+			pf[e * per + q] = maxf(pf[e * per + q], _fade(v, back, FOAM_BACK_M))
 	return [pf, nf]
 
 
@@ -516,9 +577,9 @@ func memory_bytes() -> int:
 
 ## Вода реки в точке (x, y): [уровень, м; «внутри глади», м (полуширина глади − расстояние, > 0 — в воде);
 ## течение x, y (единичное, вниз по реке); уклон глади (падение на метр); вид (RiverNet.KIND_*, KIND_TAIL, KIND_OUTLET);
-## пена 0…1; у водопадов — уровень самой низкой из рек, чьё русло здесь, м (RiverCascade.shallow), иначе INF].
-## Пусто — рек рядом нет.
-func water_at(x: float, y: float) -> PackedFloat32Array:
+## пена 0…1; у водопадов — уровень самой низкой из рек, чьё русло здесь, м (RiverCascade.shallow), иначе INF;
+## доля озера 0…1; у ближайшей к воде реки — расстояние до края глади её быстрины у озера, м (INF — нет)]. Пусто — рек рядом нет (ближе reach м от края глади).
+func water_at(x: float, y: float, reach: float = MARGIN_M) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
 	if count == 0:
 		return out
@@ -560,12 +621,18 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 	dmin.fill(INF)
 	var near := PackedInt32Array()
 	near.resize(k)
+	var outlet := PackedFloat64Array()
+	outlet.resize(k)
+	outlet.fill(INF)
 	for j in nc:
 		if dc[j] < dmin[cc[j]]:
 			dmin[cc[j]] = dc[j]
 			near[cc[j]] = j
-	# по цепочке: вес, уровень, полуширина, течение x, y, уклон, пена, каскад
-	const A := 8
+		if kind[cell_items[a + j]] == KIND_OUTLET:
+			var po := cell_items[a + j] * F
+			outlet[cc[j]] = minf(outlet[cc[j]], dc[j] - lerpf(piece[po + 6], piece[po + 7], tc[j]))
+	# по цепочке: вес, уровень, полуширина, течение x, y, уклон, пена, каскад, доля озера
+	const A := 9
 	var low := INF   # уровень самой низкой реки с водопадом (RiverCascade.shallow)
 	var acc := PackedFloat64Array()
 	acc.resize(k * A)
@@ -589,6 +656,7 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 		acc[kk * A + 1] += w * lerpf(piece[o + 4], piece[o + 5], t)
 		acc[kk * A + 2] += w * lerpf(piece[o + 6], piece[o + 7], t)
 		acc[kk * A + 6] += w * lerpf(piece[o + 8], piece[o + 9], t)
+		acc[kk * A + 8] += w * lerpf(piece[o + 10], piece[o + 11], t)
 		acc[kk * A + 7] = maxf(acc[kk * A + 7], casc[cell_items[a + j]])
 		if len_m > 0.0:
 			acc[kk * A + 3] += w * dx / len_m
@@ -603,6 +671,7 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 	var fy := 0.0
 	var sl := 0.0
 	var fo := 0.0
+	var la := 0.0
 	var pool := false
 	for kk in k:
 		var ws := acc[kk * A]
@@ -623,7 +692,8 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 			fy += ins * acc[kk * A + 4] / ws
 			sl += ins * acc[kk * A + 5] / ws
 			fo += ins * acc[kk * A + 6] / ws
-	if best_in < -MARGIN_M:
+			la += ins * acc[kk * A + 8] / ws
+	if best_in < -reach:
 		return out
 	if sw <= 0.0:
 		var ws := acc[best * A]
@@ -633,8 +703,9 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 		fy = acc[best * A + 4] / ws
 		sl = acc[best * A + 5] / ws
 		fo = acc[best * A + 6] / ws
+		la = acc[best * A + 8] / ws
 	var fl := sqrt(fx * fx + fy * fy)
-	out.resize(8)
+	out.resize(10)
 	out[0] = lv / sw
 	out[1] = best_in
 	out[2] = fx / fl if fl > 0.0 else 0.0
@@ -643,7 +714,18 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 	out[5] = KIND_TAIL if pool else int(kind[cell_items[a + near[best]]])
 	out[6] = fo / sw
 	out[7] = low
+	out[8] = la / sw
+	out[9] = outlet[best]
 	return out
+
+
+## Уровень озера level с учётом воронки у истока; r — ответ water_at (…, FUNNEL_REACH_M): не выше, чем гладь вытекающей
+## реки в ближайшем её месте + FUNNEL_SLOPE · расстояние от края. Только у рек с быстриной рядом (дальше FUNNEL_FULL_M
+## от неё — плавно без воронки: + метр уровня на метр расстояния).
+static func funnel(r: PackedFloat32Array, level: float) -> float:
+	if r.is_empty() or r[9] == INF:
+		return level
+	return minf(level, r[0] + FUNNEL_SLOPE * maxf(-r[1], 0.0) + maxf(r[9] - FUNNEL_FULL_M, 0.0))
 
 
 ## Ступени водопада (RiverCascade) в накопленных по цепочке числах acc с места o: уровень, полуширина, уклон, пена.

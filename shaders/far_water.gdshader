@@ -1,7 +1,7 @@
 shader_type spatial;
 // Дальняя гладь рек и озёр (этап 7.3, шаг В2): та же сетка, что у дальних колец (far_ring.gdshader, куски одного
 // меша на уровень), но вершина стоит на уровне воды из текстуры w_tex (gpu_terrain.gd, вход «сетка»:
-// r — уровень или NO_WATER, g, b — течение x, z, a — вид + 8 · пена в сотых + уклон в дробной части). Цвет, прозрачность и рябь — общие
+// r — уровень или NO_WATER, g, b — течение x, z, a — вид + 8 · доля озера в 15-х + 128 · пена в сотых + уклон в дробной части). Цвет, прозрачность и рябь — общие
 // с ближней водой (fresh_water.gdshaderinc).
 //  * Узел без уровня (рядом нет ни реки, ни озера) опускается под землю, а пиксели, где доля таких узлов
 //    больше половины, отбрасываются. Где уровень ниже земли (берег, юбка у обрыва) — гладь уходит под рельеф,
@@ -45,7 +45,8 @@ varying vec3 world_pos;
 varying vec2 gen_xz;
 varying float water_y;   // уровень воды (без опускания) — для маски моря
 varying float has;       // 1 — у узла есть уровень
-varying vec4 flow;       // x, z — течение, z — уклон, w — вид
+varying vec3 flow;       // x, z — течение, z — уклон
+varying vec2 look;       // доли: струи, озеро
 varying float surf_sink; // насколько опущена гладь, м
 varying float foam;      // пена 0…1 (шаг Г1)
 
@@ -108,9 +109,9 @@ void vertex() {
 	water_y = lev;
 	has = ok ? 1.0 : 0.0;
 	float ip = floor(wv.a);
-	float kind = mod(ip, 8.0);
-	flow = vec4(wv.g, wv.b, wv.a - ip, kind);
-	foam = floor(ip / 8.0 + 0.01) * 0.01;
+	flow = vec3(wv.g, wv.b, wv.a - ip);
+	look = fw_kind(mod(ip, 128.0), flow.z);
+	foam = floor(ip / 128.0 + 0.001) * 0.01;
 }
 
 void fragment() {
@@ -126,7 +127,7 @@ void fragment() {
 	vec3 n;
 	float a;
 	float fk;
-	fw_shade(gen_xz, flow, foam, VERTEX, SCREEN_UV, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, VIEW_MATRIX, TIME, surf_sink,
+	fw_shade(gen_xz, flow, look, foam, VERTEX, SCREEN_UV, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, VIEW_MATRIX, TIME, surf_sink,
 			col, a, n, fk);
 	ALBEDO = col;
 	NORMAL = n;
