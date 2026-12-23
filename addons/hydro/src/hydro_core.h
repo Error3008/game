@@ -15,6 +15,7 @@ struct Params {
 	double inland_sea_min_km2 = 10.0;
 	double plain_cut_m = 1.0;
 	double mount_keep_m = 40.0;
+	double mount_cut_m = 8.0;
 	double mount_depth_k = 0.1;
 	double mount_height_m = 500.0;
 	int mount_radius_cells = 16;
@@ -317,8 +318,32 @@ void build(int n, double step_m, const double *h, const Params &pr, const Out &o
 		bool is_mount = mount[l] == 1 && lk_s[l] >= pr.mount_lake_min_m;
 		double depth = lk_s[l] - lk_min[l];
 		bool keep = is_mount ? depth > pr.mount_keep_m : depth > pr.plain_cut_m;
-		level[l] = keep ? lk_s[l] : lk_min[l];
+		if (keep) {
+			level[l] = lk_s[l];
+		} else {
+			level[l] = is_mount ? gmax(lk_min[l], lk_s[l] - pr.mount_cut_m) : lk_min[l];
+		}
 		cap[l] = is_mount ? pr.mount_depth_k * std::sqrt((double)lk_cells[l] * cell_m2) : INF;
+	}
+	// Вниз по стоку уровни не растут: яма не ниже озёр на своём пути к морю (порядок заливки — от моря вверх,
+	// в каждую яму она входит через одну клетку).
+	{
+		std::vector<double> below(nn);
+		std::vector<uint8_t> seen(nl, 0);
+		for (int64_t j = 0; j < nn; j++) {
+			int32_t c = order[j];
+			int32_t p = parent[c];
+			double b = p >= 0 ? below[p] : -INF;
+			int32_t l = lab[c];
+			if (l > 0) {
+				if (seen[l] == 0) {
+					seen[l] = 1;
+					level[l] = gmax(level[l], b);
+				}
+				b = level[l];
+			}
+			below[c] = b;
+		}
 	}
 	t1 = now();
 	t.lakes = t1 - t0;

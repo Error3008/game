@@ -2,7 +2,7 @@ extends RefCounted
 ## Дальний вид (этап 6.2): кольца на видеокарте — по одной сетке на уровень — и деревья-пластинки на них.
 ## До шага 7 даль была плитками на процессоре (far_terrain.gd, удалён).
 ## Уровни: 0 — клетка 2 м, ±512 м; 1 — 8 м, ±2048 м; 2 — 32 м, ±10240 м.
-## Высота, полог и цвета уровня — в трёх текстурах (по кругу: узел сетки с глобальным номером клетки gc
+## Высота, полог, цвета уровня и гладь рек и озёр — в пяти текстурах (по кругу: узел сетки с глобальным номером клетки gc
 ## лежит в текселе gc mod tex_size), их заполняет видеокарта (gpu_terrain.gd, вход «сетка») на главном
 ## устройстве отрисовки; при сдвиге считаются только новые узлы (полоса на краю), остальные остаются.
 ## Сетка уровня — куски одного меша, сдвигаются вместе с центром; вершина читает свой узел из текстуры
@@ -12,6 +12,8 @@ extends RefCounted
 ## Уровень покрупнее внутри квадрата помельче не рисуется (вершины стянуты, пиксели отброшены), кроме
 ## полосы в полклетки у края — она закрывает щели в пиксель на стыке.
 ## Уровень 0 под ближними чанками: дырка-круг hole_radius (шейдер) и опускание на sink_m в полосе перекрытия.
+## Гладь рек и озёр вдали (этап 7.3 В2): на каждый кусок сетки — второй с тем же мешем и материалом
+## shaders/far_water.gdshader (вершина — на уровне воды из пятой текстуры), вырезки — те же.
 ## Пластинки деревьев (far_ring_trees.gd) ставит видеокарта по тем же текстурам; их материал, меш
 ## и атлас картинок пород (tree_impostor_baker.gd) — здесь.
 ## Большой расчёт (старт, телепорт) — порциями по budget узлов за кадр; пока хоть один уровень
@@ -19,6 +21,7 @@ extends RefCounted
 
 const GpuTerrain := preload("res://scripts/world/gpu_terrain.gd")
 const SHADER := preload("res://shaders/far_ring.gdshader")
+const WATER_SHADER := preload("res://shaders/far_water.gdshader")
 const FarRingTrees := preload("res://scripts/world/far_ring_trees.gd")
 const TREE_SHADER := preload("res://shaders/tree_card.gdshader")
 const FarTrees := preload("res://scripts/world/far_trees.gd")
@@ -29,11 +32,17 @@ const SIDE : Array[int] = [512, 512, 640]        # клеток по сторо�
 const BLOCKS : Array[int] = [8, 8, 10]           # кусков по стороне
 const SNAP_M : Array[float] = [8.0, 32.0, 32.0]  # центр — по этой сетке, м
 const MORPH : Array[int] = [16, 16, 0]           # полоса перехода к уровню покрупнее, клеток
+## Маска ближних чанков для дальней глади: клеток по стороне (больше круга загрузки с запасом выгрузки).
+const NEAR_MASK := 32
 
 var world : Node3D
 var sampler : TerrainSampler
 var hole_radius : float = 0.0
 var sink_m : float = 1.0
+## Дальняя гладь уровня 0: ближе water_sink_from_m (м от игрока; ближние чанки с запасом выгрузки) — на настоящем
+## уровне, вровень с ближней; опускание на sink_m набирается к water_sink_from_m + WATER_SINK_RAMP_M.
+var water_sink_from_m : float = 0.0
+const WATER_SINK_RAMP_M := 100.0
 var canopy_fade_start : float = 0.0
 var canopy_fade_end : float = 0.0
 var budget : int = 16384                         # узлов на расчёт за кадр
@@ -60,8 +69,10 @@ class Level:
 	var blocks : int
 	var tex_size : int
 	var material : ShaderMaterial
+	var water_material : ShaderMaterial   # гладь рек и озёр (far_water.gdshader, этап 7.3 В2)
 	var node : Node3D
 	var parts : Array[MeshInstance3D] = []
+	var water_parts : Array[MeshInstance3D] = []
 	var tex_rids : Array[RID] = []
 	var textures : Array[Texture2DRD] = []
 	var has_center : bool = false
@@ -107,6 +118,14 @@ var _card_mesh : Mesh = null
 var _baker : RefCounted = null          # съёмка атласа картинок пород (tree_impostor_baker.gd)
 var _atlas_set : bool = false           # атлас отдан материалу
 var _carve_bytes := PackedByteArray()   # прорез русел для видеокарты (river_carve.gd gpu_bytes)
+var _water_bytes := PackedByteArray()   # вода рек (river_water.gd gpu_bytes)
+var _lake_bytes := PackedByteArray()    # озёра (lake_map.gd gpu_bytes)
+var _sea_tex : ImageTexture = null      # маска моря для глади (там воду рисует океан)
+var _near_img : Image = null            # ближние чанки в сцене (там гладь своя): по байту на чанк
+var _near_tex : ImageTexture = null
+var _near_version : int = -1
+var _near_at := Vector2i(1 << 30, 0)   # угол маски (номер чанка)
+var _near_chunk_m : float = 16.0
 
 
 ## Материалы, меши, затем шейдер и текстуры — в потоке отрисовки.
@@ -136,6 +155,20 @@ func setup() -> void:
 			m.set_shader_parameter("outer_tex_size", SIDE[i + 1] + 3)
 			m.set_shader_parameter("outer_cell_m", CELLS[i + 1])
 		lv.material = m
+		var wm := ShaderMaterial.new()
+		wm.shader = WATER_SHADER
+		wm.set_shader_parameter("tex_size", lv.tex_size)
+		wm.set_shader_parameter("cell_m", lv.cell)
+		wm.set_shader_parameter("sink_m", sink_m if i == 0 else 0.0)
+		wm.set_shader_parameter("bed_sink_m", sink_m if i == 0 else 0.0)   # земля под ним опущена так же
+		wm.set_shader_parameter("sink_from", water_sink_from_m if i == 0 else 0.0)
+		wm.set_shader_parameter("sink_to", water_sink_from_m + WATER_SINK_RAMP_M if i == 0 else 0.0)
+		wm.set_shader_parameter("hole_radius", hole_radius if i == 0 else 0.0)
+		wm.set_shader_parameter("morph_band", MORPH[i])
+		if i + 1 < CELLS.size():
+			wm.set_shader_parameter("outer_tex_size", SIDE[i + 1] + 3)
+			wm.set_shader_parameter("outer_cell_m", CELLS[i + 1])
+		lv.water_material = wm
 		# Сетка — blocks × blocks одинаковых кусков (один меш): невидимые камере отсекаются, а куски
 		# целиком под уровнем помельче прячутся (_update_parts).
 		@warning_ignore("integer_division")
@@ -159,6 +192,13 @@ func setup() -> void:
 				b.position = Vector3(bx * side, 0.0, bz * side)
 				lv.node.add_child(b)
 				lv.parts.append(b)
+				var w := MeshInstance3D.new()
+				w.mesh = plane
+				w.material_override = wm
+				w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				w.position = b.position
+				lv.node.add_child(w)
+				lv.water_parts.append(w)
 		_root.add_child(lv.node)
 		_levels.append(lv)
 	if trees_enabled:
@@ -208,9 +248,12 @@ func _rt_setup() -> void:
 		_error = err
 		return
 	_gt.set_carve(_carve_bytes)
+	_gt.set_water(_water_bytes, _lake_bytes)
+	# e — граница в пикселе (температура, крутизна); w — гладь рек и озёр (этап 7.3 В)
 	var formats : Array[int] = [RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT,
 			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM, RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM,
-			RenderingDevice.DATA_FORMAT_R32G32_SFLOAT]   # последняя — граница в пикселе (температура, крутизна)
+			RenderingDevice.DATA_FORMAT_R32G32_SFLOAT, RenderingDevice.DATA_FORMAT_R32G32B32A32_SFLOAT,
+			RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT]
 	for lv in _levels:
 		for f in formats:
 			var tf := RDTextureFormat.new()
@@ -223,19 +266,74 @@ func _rt_setup() -> void:
 	_gpu_ok = true
 
 
-## Прорез русел (river_carve.gd; null — без прореза): буфер видеокарте (в потоке отрисовки, по порядку
-## с расчётами) и всё посчитанное — заново.
-func set_carve(rc: RefCounted) -> void:
+## Прорез русел (river_carve.gd; null — без прореза) и вода рек и озёр (river_water.gd, lake_map.gd; null — без воды):
+## буферы видеокарте (в потоке отрисовки, по порядку с расчётами) и всё посчитанное — заново.
+func set_carve(rc: RefCounted, rw: RefCounted = null, lm: RefCounted = null) -> void:
 	_carve_bytes = rc.call("gpu_bytes") if rc != null else PackedByteArray()
+	_water_bytes = rw.call("gpu_bytes") if rw != null else PackedByteArray()
+	_lake_bytes = lm.call("gpu_bytes") if lm != null else PackedByteArray()
 	RenderingServer.call_on_render_thread(_rt_set_carve)
 	for lv in _levels:
 		lv.known = Rect2i()
 		lv.row = 0
 
 
+## Маска моря (world_water.gd sea_mask; шаг сетки, м) и уровень моря: там воду рисует океан, а не гладь.
+func set_sea(mask: Image, step: float, sea_level: float) -> void:
+	_sea_tex = ImageTexture.create_from_image(mask) if mask != null else null
+	for lv in _levels:
+		var wm := lv.water_material
+		wm.set_shader_parameter("sea_mask", _sea_tex)
+		wm.set_shader_parameter("sea_mask_span_m", step * mask.get_width() if mask != null else 64000.0)
+		wm.set_shader_parameter("sea_level", sea_level)
+
+
+## Ближние чанки в сцене (номера чанков; chunk_m — сторона чанка, м; version — меняется при каждом изменении
+## набора): там дальняя гладь не рисуется. Маска — NEAR_MASK² вокруг center; чанки вне неё не учитываются.
+func set_near_chunks(chunks: Array, center: Vector2i, chunk_m: float, version: int) -> void:
+	var origin := _near_origin(center)
+	_near_version = version
+	_near_at = origin
+	if _near_img == null:
+		_near_img = Image.create_empty(NEAR_MASK, NEAR_MASK, false, Image.FORMAT_R8)
+	_near_img.fill(Color(0, 0, 0))
+	for c: Vector2i in chunks:
+		var m := c - origin
+		if m.x >= 0 and m.y >= 0 and m.x < NEAR_MASK and m.y < NEAR_MASK:
+			_near_img.set_pixel(m.x, m.y, Color(1, 0, 0))
+	if _near_tex == null:
+		_near_tex = ImageTexture.create_from_image(_near_img)
+	else:
+		_near_tex.update(_near_img)
+	_near_chunk_m = chunk_m
+	for lv in _levels:
+		apply_near_mask(lv.water_material)
+
+
+## Маска ближних чанков — в материал глади (дальней или ближней: fresh_water.gdshaderinc).
+func apply_near_mask(wm: ShaderMaterial) -> void:
+	if _near_tex == null:
+		return
+	wm.set_shader_parameter("near_mask", _near_tex)
+	wm.set_shader_parameter("near_mask_origin", _near_at)
+	wm.set_shader_parameter("near_mask_size", NEAR_MASK)
+	wm.set_shader_parameter("chunk_m", _near_chunk_m)
+
+
+## Нужно ли заново собрать маску ближних чанков (набор изменился или сдвинулся центр).
+func near_mask_stale(center: Vector2i, version: int) -> bool:
+	return _levels.size() > 0 and (version != _near_version or _near_origin(center) != _near_at)
+
+
+func _near_origin(center: Vector2i) -> Vector2i:
+	@warning_ignore("integer_division")
+	return center - Vector2i.ONE * (NEAR_MASK / 2)
+
+
 func _rt_set_carve() -> void:
 	if _gt != null and _gpu_ok:
 		_gt.set_carve(_carve_bytes)
+		_gt.set_water(_water_bytes, _lake_bytes)
 
 
 ## Позиция игрока: локальные координаты мира (центры сеток) и мировые (дырка, исчезание полога).
@@ -247,12 +345,15 @@ func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 		var m := lv.material
 		m.set_shader_parameter("hole_center", player_global)
 		m.set_shader_parameter("world_offset", wo)
+		lv.water_material.set_shader_parameter("hole_center", player_global)
+		lv.water_material.set_shader_parameter("world_offset", wo)
 		m.set_shader_parameter("canopy_fade_start", canopy_fade_start)
 		m.set_shader_parameter("canopy_fade_end", canopy_fade_end)
 		# Где стоят пластинки деревьев, лес на земле не красим (цвет полога возвращается за их дальним краем).
 		m.set_shader_parameter("tint_from", trees_far_m - trees_fade_m if _tree_material != null else 0.0)
 		m.set_shader_parameter("tint_full", trees_far_m if _tree_material != null else 0.0)
 	_levels[0].material.set_shader_parameter("hole_radius", hole_radius)
+	_levels[0].water_material.set_shader_parameter("hole_radius", hole_radius)
 	if _tree_material != null:
 		var tm := _tree_material
 		tm.set_shader_parameter("near_start", trees_near_m - trees_overlap_m - 30.0)
@@ -278,6 +379,7 @@ func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 		lv.node.position = Vector3(lv.origin.x * lv.cell, 0.0, lv.origin.y * lv.cell)
 		var r := lv.square()
 		lv.material.set_shader_parameter("ring_cells", Vector4i(r.position.x, r.position.y, r.end.x, r.end.y))
+		lv.water_material.set_shader_parameter("ring_cells", Vector4i(r.position.x, r.position.y, r.end.x, r.end.y))
 		_retarget(lv, Rect2i(lv.origin - Vector2i.ONE, Vector2i.ONE * lv.tex_size))
 		moved = true
 	_update_holes(wo, moved)
@@ -300,11 +402,14 @@ func _update_holes(wo: Vector3, moved: bool) -> void:
 		var col := Rect2i(lo + Vector2i.ONE, hi - lo - Vector2i(2, 2))
 		if col != lv.collapse:
 			lv.collapse = col
-			lv.material.set_shader_parameter("collapse_cells", Vector4i(col.position.x, col.position.y,
-					col.end.x, col.end.y))
+			var cc := Vector4i(col.position.x, col.position.y, col.end.x, col.end.y)
+			lv.material.set_shader_parameter("collapse_cells", cc)
+			lv.water_material.set_shader_parameter("collapse_cells", cc)
 		var a := (Vector2(lo) + Vector2(0.5, 0.5)) * lv.cell
 		var b := (Vector2(hi) - Vector2(0.5, 0.5)) * lv.cell
-		lv.material.set_shader_parameter("hole_rect", Vector4(a.x + wo.x, a.y + wo.z, b.x + wo.x, b.y + wo.z))
+		var hr := Vector4(a.x + wo.x, a.y + wo.z, b.x + wo.x, b.y + wo.z)
+		lv.material.set_shader_parameter("hole_rect", hr)
+		lv.water_material.set_shader_parameter("hole_rect", hr)
 	if moved:
 		for lv in _levels:
 			_update_parts(lv)
@@ -329,6 +434,7 @@ func _update_parts(lv: Level) -> void:
 		var inside := lo.x > lv.collapse.position.x and lo.y > lv.collapse.position.y \
 				and hi.x < lv.collapse.end.x and hi.y < lv.collapse.end.y
 		lv.parts[i].visible = not inside
+		lv.water_parts[i].visible = not inside
 
 
 ## Каждый кадр: отдать текстуры материалам (один раз), посчитать до budget узлов, показать или спрятать.
@@ -408,7 +514,8 @@ func _fill(lv: Level, left: int) -> int:
 	var skip := lv.known.intersection(band) if lv.known.has_area() else Rect2i()
 	_dispatched += work
 	RenderingServer.call_on_render_thread(_gt.grid_dispatch.bind(lv.tex_rids[0], lv.tex_rids[1],
-			lv.tex_rids[2], lv.tex_rids[3], lv.tex_size, lv.cell, band.position, band.size, skip))
+			lv.tex_rids[2], lv.tex_rids[3], lv.tex_rids[4], lv.tex_rids[5], lv.tex_size, lv.cell, band.position, band.size, skip,
+			lv.index > 0))
 	return left - work
 
 
@@ -424,6 +531,18 @@ func _bind() -> void:
 			lv.material.set_shader_parameter(names[t], tex)
 			if i > 0:
 				_levels[i - 1].material.set_shader_parameter(outer_names[t], tex)
+		var wt := Texture2DRD.new()   # гладь (пятая текстура)
+		wt.texture_rd_rid = lv.tex_rids[4]
+		lv.textures.append(wt)
+		var rt := Texture2DRD.new()   # линии рек (шестая текстура)
+		rt.texture_rd_rid = lv.tex_rids[5]
+		lv.textures.append(rt)
+		lv.material.set_shader_parameter("r_tex", rt)
+		lv.material.set_shader_parameter("river_line_on", 1.0 if i > 0 else 0.5)
+		lv.water_material.set_shader_parameter("h_tex", lv.textures[0])
+		lv.water_material.set_shader_parameter("w_tex", wt)
+		if i > 0:
+			_levels[i - 1].water_material.set_shader_parameter("ow_tex", wt)
 	if _cards != null:
 		_cards.bind(_levels.map(func(l: Level) -> Array: return l.tex_rids.slice(0, 3)))   # пластинкам — h, g, c
 	_bound = true

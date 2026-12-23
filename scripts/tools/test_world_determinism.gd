@@ -284,9 +284,11 @@ func _verdict(ok: bool) -> String:
 func _chunk_data(c: Vector2) -> Dictionary:
 	var grid: Dictionary = gen.chunk_builder.grid(c)
 	var objs: Dictionary = gen.object_scatter.scatter(c)
-	# Трава — как в generate_single_chunk: текстура (высота, маска) и травинки.
+	# Трава — как в чанке игры: текстура (высота, маска; под водой рек и озёр — без травы) и травинки.
+	var water: Dictionary = gen.chunk_builder.build_water(c, grid)
 	var terrain: Dictionary = gen.grass_builder.terrain_image(c, objs["grass_obstacles"],
-			grid["heights"], grid["raw_h"], grid["grass_top"], grid["grass_root"], gen.chunk_size + 1)
+			grid["heights"], grid["raw_h"], grid["grass_top"], grid["grass_root"], gen.chunk_size + 1,
+			water["depth"])
 	var blades: PackedFloat32Array = gen.grass_builder.blade_buffer(
 			WorldHash.cell_hash(int(c.x), int(c.y), gen.objects_seed), grid["grass_density"], gen.chunk_size + 1)
 	return {"grid": grid, "objects": objs["objects"], "grass_obstacles": objs["grass_obstacles"],

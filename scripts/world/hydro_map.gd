@@ -5,6 +5,8 @@ extends RefCounted
 ## 1) заливка по приоритету (8 соседей) → озёра 7.0.2;
 ## 2) какие озёра оставить, какие прорезать (решение владельца 7.0.3): равнины — прорезать мельче plain_cut_m,
 ##    горы — оставить глубже mount_keep_m, вода не глубже mount_depth_k·√площади (дно поднимается);
+##    горную яму мельче — прорезать не глубже mount_cut_m, остаток ямы — озеро (решение владельца 2026-12-23);
+##    уровень ямы не ниже озера дальше по стоку, иначе её прорез прошёл бы сквозь то озеро ниже его воды;
 ## 3) поверхность стока S (вода озёр, дно прорезов);
 ## 4) сток (7.0.4): самый крутой спуск, на плоском и в озёрах — дерево заливки к выходу; водосбор, км².
 ## Пока не подключено к миру (шаг 7.0.8 — замер и сверка с пробой).
@@ -18,6 +20,8 @@ var inland_sea_min_km2: float = 10.0
 var plain_cut_m: float = 1.0
 ## Горное озеро оставить, если глубже, м.
 var mount_keep_m: float = 40.0
+## Прорез горной ямы не глубже, м; что глубже — остаётся озером.
+var mount_cut_m: float = 8.0
 ## Глубина воды горного озера не больше этой доли от √площади.
 var mount_depth_k: float = 0.1
 ## Горы: в радиусе mount_radius_cells клеток есть высота от mount_height_m, а уровень озера от mount_lake_min_m.
@@ -125,8 +129,29 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 		var is_mount := mount[l] == 1 and lk_s[l] >= mount_lake_min_m
 		var depth := lk_s[l] - lk_min[l]
 		var keep := depth > mount_keep_m if is_mount else depth > plain_cut_m
-		level[l] = lk_s[l] if keep else lk_min[l]
+		if keep:
+			level[l] = lk_s[l]
+		elif is_mount:
+			level[l] = maxf(lk_min[l], lk_s[l] - mount_cut_m)
+		else:
+			level[l] = lk_min[l]
 		cap[l] = mount_depth_k * sqrt(lk_cells[l] * cell_m2) if is_mount else INF
+	# Вниз по стоку уровни не растут: яма не ниже озёр на своём пути к морю. Порядок заливки — от моря вверх,
+	# в каждую яму она входит через одну клетку, поэтому нижние озёра к этому времени уже посчитаны.
+	var below := PackedFloat64Array()
+	below.resize(nn)
+	var seen := PackedByteArray()
+	seen.resize(nl)
+	for c in order:
+		var p := parent[c]
+		var b := below[p] if p >= 0 else -INF
+		var l := lab[c]
+		if l > 0:
+			if seen[l] == 0:
+				seen[l] = 1
+				level[l] = maxf(level[l], b)
+			b = level[l]
+		below[c] = b
 	times["озёра"] = _lap(t0)
 	t0 = Time.get_ticks_usec()
 	# 3) Поверхность: дно (поднятое), вода, затем прорез выходов вниз по дереву заливки.

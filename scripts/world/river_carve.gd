@@ -4,56 +4,79 @@ extends RefCounted
 ## Правило 7.0.7: дно = уровень воды − (1 + W/50), борта 1:2; врез не глубже нужного в центре и сходит
 ## бортом (иначе на склонах круче 1:2 срезается гора); врез точки — от ближайшего места каждой цепочки
 ## (главный приток продолжает цепочку), по цепочкам — наибольший.
-## Кусок — четверть кривой участка; на его концах: дно, полуширина, врез в центре (по доле длины дуги:
-## узел-начало → середина участка → узел-конец). Читается из нескольких потоков сразу (только чтение).
+## Кусок — часть кривой участка между соседними точками (RiverNet.CURVE_PARTS на участок); на его концах:
+## дно, полуширина, врез в центре (RiverNet.carve_pt). Читается из нескольких потоков сразу (только чтение).
 
 const RiverNet := preload("res://scripts/world/river_net.gd")
+const RiverCascade := preload("res://scripts/world/river_cascade.gd")
 ## Сторона клетки сетки поиска, м.
 const CELL_M := 128.0
 ## Борт 1:2 — на 1 м вверх 2 м вбок.
 const BANK_K := 0.5
 ## Полей на кусок: x0, y0, x1, y1, дно0, дно1, полуширина0, полуширина1, врез0, врез1.
 const F := 10
+## Чисел на цепочку в смеси (_blend).
+const A := 5
+## Дно русла — серая галька (шаг Г): цвет (sRGB) и ширина перехода от края дна внутрь, м
+## (по «внутри русла»: 0 у края — цвет биома, BED_BLEND_M и дальше — только галька).
+const BED_COLOR := Color(0.52, 0.51, 0.49)
+const BED_BLEND_M := 0.5
+## Смесь кусков цепочки у изгибов и слияний (этап 7.3 А, см. _blend), м.
+const BLEND_M := 6.0
 
 ## Кусков (с врезом > 0 хотя бы на одном конце; куски без вреза ничего не режут и не хранятся).
 var count : int = 0
 var piece := PackedFloat32Array()
 ## Цепочка куска (номер её верхнего участка в RiverNet).
 var chain := PackedInt32Array()
+## Ступени водопадов (этап 7.3Е, шаг 6) и каскад куска (0 — нет).
+var cascade : RiverCascade = null
+var casc := PackedInt32Array()
 ## Сетка поиска: grid_n × grid_n клеток по CELL_M; в клетке — куски, чья цепочка может резать в ней.
 ## Кусок ставится в клетки своего прямоугольника, расширенного на досягаемость цепочки (наибольшая
 ## по её кускам: полуширина + врез / BANK_K) — так ближайший кусок цепочки всегда среди найденных.
 var grid_n : int = 0
 var cell_start := PackedInt32Array()
 var cell_items := PackedInt32Array()
+## Устья, не дошедшие до воды озера или моря (берега озёр — по клеткам 64 м): русло продлено прямым
+## куском до ближайшей воды в веере ±TAIL_FAN_DEG от течения (шаг 1 м, до TAIL_MAX_M), с заходом в воду
+## на TAIL_INTO_M; дно — уровень устья − глубина, полуширина — как в устье, врез — до дна по всему куску.
+const TAIL_MAX_M := 300
+const TAIL_FAN_DEG := 60
+const TAIL_FAN_STEP_DEG := 10
+const TAIL_INTO_M := 2.0
+## Сколько устьев продлено; по каждому (для воды рек, этап 7.3 А) — TAIL_F чисел: участок, x1, y1, x2, y2
+## (начало — устье, конец — в воде).
+var tails : int = 0
+const TAIL_F := 5
+var tail_data := PackedFloat64Array()
 ## Наибольший врез в центре, м; время сборки, с.
 var max_cut : float = 0.0
 var build_time : float = 0.0
 
 
-func build(rn: RiverNet, world_size: float) -> void:
+## height(Vector2) -> float — высота рельефа без прореза (TerrainSampler.height_m), для продления устьев;
+## пустая — устья не продлеваются.
+func build(rn: RiverNet, world_size: float, height: Callable = Callable()) -> void:
 	var t0 := Time.get_ticks_usec()
 	var ne := rn.edge_count()
 	var per := RiverNet.CURVE_PARTS + 1
 	piece.clear()
 	chain.clear()
+	casc.clear()
+	cascade = RiverCascade.new()
+	cascade.build(rn, height)
 	var reach_of := {}   # цепочка → досягаемость, м
 	for e in ne:
 		var s := rn.edge_src[e]
 		var d := rn.edge_dst[e]
-		var fm := rn.curve_frac[e * per + 2]
-		var cs := rn.carve[s]
-		var cm := rn.carve_mid[e]
-		var cd := rn.carve[d]
-		if cs <= 0.0 and cm <= 0.0 and cd <= 0.0:
-			continue
 		var ch := rn.edge_chain[e]
 		for q in RiverNet.CURVE_PARTS:
 			var f0 := rn.curve_frac[e * per + q]
 			var f1 := rn.curve_frac[e * per + q + 1]
-			var c0 := _cut_along(cs, cm, cd, fm, f0)
-			var c1 := _cut_along(cs, cm, cd, fm, f1)
-			if c0 <= 0.0 and c1 <= 0.0:
+			var c0 := rn.carve_pt[e * per + q]
+			var c1 := rn.carve_pt[e * per + q + 1]
+			if c0 <= 0.0 and c1 <= 0.0 and cascade.of_edge[e] == 0:
 				continue
 			var o := (e * per + q) * 2
 			var w0 := rn.width[s] * (1.0 - f0) + rn.width[d] * f0
@@ -65,9 +88,17 @@ func build(rn: RiverNet, world_size: float) -> void:
 					z1 - (RiverNet.BED_DEPTH_M + w1 * RiverNet.BED_DEPTH_K),
 					w0 * 0.5, w1 * 0.5, c0, c1])
 			chain.append(ch)
+			casc.append(cascade.of_edge[e])
 			var r := maxf(w0, w1) * 0.5 + maxf(c0, c1) / BANK_K
+			if cascade.of_edge[e] > 0:
+				r += (cascade.step_max[cascade.of_edge[e] - 1] + RiverCascade.BOWL_M) / RiverCascade.WALL_K + RiverCascade.WIDEN_M
 			reach_of[ch] = maxf(float(reach_of.get(ch, 0.0)), r)
 			max_cut = maxf(max_cut, maxf(c0, c1))
+	tails = 0
+	tail_data.clear()
+	if height.is_valid():
+		for e in ne:
+			_tail(rn, e, height, reach_of)
 	count = chain.size()
 	_group_by_chain()
 	# сетка поиска: подсчёт, затем раскладка
@@ -99,6 +130,49 @@ func build(rn: RiverNet, world_size: float) -> void:
 	build_time = (Time.get_ticks_usec() - t0) / 1e6
 
 
+## Продление устья участка e до воды (см. TAIL_MAX_M), если устье на суше.
+func _tail(rn: RiverNet, e: int, height: Callable, reach_of: Dictionary) -> void:
+	var d := rn.edge_dst[e]
+	if rn.down[d] >= 0:
+		return
+	var per := RiverNet.CURVE_PARTS + 1
+	var o := (e * per + RiverNet.CURVE_PARTS) * 2
+	var p1 := Vector2(rn.curve[o], rn.curve[o + 1])
+	var lv := rn.level[d]
+	if float(height.call(p1)) < lv:
+		return
+	var p0 := Vector2(rn.curve[o - 2], rn.curve[o - 1])
+	var dir := (p1 - p0).normalized() if p1 != p0 else Vector2.RIGHT
+	var best := TAIL_MAX_M + 1
+	var best_v := dir
+	for a in range(-TAIL_FAN_DEG, TAIL_FAN_DEG + 1, TAIL_FAN_STEP_DEG):
+		var v := dir.rotated(deg_to_rad(a))
+		for t in range(1, mini(best, TAIL_MAX_M + 1)):
+			if float(height.call(p1 + v * float(t))) < lv:
+				best = t
+				best_v = v
+				break
+	if best > TAIL_MAX_M:
+		return
+	var w := rn.width[d]
+	var bed := lv - (RiverNet.BED_DEPTH_M + w * RiverNet.BED_DEPTH_K)
+	var len_m := float(best) + TAIL_INTO_M
+	var p2 := p1 + best_v * len_m
+	var c := 0.0
+	for t in range(0, ceili(len_m) + 1):
+		c = maxf(c, float(height.call(p1 + best_v * minf(float(t), len_m))) - bed)
+	if c <= 0.0:
+		return
+	piece.append_array([p1.x, p1.y, p2.x, p2.y, bed, bed, w * 0.5, w * 0.5, c, c])
+	var ch := rn.edge_chain[e]
+	chain.append(ch)
+	casc.append(0)
+	reach_of[ch] = maxf(float(reach_of.get(ch, 0.0)), w * 0.5 + c / BANK_K)
+	max_cut = maxf(max_cut, c)
+	tails += 1
+	tail_data.append_array([e, p1.x, p1.y, p2.x, p2.y])
+
+
 ## Куски одной цепочки — подряд (порядок цепочек — по первому появлению): тогда в каждой клетке сетки
 ## поиска куски тоже идут группами по цепочкам — видеокарта ищет ближайший кусок цепочки за один проход.
 func _group_by_chain() -> void:
@@ -112,19 +186,23 @@ func _group_by_chain() -> void:
 	np.resize(piece.size())
 	var nc := PackedInt32Array()
 	nc.resize(count)
+	var ns := PackedInt32Array()
+	ns.resize(count)
 	var k := 0
 	for ch: int in order:
 		for p: int in order[ch]:
 			for f in F:
 				np[k * F + f] = piece[p * F + f]
 			nc[k] = ch
+			ns[k] = casc[p]
 			k += 1
 	piece = np
 	chain = nc
+	casc = ns
 
 
 ## Всё для видеокарты одним буфером (uint): [0] кусков, [1] grid_n, [2..5] — где начинаются cell_start,
-## cell_items, piece (биты float), chain; затем сами массивы. Пусто (count 0) — 8 нулей.
+## cell_items, piece (биты float), цепочка | каскад << 16; [6] — таблица ступеней; затем сами массивы. Пусто (count 0) — 8 нулей.
 func gpu_bytes() -> PackedByteArray:
 	const HEAD := 8
 	var head := PackedInt32Array()
@@ -137,24 +215,30 @@ func gpu_bytes() -> PackedByteArray:
 	head[3] = head[2] + cell_start.size()
 	head[4] = head[3] + cell_items.size()
 	head[5] = head[4] + piece.size()
+	head[6] = head[5] + count
+	var cc := PackedInt32Array()
+	cc.resize(count)
+	for p in count:
+		cc[p] = chain[p] | (casc[p] << 16)
 	var out := head.to_byte_array()
 	out.append_array(cell_start.to_byte_array())
 	out.append_array(cell_items.to_byte_array())
 	out.append_array(piece.to_byte_array())
-	out.append_array(chain.to_byte_array())
+	out.append_array(cc.to_byte_array())
+	out.append_array(cascade.table.to_byte_array())
 	return out
 
 
-## Врез в центре по доле длины дуги f: узел-начало (0) → середина (fm) → узел-конец (1).
-static func _cut_along(cs: float, cm: float, cd: float, fm: float, f: float) -> float:
-	if f <= fm:
-		return lerpf(cs, cm, f / maxf(fm, 1e-6))
-	return lerpf(cm, cd, (f - fm) / maxf(1.0 - fm, 1e-6))
+## Цвет земли с галькой дна: inside — «внутри русла», м (cut_at().y, cut_grid).
+static func bed_mix(c: Color, inside: float) -> Color:
+	if inside <= 0.0:
+		return c
+	return c.lerp(BED_COLOR, minf(inside / BED_BLEND_M, 1.0))
 
 
 ## Байт в памяти (массивы данных).
 func memory_bytes() -> int:
-	return piece.size() * 4 + chain.size() * 4 + cell_start.size() * 4 + cell_items.size() * 4
+	return piece.size() * 4 + chain.size() * 8 + cell_start.size() * 4 + cell_items.size() * 4
 
 
 ## Куски, которые могут резать в прямоугольнике [x0, x1] × [y0, y1], м (без повторов).
@@ -182,7 +266,7 @@ func pieces_in_rect(x0: float, y0: float, x1: float, y1: float) -> PackedInt32Ar
 
 
 ## Врез для сетки side × side точек с шагом step от (ox, oy), м; heights — высоты рельефа там же
-## (номер точки iy · side + ix). Ответ — 2 · side² чисел: врезы, затем «внутри русла» (как у cut_at).
+## (номер точки iy · side + ix). Ответ — 3 · side² чисел: врезы, затем «внутри русла» (как у cut_at), затем скала у водопада (rock_at).
 ## Пустой массив — в этом квадрате ничего не режется.
 func cut_grid(ox: float, oy: float, side: int, step: float, heights: PackedFloat32Array) -> PackedFloat32Array:
 	var span := (side - 1) * step
@@ -190,34 +274,28 @@ func cut_grid(ox: float, oy: float, side: int, step: float, heights: PackedFloat
 	var out := PackedFloat32Array()
 	if cand.is_empty():
 		return out
-	# цепочки кандидатов — местные номера 0..k-1
-	var local := {}
 	var cand_chain := PackedInt32Array()
-	cand_chain.resize(cand.size())
-	for j in cand.size():
-		var ch := chain[cand[j]]
-		if not local.has(ch):
-			local[ch] = local.size()
-		cand_chain[j] = int(local[ch])
-	var k := local.size()
-	var best_d2 := PackedFloat64Array()
-	var best_j := PackedInt32Array()
-	var best_t := PackedFloat64Array()
-	best_d2.resize(k)
-	best_j.resize(k)
-	best_t.resize(k)
+	var k := _local_chains(cand, cand_chain)
+	var dc := PackedFloat64Array()
+	var tc := PackedFloat64Array()
+	dc.resize(cand.size())
+	tc.resize(cand.size())
+	var dmin := PackedFloat64Array()
+	dmin.resize(k)
+	var acc := PackedFloat64Array()
+	acc.resize(k * A)
 	var nn := side * side
-	out.resize(nn * 2)
+	out.resize(nn * 3)
 	var any := false
 	for iy in side:
 		var y := oy + iy * step
 		for ix in side:
 			var x := ox + ix * step
-			best_d2.fill(INF)
-			_nearest(x, y, cand, cand_chain, best_d2, best_j, best_t)
-			var c := _cut_from(x, y, heights[iy * side + ix], cand, best_d2, best_j, best_t)
+			_blend(x, y, cand, cand_chain, dc, tc, dmin, acc)
+			var c := _cut_from(heights[iy * side + ix], dmin, acc)
 			out[iy * side + ix] = c.x
 			out[nn + iy * side + ix] = c.y
+			out[nn * 2 + iy * side + ix] = c.z
 			if c.x > 0.0:
 				any = true
 	if not any:
@@ -228,31 +306,52 @@ func cut_grid(ox: float, oy: float, side: int, step: float, heights: PackedFloat
 ## Врез и русло в одной точке (x, y) при высоте рельефа h: Vector2(врез, м; насколько точка внутри
 ## русла, м — полуширина − расстояние до линии, > 0 — в русле; -INF — рек рядом нет).
 func cut_at(x: float, y: float, h: float) -> Vector2:
+	var c := _cut_point(x, y, h)
+	return Vector2(c.x, c.y)
+
+
+## Скала у водопада-каскада в точке, 0…1 (RiverCascade.rock).
+func rock_at(x: float, y: float, h: float) -> float:
+	return _cut_point(x, y, h).z
+
+
+func _cut_point(x: float, y: float, h: float) -> Vector3:
 	var cand := pieces_in_rect(x, y, x, y)
 	if cand.is_empty():
-		return Vector2(0.0, -INF)
-	var local := {}
+		return Vector3(0.0, -INF, 0.0)
 	var cand_chain := PackedInt32Array()
+	var k := _local_chains(cand, cand_chain)
+	var dc := PackedFloat64Array()
+	var tc := PackedFloat64Array()
+	dc.resize(cand.size())
+	tc.resize(cand.size())
+	var dmin := PackedFloat64Array()
+	dmin.resize(k)
+	var acc := PackedFloat64Array()
+	acc.resize(k * A)
+	_blend(x, y, cand, cand_chain, dc, tc, dmin, acc)
+	return _cut_from(h, dmin, acc)
+
+
+## Цепочки кандидатов — местные номера 0..k-1 (в cand_chain); ответ — k.
+func _local_chains(cand: PackedInt32Array, cand_chain: PackedInt32Array) -> int:
+	var local := {}
 	cand_chain.resize(cand.size())
 	for j in cand.size():
 		var ch := chain[cand[j]]
 		if not local.has(ch):
 			local[ch] = local.size()
 		cand_chain[j] = int(local[ch])
-	var best_d2 := PackedFloat64Array()
-	var best_j := PackedInt32Array()
-	var best_t := PackedFloat64Array()
-	best_d2.resize(local.size())
-	best_j.resize(local.size())
-	best_t.resize(local.size())
-	best_d2.fill(INF)
-	_nearest(x, y, cand, cand_chain, best_d2, best_j, best_t)
-	return _cut_from(x, y, h, cand, best_d2, best_j, best_t)
+	return local.size()
 
 
-## Ближайший кусок каждой цепочки к точке: квадрат расстояния, номер среди кандидатов, доля на куске.
-func _nearest(x: float, y: float, cand: PackedInt32Array, cand_chain: PackedInt32Array,
-		best_d2: PackedFloat64Array, best_j: PackedInt32Array, best_t: PackedFloat64Array) -> void:
+## Смесь кусков каждой цепочки (этап 7.3 А): расстояние — до ближайшего куска цепочки (dmin), а дно,
+## полуширина и врез — смесь кусков не дальше dmin + BLEND_M с весом (1 − (d − dmin) / BLEND_M)²
+## (acc: по цепочке сумма весов, полуширина, врез, дно — уже делённые на сумму, и каскад). Без смеси на изгибе
+## и слиянии ближайший кусок меняется скачком, и дно — ступенькой. dc, tc — рабочие, по кандидатам.
+func _blend(x: float, y: float, cand: PackedInt32Array, cand_chain: PackedInt32Array,
+		dc: PackedFloat64Array, tc: PackedFloat64Array, dmin: PackedFloat64Array, acc: PackedFloat64Array) -> void:
+	dmin.fill(INF)
 	for j in cand.size():
 		var o := cand[j] * F
 		var ax := piece[o]
@@ -265,34 +364,62 @@ func _nearest(x: float, y: float, cand: PackedInt32Array, cand_chain: PackedInt3
 			t = clampf(((x - ax) * dx + (y - ay) * dy) / ll, 0.0, 1.0)
 		var ex := ax + dx * t - x
 		var ey := ay + dy * t - y
-		var d2 := ex * ex + ey * ey
+		var d := sqrt(ex * ex + ey * ey)
+		dc[j] = d
+		tc[j] = t
 		var kk := cand_chain[j]
-		if d2 < best_d2[kk]:
-			best_d2[kk] = d2
-			best_j[kk] = j
-			best_t[kk] = t
-
-
-## Врез по ближайшим местам цепочек: Vector2(наибольший по цепочкам врез; наибольшее «внутри русла»,
-## м — полуширина − расстояние, по всем цепочкам).
-func _cut_from(_x: float, _y: float, h: float, cand: PackedInt32Array, best_d2: PackedFloat64Array,
-		best_j: PackedInt32Array, best_t: PackedFloat64Array) -> Vector2:
-	var cut := 0.0
-	var inside := -INF
-	for kk in best_d2.size():
-		if best_d2[kk] == INF:
+		if d < dmin[kk]:
+			dmin[kk] = d
+	acc.fill(0.0)
+	for j in cand.size():
+		var kk := cand_chain[j]
+		var g := dc[j] - dmin[kk]
+		if g >= BLEND_M:
 			continue
-		var o := cand[best_j[kk]] * F
-		var t := best_t[kk]
-		var hw := lerpf(piece[o + 6], piece[o + 7], t)
-		var dist := sqrt(best_d2[kk])
-		inside = maxf(inside, hw - dist)
+		var w := 1.0 - g / BLEND_M
+		w *= w
+		var o := cand[j] * F
+		var t := tc[j]
+		acc[kk * A] += w
+		acc[kk * A + 1] += w * lerpf(piece[o + 6], piece[o + 7], t)
+		acc[kk * A + 2] += w * lerpf(piece[o + 8], piece[o + 9], t)
+		acc[kk * A + 3] += w * lerpf(piece[o + 4], piece[o + 5], t)
+		acc[kk * A + 4] = maxf(acc[kk * A + 4], casc[cand[j]])
+	for kk in dmin.size():
+		var ws := acc[kk * A]
+		if ws > 0.0:
+			acc[kk * A + 1] /= ws
+			acc[kk * A + 2] /= ws
+			acc[kk * A + 3] /= ws
+
+
+## Врез по цепочкам (после _blend): Vector3(наибольший по цепочкам врез; наибольшее «внутри русла»,
+## м — полуширина − расстояние, по всем цепочкам; скала у водопада 0…1).
+func _cut_from(h: float, dmin: PackedFloat64Array, acc: PackedFloat64Array) -> Vector3:
+	var cut := 0.0
+	var rock := 0.0
+	var inside := -INF
+	for kk in dmin.size():
+		if dmin[kk] == INF:
+			continue
+		var hw := acc[kk * A + 1]
+		var dist := dmin[kk]
+		# ступени водопада: дно ниже прежнего наклона, со своими крутыми стенками; чаша шире русла
+		var extra := 0.0
+		var wide := hw
+		if acc[kk * A + 4] > 0.0:
+			var bed := acc[kk * A + 3]
+			var dep := RiverNet.BED_DEPTH_M + 2.0 * hw * RiverNet.BED_DEPTH_K
+			var st := cascade.at(int(acc[kk * A + 4]), bed + dep, 0.0)
+			wide += RiverCascade.WIDEN_M * st.y
+			rock = maxf(rock, RiverCascade.rock(st, dep, wide, dist))
+			extra = maxf(0.0, st.x + RiverCascade.bowl(dep) * st.y - maxf(0.0, dist - wide) * RiverCascade.WALL_K)
+		inside = maxf(inside, wide - dist)
 		var side := maxf(0.0, dist - hw) * BANK_K
-		var c := lerpf(piece[o + 8], piece[o + 9], t) - side
+		var c := acc[kk * A + 2] - side + extra
 		if c <= cut:
 			continue
-		var bed := lerpf(piece[o + 4], piece[o + 5], t)
-		c = minf(c, h - (bed + side))
+		c = minf(c, h - (acc[kk * A + 3] + side) + extra)
 		if c > cut:
 			cut = c
-	return Vector2(cut, inside)
+	return Vector3(cut, inside, rock)

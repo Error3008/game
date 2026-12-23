@@ -6,6 +6,7 @@ extends RefCounted
 ## зовут из рабочих потоков — только чтение.
 
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
+const FreshWaterMesh := preload("res://scripts/world/fresh_water_mesh.gd")
 
 var sampler : TerrainSampler
 var chunk_size : int = 16
@@ -13,6 +14,8 @@ var cell_size : float = 1.0
 ## Прорез русел (river_carve.gd, этап 7.2): высоты чанка опускаются по руслам до сетки, меша и коллизии;
 ## в русле травы нет. Задаёт мир, когда вода готова (до загрузки чанков); null — без прореза.
 var carve : RiverCarve = null
+## Гладь рек и озёр чанка (этап 7.3 Б1): поля задаёт мир вместе с прорезом; без них гладь не строится.
+var fresh_water := FreshWaterMesh.new()
 
 
 ## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
@@ -23,7 +26,8 @@ var carve : RiverCarve = null
 ## Для меша (граница в пикселе, BiomeData.pixel_edge): under_colors / under_far — цвет и цвет издали без
 ## слоёв с такой границей (их рисует шейдер поверх), edge — на вершину 2 числа: температура без высоты
 ## (TerrainSampler.temperature_base) и крутизна, °.
-## river_in — «внутри русла» на точку (RiverCarve.cut_grid, > 0 — в русле), пусто — рек в чанке нет.
+## river_in — «внутри русла» на точку (RiverCarve.cut_grid, > 0 — в русле), пусто — рек в чанке нет;
+## в русле травы нет, все цвета — с галькой дна (RiverCarve.bed_mix).
 ## Чистая функция от координат (и прореза); её же проверяет тест детерминизма.
 func grid(c: Vector2) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
@@ -62,6 +66,8 @@ func grid(c: Vector2) -> Dictionary:
 			hx[(xi + border) * ext + zi + border] = sampler.height_m(pos)
 	# Прорез русел — до крутизны и биомов: борта и дно получают свою крутизну и высоту.
 	var river_in := PackedFloat32Array()
+	var rock := PackedFloat32Array()   # скала у водопадов (RiverCascade.rock), 0…1
+	rock.resize(grid_size * grid_size)
 	if carve != null:
 		var hz := PackedFloat32Array()   # cut_grid ждёт точки по строкам z
 		hz.resize(ext * ext)
@@ -79,6 +85,7 @@ func grid(c: Vector2) -> Dictionary:
 			for xi in grid_size:
 				for zi in grid_size:
 					river_in[xi * grid_size + zi] = cg[nn + (zi + border) * ext + xi + border]
+					rock[xi * grid_size + zi] = cg[nn * 2 + (zi + border) * ext + xi + border]
 	for xi in range(grid_size):
 		for zi in range(grid_size):
 			var pos := Vector2(chunk_noise_x + xi * cell_size, chunk_noise_z + zi * cell_size)
@@ -98,14 +105,28 @@ func grid(c: Vector2) -> Dictionary:
 			edge[(xi * grid_size + zi) * 2]     = sampler.temperature_base(pos)
 			edge[(xi * grid_size + zi) * 2 + 1] = slope
 			var g := sampler.grass_from_weights(w)
-			grass_density[xi * grid_size + zi] = g[0]
+			grass_density[xi * grid_size + zi] = g[0] * (1.0 - rock[xi * grid_size + zi])
 			if not river_in.is_empty() and river_in[xi * grid_size + zi] > 0.0:
+				var r_in := river_in[xi * grid_size + zi]
 				grass_density[xi * grid_size + zi] = 0.0
+				colors[xi * grid_size + zi] = RiverCarve.bed_mix(colors[xi * grid_size + zi], r_in)
+				far_colors[xi * grid_size + zi] = RiverCarve.bed_mix(far_colors[xi * grid_size + zi], r_in)
+				under_colors[xi * grid_size + zi] = RiverCarve.bed_mix(under_colors[xi * grid_size + zi], r_in)
+				under_far[xi * grid_size + zi] = RiverCarve.bed_mix(under_far[xi * grid_size + zi], r_in)
 			grass_top[xi * grid_size + zi]     = Color(g[1], g[2], g[3])
 			grass_root[xi * grid_size + zi]    = Color(g[4], g[5], g[6])
 	return {"heights": heights, "raw_h": raw_h, "colors": colors, "far_colors": far_colors,
 			"grass_density": grass_density, "grass_top": grass_top, "grass_root": grass_root,
-			"under_colors": under_colors, "under_far": under_far, "edge": edge, "river_in": river_in}
+			"under_colors": under_colors, "under_far": under_far, "edge": edge, "river_in": river_in, "rock": rock}
+
+
+## Гладь рек и озёр чанка c по сетке из grid(): {"mesh": ArrayMesh в координатах чанка или null (воды нет),
+## "edge": треугольники края глубины рек и озёр, "depth": глубина на точку сетки для травы (пусто — воды нет)}.
+func build_water(c: Vector2, chunk_grid: Dictionary) -> Dictionary:
+	if not fresh_water.enabled():
+		return {"mesh": null, "edge": PackedVector3Array(), "depth": PackedFloat32Array()}
+	var heights : Array[float] = chunk_grid["heights"]
+	return fresh_water.build(heights, chunk_size, cell_size, c * chunk_size * cell_size)
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.
@@ -116,13 +137,14 @@ func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 	var colors  : Array[Color] = chunk_grid["under_colors"]
 	var far_colors : Array[Color] = chunk_grid["under_far"]
 	var edge : PackedFloat32Array = chunk_grid["edge"]
+	var rock : PackedFloat32Array = chunk_grid["rock"]
 	var grid_size := chunk_size + 1
 	var vert_count  := grid_size * grid_size
 	var index_count := chunk_size * chunk_size * 6
 
 	var verts         := PackedVector3Array()
 	var vertex_colors := PackedColorArray()
-	# Цвет издали — в CUSTOM0 (RGBA8: 4 байта на вершину), читает shaders/terrain_chunk.gdshader.
+	# Цвет издали и скала у водопадов (a) — в CUSTOM0 (RGBA8: 4 байта на вершину), читает shaders/terrain_chunk.gdshader.
 	# Цвета — без слоёв с границей в пикселе; для неё в CUSTOM1 (RG_FLOAT): температура без высоты, крутизна.
 	var far_bytes     := PackedByteArray()
 	var ind_arr       := PackedInt32Array()
@@ -148,7 +170,7 @@ func build_mesh(chunk_grid: Dictionary) -> Dictionary:
 			far_bytes[i * 4]     = fc.r8
 			far_bytes[i * 4 + 1] = fc.g8
 			far_bytes[i * 4 + 2] = fc.b8
-			far_bytes[i * 4 + 3] = 255
+			far_bytes[i * 4 + 3] = roundi(rock[i] * 255.0)
 
 	# Строим индексы и накапливаем взвешенные нормали
 	var ind_idx := 0

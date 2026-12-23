@@ -11,7 +11,7 @@ shader_type spatial;
 
 uniform sampler2D h_tex : filter_nearest;   // r — высота земли, g — высота полога, b — мелкий рельеф
 uniform sampler2D g_tex : filter_nearest;   // rgb — цвет издали (sRGB), a — доля полога
-uniform sampler2D c_tex : filter_nearest;   // rgb — цвет крон (sRGB)
+uniform sampler2D c_tex : filter_nearest;   // rgb — цвет крон (sRGB), a — скала у водопада
 uniform sampler2D e_tex : filter_nearest;   // граница в пикселе: r — температура без высоты, g — крутизна, °
 uniform int tex_size = 1;
 uniform float cell_m = 8.0;
@@ -39,6 +39,16 @@ uniform float canopy_fade_end = 0.0;    // м: дальше полог цели�
 // он плавно появляется, ближе — земля своего цвета (там лес — пластинки). Оба 0 — красить везде.
 uniform float tint_from = 0.0;
 uniform float tint_full = 0.0;
+// Линии рек (7.3Е): русло уже клетки сетка не держит (выходит пила ям), поэтому оно там не прорезано, а вода рисуется
+// на земле. В узле — вектор до ближайшего места реки: вдоль прямого русла он линеен, и после интерполяции его длина —
+// точное расстояние до реки, так что край ровный и на клетке 32 м. river_line_on: 0 — нет, 1 — везде,
+// 0.5 — только в полосе перехода к уровню покрупнее (уровень 0: там его русло поднимается к непрорезанной земле).
+uniform sampler2D r_tex : filter_nearest;   // xy — вектор до реки, м; z — полуширина глади, м (< 0 — рек рядом нет); w — пена
+uniform float river_line_on = 0.0;
+uniform vec3 river_line_color : source_color = vec3(0.20, 0.38, 0.36);
+uniform vec3 river_foam_color : source_color = vec3(0.90, 0.94, 0.95);
+uniform float river_line_roughness = 0.3;
+uniform float river_line_specular = 0.4;
 uniform vec3 world_offset = vec3(0.0);  // позиция узла мира: мировые − это = координаты генерации
 uniform float grove_m = 40.0;           // размер рощ и полян, м
 uniform float grove_relief_m = 12.0;    // «высота» рощи для света и тени, м
@@ -51,7 +61,10 @@ uniform float tone_m = 160.0;           // размер пятен пород (�
 varying vec3 world_pos;
 varying vec3 v_gen;    // координаты генерации: x, высота земли (без полога), z
 varying vec2 v_edge;   // температура без высоты, крутизна °
+varying float v_rock;  // скала у водопада (c_tex.a)
 varying vec3 ground;   // цвет земли (sRGB)
+varying vec4 v_river;  // r_tex
+varying vec2 v_rk;     // расстояние узлов до реки, м; видимость линии
 varying vec4 canopy;   // цвет крон (sRGB) и доля покрытия × видимость полога
 
 uint hash2(ivec2 c) {
@@ -148,9 +161,18 @@ void vertex() {
 			hg = mix(hg, hb.r, k);
 		}
 	}
+	v_river = texelFetch(r_tex, tx(gc), 0);
+	v_river.z = max(v_river.z, -100.0);   // «реки нет» — умеренным числом: у края треугольника сглаживание продолжает значения за него
+	v_rk = vec2(length(v_river.xy), river_line_on > 0.75 ? 1.0 : 0.0);
+	if (river_line_on > 0.25 && river_line_on < 0.75 && morph_band > 0) {
+		ivec4 rc = ring_cells;
+		int rd = min(min(gc.x - rc.x, rc.z - gc.x), min(gc.y - rc.y, rc.w - gc.y));
+		v_rk.y = smoothstep(0.0, 0.4, 1.0 - float(rd) / float(morph_band));
+	}
 	NORMAL = n;
 	VERTEX.y = y;
 	ground = gv.rgb;
+	v_rock = cv.a;
 	canopy = vec4(cv.rgb, gv.a * fade);
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_gen = vec3(world_pos.x - world_offset.x, hg, world_pos.z - world_offset.z);
@@ -192,7 +214,7 @@ void fragment() {
 		discard;
 	}
 	vec4 px = pixel_edge_layers(v_gen, world_pos, v_edge.y, v_edge.x);
-	vec3 gr = (px.rgb + ground * px.a) * pe_wet(v_gen, world_pos, v_edge.y);
+	vec3 gr = mix(px.rgb + ground * px.a, rock_color, pe_rock(v_rock, v_gen, world_pos)) * pe_wet(v_gen, world_pos, v_edge.y);
 	float a = canopy.a * px.a;
 	if (tint_full > 0.0) {
 		a *= smoothstep(tint_from, tint_full, distance(world_pos.xz, hole_center.xz));
@@ -228,5 +250,22 @@ void fragment() {
 		}
 		c = mix(gap, can_lit, forest);
 	}
-	ALBEDO = to_linear(c);
+	c = to_linear(c);
+	float line = 0.0;
+	float d = length(v_river.xy);
+	// v_rk.x — среднее расстояние узлов: между двумя соседними реками векторы гасят друг друга, а оно — нет. У одной
+	// реки оно больше расстояния пикселя не более чем на половину диагонали клетки (0.71).
+	if (v_rk.y > 0.0 && v_river.z > 0.0 && v_rk.x < v_river.z + cell_m * 0.75) {
+		vec2 pg = world_pos.xz - world_offset.xz;
+		vec2 dir = d > 1e-4 ? v_river.xy / d : vec2(1.0, 0.0);
+		float ppx = max(length(vec2(dot(dir, dFdx(pg)), dot(dir, dFdy(pg)))), 1e-3);   // метров в пикселе поперёк реки
+		float hw = max(v_river.z, 0.5 * ppx);
+		line = clamp((hw - d) / ppx + 0.5, 0.0, 1.0) * min(v_river.z / hw, 1.0) * v_rk.y;
+		c = mix(c, mix(river_line_color, river_foam_color, v_river.w * 0.55), line);
+		// Гладь лежит ровно, а не по склону: иначе на неровностях земли — пятна блика.
+		NORMAL = normalize(mix(NORMAL, normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz), line));
+	}
+	ALBEDO = c;
+	ROUGHNESS = mix(1.0, river_line_roughness, line);
+	SPECULAR = mix(0.5, river_line_specular, line);
 }

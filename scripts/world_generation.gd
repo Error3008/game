@@ -350,6 +350,10 @@ func _follow_player() -> void:
 		var local := to_local(center.global_position)
 		if far_ring != null:
 			far_ring.set_center(Vector2(local.x, local.z), center.global_position)
+			var cc := _chunk_under(center)
+			if far_ring.near_mask_stale(cc, streamer.loaded_version):
+				far_ring.set_near_chunks(streamer.loaded_chunks(), cc, chunk_size * cell_size, streamer.loaded_version)
+				_near_water_bed(streamer.water_material())
 		if mid_objects != null:
 			mid_objects.set_center(Vector2(local.x, local.z))
 		if ocean != null:
@@ -464,6 +468,13 @@ func _rebase_origin(center: Node3D) -> void:
 	print("Перенос начала координат №%d: сдвиг (%.0f, %.0f) м" % [rebase_count, offset.x, offset.z])
 
 ## Чанк под узлом (по его мировой позиции).
+## Ближней глади — маска ближних чанков и опускание дальней земли (дно за краем чанков ниже настоящего).
+func _near_water_bed(mat: ShaderMaterial) -> void:
+	if mat == null or far_ring == null:
+		return
+	far_ring.apply_near_mask(mat)
+	mat.set_shader_parameter("bed_sink_m", far_ring.sink_m)
+
 func _chunk_under(node: Node3D) -> Vector2i:
 	var local := to_local(node.global_position)
 	return get_chunk_coords(Vector2(local.x, local.z))
@@ -796,6 +807,10 @@ func _do_start_generation() -> void:
 		far_ring.world = self
 		far_ring.sampler = _sampler
 		far_ring.hole_radius = (generate_radius - 1.5) * chunk_size * cell_size
+		var unload := streamer.unload_margin if streamer != null else 2
+		if streamer != null:
+			streamer.water_material_ready = _near_water_bed
+		far_ring.water_sink_from_m = (generate_radius + unload + 1) * chunk_size * cell_size
 	if streamer != null:
 		streamer.far_swap_m = 0.0
 	if enable_mid_objects and _render_enabled and not Engine.is_editor_hint():
@@ -866,15 +881,36 @@ func _on_water_ready() -> void:
 				r.times.get("линии", 0.0), r.times.get("уровень", 0.0), r.times.get("цепочки", 0.0), t.get("реки", 0.0)])
 	if water.carve != null:
 		var rc := water.carve
-		print("Прорез русел: кусков %d, наибольший врез %.1f м, память %.2f МБ, сборка %.3f с" % [
-				rc.count, rc.max_cut, rc.memory_bytes() / 1048576.0, rc.build_time])
+		print("Прорез русел: кусков %d, продлено устьев %d, наибольший врез %.1f м, память %.2f МБ, сборка %.3f с" % [
+				rc.count, rc.tails, rc.max_cut, rc.memory_bytes() / 1048576.0, rc.build_time])
+	if water.lakes != null:
+		var lm := water.lakes
+		var big := 0
+		var sp := 0.0
+		for i in lm.count:
+			if lm.area_km2[i] >= 1.0:
+				big += 1
+			sp = maxf(sp, lm.spread[i])
+		print("Озёра: %d (от 1 км²: %d), разброс уровня в озере до %.3f м, память %.2f МБ, сборка %.3f с" % [
+				lm.count, big, sp, lm.memory_bytes() / 1048576.0, lm.build_time])
+	if water.river_water != null:
+		var rw := water.river_water
+		print("Вода рек: кусков %d, концов на уровне озера/моря %d, с пеной %d (из них пятно под водопадом/порогами %d), память %.2f МБ, сборка %.3f с" % [
+				rw.count, rw.at_floor, rw.foam_pieces, rw.foot_pieces, rw.memory_bytes() / 1048576.0, rw.build_time])
 	# Прорез — до первого чанка (круг ждёт воду), поэтому чанки и объекты режутся с первого раза.
 	if chunk_builder != null:
 		chunk_builder.carve = water.carve
+		var fw := chunk_builder.fresh_water
+		fw.river_water = water.river_water
+		fw.lakes = water.lakes
+		fw.sea_mask = water.sea_mask
+		fw.sea_step = WorldWater.STEP_M
+		fw.sea_level = water_level
 	if object_scatter != null:
-		object_scatter.set_carve(water.carve)
+		object_scatter.set_carve(water.carve, water.river_water, water.lakes)
 	if far_ring != null:
-		far_ring.set_carve(water.carve)
+		far_ring.set_carve(water.carve, water.river_water, water.lakes)
+		far_ring.set_sea(water.sea_mask, WorldWater.STEP_M, water_level)
 	if _ring_waits_water:
 		_ring_waits_water = false
 		_start_ring(_ring_wait_point, false)

@@ -10,6 +10,8 @@ const TRUNK_COLLISION_HEIGHT_FALLBACK : float = 6.0
 ## Насколько цилиндр ствола уходит под землю (м), чтобы на склоне не было щели у основания.
 const TRUNK_COLLISION_SINK : float = 1.0
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
+const RiverWater := preload("res://scripts/world/river_water.gd")
+const LakeMap := preload("res://scripts/world/lake_map.gd")
 
 var sampler : TerrainSampler
 var chunk_size : int = 16
@@ -23,6 +25,11 @@ var items : Array[SpawnableItem] = []
 ## Прорез русел (river_carve.gd, этап 7.2): в русле объектов нет, на бортах — по прорезанной земле.
 ## Задаёт мир через set_carve, когда вода готова (до загрузки чанков); null — без прореза.
 var carve : RiverCarve = null
+## Вода рек и озёр (шаг Б5): объект не ставится, где земля выше глади меньше чем на SHORE_M.
+## Задаётся вместе с прорезом (set_carve); null — не проверяется.
+var river_water : RiverWater = null
+var lakes : LakeMap = null
+const SHORE_M := 0.2
 
 # Копии собственных шумов спавна объектов с сидом от сида мира (null — своего шума нет).
 var _spawn_noises : Array[FastNoiseLite] = []
@@ -221,8 +228,10 @@ func spawn_weight_at(ti: int, pos: Vector2, cache: Dictionary = {}, cell_m: floa
 
 ## Прорез русел (null — без прореза). Запас плиток сбрасывается: в нём места без прореза.
 ## Звать из основного потока, пока расстановка не идёт (мир ждёт воду до загрузки чанков).
-func set_carve(c: RiverCarve) -> void:
+func set_carve(c: RiverCarve, rw: RiverWater = null, lm: LakeMap = null) -> void:
 	carve = c
+	river_water = rw
+	lakes = lm
 	_tiles_mutex.lock()
 	_tiles.clear()
 	_tiles_mutex.unlock()
@@ -244,6 +253,8 @@ func _carved(x: float, z: float, h: float) -> float:
 func _terrain_ok(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h_center: float) -> bool:
 	if h_center <= water_level:
 		return false
+	if _fresh_level(x, z, pos2d) > h_center - SHORE_M:
+		return false
 	# Высота над водой «от и до» (от уровня океана; озёра и реки — пересмотреть).
 	var above_water := h_center - water_level
 	if above_water < item.water_height_range.x or above_water > item.water_height_range.y:
@@ -264,6 +275,21 @@ func _terrain_ok(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h_cent
 		if (item.check_slope and slope_deg > item.max_slope) or slope_deg < item.min_slope:
 			return false
 	return true
+
+
+## Уровень глади рек и озёр в точке (как FreshWaterMesh.build: река — внутри глади, озеро — где доля > 0;
+## из двух — выше); -INF — воды нет.
+func _fresh_level(x: float, z: float, pos2d: Vector2) -> float:
+	var lv := -INF
+	if river_water != null:
+		var r := river_water.water_at(x, z)
+		if not r.is_empty() and r[1] > 0.0:
+			lv = r[0]
+	if lakes != null:
+		var ll := lakes.level_at(pos2d)
+		if ll > LakeMap.NO_LAKE:
+			lv = maxf(lv, ll)
+	return lv
 
 
 ## Высота земли для крутизны: с прорезом бортов (в русле — врез по дну, без отказа).

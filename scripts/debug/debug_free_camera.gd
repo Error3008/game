@@ -10,10 +10,12 @@ extends Camera3D
 ## выключаются узлы SpringArmPivot (вращение мышью) и PlayerController (ввод), при выходе — включаются.
 ##
 ## Управление: мышь — обзор, WASD — полёт, E/Space — вверх, Q/C — вниз,
-## Shift — быстрее ×5, Alt — медленнее ×0.2, колесо — базовая скорость, G — загрузка за камерой.
+## Shift — быстрее ×5, Alt — медленнее ×0.2, колесо — базовая скорость, G — загрузка за камерой,
+## P — перенести игрока под камеру (на землю в этой точке; world.teleport_to, загрузка снова у игрока).
 
 const TOGGLE_KEY := KEY_F2
 const ANCHOR_KEY := KEY_G
+const PLAYER_HERE_KEY := KEY_P
 const MOUSE_SENS := 0.003
 const SPEED_MIN := 2.0
 const SPEED_MAX := 2000.0
@@ -59,6 +61,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		_set_anchor(not _anchored())
 		get_viewport().set_input_as_handled()
 		return
+	if key != null and key.pressed and not key.echo and key.keycode == PLAYER_HERE_KEY and is_instance_valid(world):
+		_player_here()
+		get_viewport().set_input_as_handled()
+		return
 	var motion := event as InputEventMouseMotion
 	if motion != null and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		_yaw -= motion.relative.x * MOUSE_SENS
@@ -93,7 +99,7 @@ func _process(delta: float) -> void:
 	var move := global_basis * dir + Vector3.UP * up
 	if move != Vector3.ZERO:
 		global_position += move.normalized() * speed * mult * delta
-	_hint.text = "СВОБОДНАЯ КАМЕРА (F2 — назад)   скорость %.0f м/с (колесо, Shift ×5, Alt ×0.2)   высота %.0f м   загрузка: %s (G)" % [
+	_hint.text = "СВОБОДНАЯ КАМЕРА (F2 — назад)   скорость %.0f м/с (колесо, Shift ×5, Alt ×0.2)   высота %.0f м   загрузка: %s (G)   P — игрок сюда" % [
 			speed * mult, global_position.y, "за камерой" if _anchored() else "у игрока (дальность от игрока)"]
 
 
@@ -106,6 +112,14 @@ func _set_anchor(on: bool) -> void:
 		return
 	world.set("stream_anchor", self if on else null)
 	print("[свободная камера] загрузка мира %s" % ("за камерой" if on else "у игрока"))
+
+
+## Игрок — на землю под камерой. Загрузка отвязывается от камеры: телепорт строит круг вокруг игрока.
+func _player_here() -> void:
+	if _anchored():
+		_set_anchor(false)
+	var local := (world as Node3D).to_local(global_position)
+	world.call("teleport_to", Vector2(local.x, local.z))
 
 
 ## Вызывается переносом начала координат (world_generation.gd, группа origin_shift).

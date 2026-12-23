@@ -21,7 +21,7 @@ uniform float fade_end = 60.0;     // м от камеры: дальше — т�
 // Угол чанка в координатах генерации (м); задаёт chunk_streamer — шум края не зависит от переноса нуля сцены.
 instance uniform vec2 chunk_origin = vec2(0.0);
 
-varying vec3 v_far;
+varying vec4 v_far;      // цвет издали; a — скала у водопада
 varying float v_dist;
 varying vec3 v_gen;      // координаты генерации: x, высота, z
 varying vec2 v_edge;     // температура без высоты, крутизна °
@@ -32,7 +32,7 @@ vec3 srgb_to_linear(vec3 c) {
 }
 
 void vertex() {
-	v_far = CUSTOM0.rgb;
+	v_far = CUSTOM0;
 	v_edge = CUSTOM1.xy;
 	v_local = VERTEX;
 	v_gen = vec3(VERTEX.x + chunk_origin.x, VERTEX.y, VERTEX.z + chunk_origin.y);
@@ -41,10 +41,16 @@ void vertex() {
 
 void fragment() {
 	vec3 near_c = COLOR.rgb;
-	vec3 far_c = v_far;
+	vec3 far_c = v_far.rgb;
 	vec4 px = pixel_edge_layers(v_gen, v_local, v_edge.y, v_edge.x);
 	near_c = px.rgb + near_c * px.a;
 	far_c = px.rgb + far_c * px.a;
 	vec3 c = mix(near_c, far_c, smoothstep(fade_start, fade_end, v_dist));
+	float rk = pe_rock(v_far.a, v_gen, v_local);
+	vec3 facet = pe_facet(VERTEX);
+	if (rk > 0.0) {
+		c = mix(c, rock_color, rk);
+		NORMAL = normalize(mix(NORMAL, facet, rk));
+	}
 	ALBEDO = srgb_to_linear(c * pe_wet(v_gen, v_local, v_edge.y));
 }

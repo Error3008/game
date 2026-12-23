@@ -134,6 +134,24 @@ vec4 pixel_edge_layers(vec3 gen, vec3 near, float slope, float temp_base) {
 	return vec4(top, rest);
 }
 
+// Скала у водопадов (7.3Е, шаг 6): темнее и холоднее обычного камня гор, с плоскими гранями по треугольникам рельефа.
+uniform vec3 rock_color = vec3(0.30, 0.32, 0.36);
+uniform float rock_edge_noise = 0.45;     // насколько шум рвёт край (в метрах от края)
+
+// Доля скалы 0…1 по rock из вершин (0,5 — край, river_cascade.gd rock).
+float pe_rock(float rock, vec3 gen, vec3 near) {
+	float n = pe_noise(gen.xz, 4.0) * pe_noise_k(edge_noise_size_m, length(fwidth(near))) * rock_edge_noise;
+	float aa = max(fwidth(rock), 0.02);
+	return rock <= 0.0 ? 0.0 : smoothstep(0.5 - aa, 0.5 + aa, rock + n);
+}
+
+// Производные экрана — вне условий: внутри ветки у края они неверны (тёмный пунктир).
+// Нормаль грани: плоская на треугольник, в пространстве камеры (vertex — VERTEX в fragment()).
+vec3 pe_facet(vec3 vertex) {
+	vec3 n = normalize(cross(dFdx(vertex), dFdy(vertex)));
+	return dot(n, vertex) > 0.0 ? -n : n;
+}
+
 // Мокрая земля у воды: множитель цвета (1 — сухо). gen, near, slope — как у pixel_edge_layers.
 float pe_wet(vec3 gen, vec3 near, float slope) {
 	if (wet_m <= 0.0) return 1.0;

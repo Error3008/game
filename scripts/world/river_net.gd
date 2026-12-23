@@ -25,12 +25,15 @@ const PULL_MIN_DROP := 0.5
 const SMOOTH_ITERS := 16
 const SMOOTH_TARGET := 0.35
 const SMOOTH_MAX := 110.0
-## Кусков кривой на участок.
-const CURVE_PARTS := 4
+## Кусков кривой на участок (чётное: средняя точка — CURVE_MID). 7.3Е: было 4 — врез знали в 3 точках участка,
+## и бугры между ними закрывали воду; теперь врез считается в каждой точке кривой.
+const CURVE_PARTS := 8
+@warning_ignore("integer_division")
+const CURVE_MID := CURVE_PARTS / 2
 ## Уровень воды: берег (полоса BANK_STRIP м за краем воды) выше воды хотя бы на FREE_M; шагов подбора по
-## серединам участков FIT_ITERS, середина считается плохой, если берег ниже нужного больше чем на FIT_TOL м.
+## серединам участков FIT_ITERS (полоса 10 м — решение владельца 2026-12-23; было 60: на склонах река уходила в яму), середина считается плохой, если берег ниже нужного больше чем на FIT_TOL м.
 const FREE_M := 1.0
-const BANK_STRIP := 60.0
+const BANK_STRIP := 10.0
 const FIT_ITERS := 6
 const FIT_TOL := 0.05
 ## Глубина русла: BED_DEPTH_M + ширина · BED_DEPTH_K, м.
@@ -71,8 +74,8 @@ var pulled : int = 0
 var level := PackedFloat64Array()
 var depth := PackedFloat64Array()
 var carve := PackedFloat64Array()
-## Врез в середине кривой участка (рельеф − дно, ≥ 0), м — по участкам (для прореза в рельефе, 7.2).
-var carve_mid := PackedFloat64Array()
+## Врез в точках кривой (рельеф − дно, ≥ 0), м: CURVE_PARTS + 1 на участок, как curve_frac (для прореза в рельефе, 7.2).
+var carve_pt := PackedFloat64Array()
 ## Уровень воды озера или моря, куда впадает цепочка узла (ниже него уровень не опускается).
 var floor_level := PackedFloat64Array()
 ## Прежний уровень (поверхность стока клетки), м — для сравнения.
@@ -88,6 +91,10 @@ var falls_drop := PackedFloat64Array()
 var rapids := PackedInt32Array()
 var rapids_run := PackedInt32Array()
 var rapids_drop := PackedFloat64Array()
+## Вид участка (этап 7.3 А, для воды шага Г): 0 — обычный, KIND_RAPIDS — в ряду порогов, KIND_FALLS — в водопаде.
+const KIND_RAPIDS := 1
+const KIND_FALLS := 2
+var edge_kind := PackedByteArray()
 ## Сколько середин всё ещё с низким берегом после каждого шага подбора.
 var fit_bad := PackedInt32Array()
 ## Разрезы шага Б (сначала в узлах-началах участков, затем в серединах) и их высоты (до правки водой).
@@ -122,7 +129,7 @@ func build(hm: RefCounted, section_heights: Callable) -> void:
 	bed_heights = section_heights.call(bed_sections, XS_K, -XS_HALF, XS_STEP)
 	times["разрезы русла"] = (Time.get_ticks_usec() - t0) / 1e6
 	t0 = Time.get_ticks_usec()
-	_level(hm)
+	_level(hm, section_heights)
 	times["уровень"] = (Time.get_ticks_usec() - t0) / 1e6
 	t0 = Time.get_ticks_usec()
 	_chains()
@@ -442,7 +449,7 @@ func _settle(z: PackedFloat64Array, order: PackedInt32Array) -> void:
 		z[k] = maxf(z[k], floor_level[k])
 
 
-func _level(hm: RefCounted) -> void:
+func _level(hm: RefCounted, section_heights: Callable) -> void:
 	var surf : PackedFloat64Array = hm.get("surface")
 	var water : PackedFloat64Array = hm.get("water")
 	var h : PackedFloat64Array = hm.get("h")
@@ -464,8 +471,6 @@ func _level(hm: RefCounted) -> void:
 	var bank_node := PackedFloat64Array()
 	var bank_mid := PackedFloat64Array()
 	var center := PackedFloat64Array()
-	var center_mid := PackedFloat64Array()
-	center_mid.resize(ne)
 	bank_node.resize(ne)
 	bank_mid.resize(ne)
 	center.resize(ne)
@@ -474,10 +479,9 @@ func _level(hm: RefCounted) -> void:
 	for e in ne:
 		bank_node[e] = _bank(e, width[edge_src[e]], surf, water, h, sea)
 		center[e] = _wet(e, mid_j, surf, water, h, sea)
-		var fm := curve_frac[e * per + 2]
+		var fm := curve_frac[e * per + CURVE_MID]
 		var wm := width[edge_src[e]] * (1.0 - fm) + width[edge_dst[e]] * fm
 		bank_mid[e] = _bank(ne + e, wm, surf, water, h, sea)
-		center_mid[e] = _wet(ne + e, mid_j, surf, water, h, sea)
 	var cap := PackedFloat64Array()
 	cap.resize(m)
 	cap.fill(INF)
@@ -494,7 +498,7 @@ func _level(hm: RefCounted) -> void:
 		for e in ne:
 			var s := edge_src[e]
 			var d := edge_dst[e]
-			var fm := curve_frac[e * per + 2]
+			var fm := curve_frac[e * per + CURVE_MID]
 			var lk := level[s] * (1.0 - fm) + level[d] * fm - bank_mid[e] + FREE_M
 			if lk > FIT_TOL:
 				bad += 1
@@ -518,14 +522,42 @@ func _level(hm: RefCounted) -> void:
 		var d := edge_dst[e]
 		if down[d] < 0:
 			carve[d] = maxf(carve[d], carve[edge_src[e]])
-	carve_mid.resize(ne)
+	_carve_points(surf, water, h, sea, section_heights)
+
+
+## Врез в точках кривой участка: на концах — врез узлов, внутри — по высоте земли в самой точке (с водой).
+func _carve_points(surf: PackedFloat64Array, water: PackedFloat64Array, h: PackedFloat64Array, sea: float,
+		section_heights: Callable) -> void:
+	var ne := edge_src.size()
+	var per := CURVE_PARTS + 1
+	var inner := CURVE_PARTS - 1
+	var at := PackedFloat32Array()   # «разрезы» из одной точки
+	at.resize(ne * inner * 4)
+	for e in ne:
+		for q in range(1, CURVE_PARTS):
+			var o := (e * per + q) * 2
+			var i := (e * inner + q - 1) * 4
+			at[i] = curve[o]
+			at[i + 1] = curve[o + 1]
+	var land : PackedFloat32Array = section_heights.call(at, 1, 0.0, 0.0)
+	carve_pt.resize(ne * per)
 	for e in ne:
 		var s := edge_src[e]
 		var d := edge_dst[e]
-		var fm := curve_frac[e * per + 2]
-		var wm := width[s] * (1.0 - fm) + width[d] * fm
-		var zm := level[s] * (1.0 - fm) + level[d] * fm
-		carve_mid[e] = maxf(0.0, center_mid[e] - (zm - (BED_DEPTH_M + wm * BED_DEPTH_K)))
+		carve_pt[e * per] = carve[s]
+		carve_pt[e * per + CURVE_PARTS] = carve[d]
+		for q in range(1, CURVE_PARTS):
+			var o := (e * per + q) * 2
+			var ci := clampi(floori(curve[o + 1] / step_m), 0, n - 1) * n + clampi(floori(curve[o] / step_m), 0, n - 1)
+			var v := float(land[e * inner + q - 1])
+			if water[ci] > 0.0:
+				v = maxf(v, surf[ci])
+			if h[ci] <= sea:
+				v = maxf(v, sea)
+			var f := curve_frac[e * per + q]
+			var w := width[s] * (1.0 - f) + width[d] * f
+			var z := level[s] * (1.0 - f) + level[d] * f
+			carve_pt[e * per + q] = maxf(0.0, v - (z - (BED_DEPTH_M + w * BED_DEPTH_K)))
 
 
 ## Цепочки: участок продолжает цепочку участка главного притока; номер цепочки — её верхний участок.
@@ -564,6 +596,8 @@ func _falls() -> void:
 	rapids.clear()
 	rapids_run.clear()
 	rapids_drop.clear()
+	edge_kind.resize(ne)
+	edge_kind.fill(0)
 	for e in ne:
 		if steep[e] == 0:
 			continue
@@ -584,7 +618,11 @@ func _falls() -> void:
 			falls.append(mid)
 			falls_run.append(run.size())
 			falls_drop.append(tot)
+			for r in run:
+				edge_kind[r] = KIND_FALLS
 		elif run.size() > FALL_RUN:
 			rapids.append(mid)
 			rapids_run.append(run.size())
 			rapids_drop.append(tot)
+			for r in run:
+				edge_kind[r] = KIND_RAPIDS

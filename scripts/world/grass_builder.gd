@@ -10,6 +10,8 @@ const DEFAULT_MATERIAL_PATH : String = "res://materials/grass_material.tres"
 var chunk_size : int = 16
 var cell_size : float = 1.0
 var water_level : float = 0.0
+## Трава не растёт, если земля выше глади рек и озёр меньше чем на столько, м (запас у кромки, шаг Б5).
+const SHORE_M := 0.2
 ## Шаг сетки травинок (м)
 var density_step : float = 0.5
 ## Максимальный уклон с травой (градусы)
@@ -40,9 +42,12 @@ func setup(source_mesh: Mesh, source_material: ShaderMaterial) -> void:
 ## heights_cache — финальные высоты (с мелким шумом), raw_h_cache — без мелкого шума (для уровня воды), м;
 ## top_cache / root_cache — цвета травы (ChunkBuilder.grid). Все кэши размером cache_gs², cache_gs = chunk_size + 1.
 ## Где травы в биоме нет (плотность 0), травинок нет совсем — см. blade_buffer.
+## water_depth — уровень глади рек и озёр минус земля на точку той же сетки (FreshWaterMesh.build, "depth"),
+## пусто — воды нет: травы нет там, где земля ниже глади или выше меньше чем на SHORE_M (шаг Б5).
 func terrain_image(c : Vector2, local_obstacles : Array,
 		heights_cache : Array[float], raw_h_cache : Array[float],
-		top_cache : Array[Color], root_cache : Array[Color], cache_gs : int) -> Dictionary:
+		top_cache : Array[Color], root_cache : Array[Color], cache_gs : int,
+		water_depth : PackedFloat32Array = PackedFloat32Array()) -> Dictionary:
 	var chunk_world_size := chunk_size * cell_size
 	var chunk_world_min_x := c.x * chunk_world_size
 	var chunk_world_min_z := c.y * chunk_world_size
@@ -97,6 +102,7 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 	# 1. Заполняем рельеф и базовую маску уклона/воды.
 	# Высоты — билинейная интерполяция кэша (как _bilerp_cache, расписана в цикле) — шумы здесь не вызываются.
 	var lo := max_slope - 6.0
+	var has_water := not water_depth.is_empty()
 	for px in range(tex_size):
 		var xi := cell_c[px] * cache_gs
 		var tx := t_c[px]
@@ -120,7 +126,12 @@ func terrain_image(c : Vector2, local_obstacles : Array,
 				max_h = world_y
 
 			var mask := 1.0
-			if raw <= water_level:
+			var under_fresh := false
+			if has_water:
+				var d := lerpf(lerpf(water_depth[xi + zi], water_depth[xi + cache_gs + zi], tx),
+						lerpf(water_depth[xi + zi + 1], water_depth[xi + cache_gs + zi + 1], tx), tz)
+				under_fresh = d > -SHORE_M
+			if raw <= water_level or under_fresh:
 				mask = 0.0
 			else:
 				# Уклон через конечные разности (±slope_step по x и по z)

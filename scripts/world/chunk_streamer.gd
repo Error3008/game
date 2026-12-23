@@ -58,6 +58,10 @@ var _cancel : bool = false
 var _epoch : int = 0
 var _center : Vector2i = Vector2i.ZERO
 var _loaded : Dictionary = {}             # Vector2i -> MeshInstance3D: чанки в сцене
+## Меняется при каждом появлении и уходе чанка (дальняя гладь не рисуется там, где есть ближние чанки).
+var loaded_version : int = 0
+## Зовётся с материалом глади, когда он создан (мир дописывает маску ближних чанков и опускание дальней земли).
+var water_material_ready : Callable = Callable()
 var _pending : Dictionary = {}            # Vector2i -> true: считается в потоке или ждёт в очереди спавна
 var _to_request : Array[Vector2i] = []    # нужные, ещё не запрошенные; ближние в конце (pop_back)
 var _tasks : Dictionary = {}              # id задачи WorkerThreadPool -> Vector2i
@@ -75,6 +79,8 @@ var _capsule_shape_cache : Dictionary = {}
 ## Общий материал рельефа всех чанков (shaders/terrain_chunk.gdshader), создаётся при первом чанке.
 var _terrain_mat : ShaderMaterial = null
 const TERRAIN_SHADER := preload("res://shaders/terrain_chunk.gdshader")
+var _water_mat : ShaderMaterial = null
+const FRESH_WATER_SHADER := preload("res://shaders/fresh_water.gdshader")
 ## Переход земли к цвету издали: от grass_lod_distance − FAR_FADE_START_M до − FAR_FADE_END_M, м
 ## (совпадает с плавным исчезновением травинок у края, GRASS_EDGE_FADE).
 const FAR_FADE_START_M := 12.0
@@ -127,6 +133,10 @@ func _prune_scatter_tiles() -> void:
 func is_loaded(c: Vector2i) -> bool:
 	return _loaded.has(c)
 
+## Чанки в сцене (номера; только читать).
+func loaded_chunks() -> Array:
+	return _loaded.keys()
+
 func loaded_count() -> int:
 	return _loaded.size()
 
@@ -166,6 +176,7 @@ func free_chunks() -> int:
 			child.free()
 			removed += 1
 	_loaded.clear()
+	loaded_version += 1
 	return removed
 
 ## Каждый кадр из _process мира, первым делом. true — идёт остановка (ждём старые задачи без фриза),
@@ -209,9 +220,13 @@ func process_queues() -> void:
 		var t_sp := Time.get_ticks_usec()
 		var node := _spawn_chunk(entry["pos"], entry["mesh"], entry["objects"], entry["terrain"], entry.get("col_shape", null))
 		_loaded[c] = node
+		loaded_version += 1
 		var edge_body := DeepWaterEdge.make_body(entry.get("edge_tris", PackedVector3Array()))
 		if edge_body != null:
 			node.add_child(edge_body)
+		var water_mesh : ArrayMesh = entry.get("water_mesh", null)
+		if water_mesh != null:
+			node.add_child(_water_instance(water_mesh, Vector2(node.position.x, node.position.z)))
 		var edge_heights : Array[float] = entry.get("edge_heights", [] as Array[float])
 		if not edge_heights.is_empty():
 			_edge_wait[c] = edge_heights
@@ -245,6 +260,7 @@ func process_queues() -> void:
 			continue  # уже выгружен или игрок вернулся
 		var t_un := Time.get_ticks_usec()
 		_loaded.erase(c)
+		loaded_version += 1
 		node.queue_free()
 		gen_stats.add_time("выгрузка чанка", Time.get_ticks_usec() - t_un)
 		unloads_done += 1
@@ -329,6 +345,13 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 	var chunk_mesh : ArrayMesh = built["mesh"]
 	var chunk_col_shape : ConcavePolygonShape3D = built["collision"]
 	t_phase = _stat_phase("сетка+коллизия", t_phase)
+	var water := chunk_builder.build_water(c, grid)
+	var water_mesh : ArrayMesh = water["mesh"]
+	var fresh_edge : PackedVector3Array = water["edge"]
+	if chunk_builder.fresh_water.enabled():
+		t_phase = _stat_phase("гладь рек и озёр", t_phase)
+		if water_mesh != null:
+			gen_stats.add_count("чанков с водой рек и озёр", 1)
 	var edge_tris := PackedVector3Array()
 	var edge_heights : Array[float] = []
 	if deep_edge.may_need(heights):
@@ -337,6 +360,9 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 		else:
 			edge_heights = heights
 		t_phase = _stat_phase("край глубины", t_phase)
+	if not fresh_edge.is_empty():
+		edge_tris.append_array(fresh_edge)   # край рек и озёр — в то же тело, что и край моря
+		gen_stats.add_count("чанков с краем рек и озёр", 1)
 
 	var grid_data := object_scatter.scatter(c)
 	var chunk_objects : Array = grid_data["objects"]
@@ -351,7 +377,7 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 		# Передаём уже построенные кэши — grass_builder.terrain_image
 		# больше не вызывает шумы повторно для тех же точек.
 		terrain_data = grass_builder.terrain_image(c, grass_obstacles, heights, raw_h,
-				grid["grass_top"], grid["grass_root"], grid_size)
+				grid["grass_top"], grid["grass_root"], grid_size, water["depth"])
 		t_phase = _stat_phase("текстура травы", t_phase)
 		var chunk_seed := WorldHash.cell_hash(int(c.x), int(c.y), objects_seed)
 		terrain_data["multimesh"] = grass_builder.build_multimesh(chunk_seed, grid["grass_density"], grid_size)
@@ -362,7 +388,7 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 
 	# Передаём данные в главный поток через очередь — process() контролирует темп.
 	_enqueue_chunk.call_deferred(epoch, c, chunk_mesh, chunk_objects, terrain_data, chunk_col_shape,
-			edge_tris, edge_heights)
+			edge_tris, edge_heights, water_mesh)
 
 ## Записать время фазы с момента since и вернуть «сейчас» (начало следующей фазы).
 func _stat_phase(phase: String, since: int) -> int:
@@ -372,7 +398,7 @@ func _stat_phase(phase: String, since: int) -> int:
 
 ## Вызывается через call_deferred из потока: кладёт готовые данные чанка в очередь.
 func _enqueue_chunk(epoch: int, pos_of_chunk: Vector2, mesh_data: ArrayMesh, chunk_objects: Array, terrain_data: Dictionary, col_shape: Shape3D = null,
-		edge_tris := PackedVector3Array(), edge_heights: Array[float] = []) -> void:
+		edge_tris := PackedVector3Array(), edge_heights: Array[float] = [], water_mesh: ArrayMesh = null) -> void:
 	if epoch != _epoch:
 		return
 	_chunk_spawn_queue.push_back({
@@ -383,6 +409,7 @@ func _enqueue_chunk(epoch: int, pos_of_chunk: Vector2, mesh_data: ArrayMesh, chu
 		"col_shape": col_shape,
 		"edge_tris": edge_tris,
 		"edge_heights": edge_heights,
+		"water_mesh": water_mesh,
 	})
 
 ## Общий цилиндр для ствола: размеры округляются (радиус до 0.1 м, высота до 0.5 м), чтобы вместо
@@ -407,6 +434,30 @@ func _get_lying_shape(cap_radius: float, length: float) -> CapsuleShape3D:
 		shape.height = maxf(key.y * 0.25, shape.radius * 2.0)
 		_capsule_shape_cache[key] = shape
 	return shape
+
+## Гладь рек и озёр чанка (этап 7.3 Б1): общий материал shaders/fresh_water.gdshader, без теней.
+## Материал глади (создан или уже есть) — без него null. Мир дописывает в него маску ближних чанков (дальнее кольцо).
+func water_material() -> ShaderMaterial:
+	return _water_mat
+
+func _water_instance(mesh: ArrayMesh, origin: Vector2) -> MeshInstance3D:
+	if _water_mat == null:
+		_water_mat = ShaderMaterial.new()
+		_water_mat.shader = FRESH_WATER_SHADER
+		_water_mat.set_shader_parameter("sea_level", chunk_builder.fresh_water.sea_level)
+		var fw := chunk_builder.fresh_water
+		if fw.sea_mask != null:
+			_water_mat.set_shader_parameter("sea_mask", ImageTexture.create_from_image(fw.sea_mask))
+			_water_mat.set_shader_parameter("sea_mask_span_m", fw.sea_step * fw.sea_mask.get_width())
+		if water_material_ready.is_valid():
+			water_material_ready.call(_water_mat)
+	var mi := MeshInstance3D.new()
+	mi.name = "FreshWater"
+	mi.mesh = mesh
+	mi.material_override = _water_mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.set_instance_shader_parameter("chunk_origin", origin)
+	return mi
 
 ## Общий материал рельефа: цвет земли, а где трава не рисуется — цвет издали.
 func _terrain_material() -> ShaderMaterial:

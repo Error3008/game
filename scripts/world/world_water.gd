@@ -10,6 +10,8 @@ const GpuTerrain := preload("res://scripts/world/gpu_terrain.gd")
 const HydroScript := preload("res://scripts/world/hydro_map.gd")
 const RiverNet := preload("res://scripts/world/river_net.gd")
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
+const RiverWater := preload("res://scripts/world/river_water.gd")
+const LakeMap := preload("res://scripts/world/lake_map.gd")
 const EXTENSION_PATH := "res://addons/hydro/hydro.gdextension"
 const NATIVE_CLASS := "HydroMapNative"
 ## Шаг сетки воды, м (как в пробах 7.0.x).
@@ -24,6 +26,9 @@ var hydro : RefCounted = null
 var rivers : RiverNet = null
 ## Прорез русел в рельефе (river_carve.gd, этап 7.2); null, пока не готово или рек нет.
 var carve : RiverCarve = null
+## Вода рек (river_water.gd, этап 7.3) и озёра (lake_map.gd); null, пока не готово.
+var river_water : RiverWater = null
+var lakes : LakeMap = null
 ## Маска моря для глади океана (шаг 7.1 В), n×n по STEP_M: 255 — гладь рисуется, 0 — нет (низины ниже
 ## уровня моря, не ставшие морем, с запасом в клетку вокруг). Считается в фоне вместе с проходом.
 var sea_mask : Image = null
@@ -45,6 +50,8 @@ var _result : RefCounted = null
 var _native : bool = false
 var _rivers_result : RiverNet = null
 var _carve_result : RiverCarve = null
+var _river_water_result : RiverWater = null
+var _lakes_result : LakeMap = null
 var _rd : RenderingDevice = null
 var _gt : GpuTerrain = null
 var _xs_in := PackedFloat32Array()
@@ -75,6 +82,10 @@ func poll() -> bool:
 	_rivers_result = null
 	carve = _carve_result
 	_carve_result = null
+	river_water = _river_water_result
+	_river_water_result = null
+	lakes = _lakes_result
+	_lakes_result = null
 	ready = hydro != null
 	return ready
 
@@ -109,6 +120,10 @@ func _run() -> void:
 	pass_source = "C++" if _native else "скрипт"
 	times["проход"] = (Time.get_ticks_usec() - t0) / 1e6
 	sea_mask = _sea_mask(hh, hm.get("seed_mask"), sampler.water_level)
+	var lm := LakeMap.new()
+	lm.build(hm)
+	times["озёра"] = lm.build_time
+	_lakes_result = lm
 	if not _cancel:
 		t0 = Time.get_ticks_usec()
 		var rn := RiverNet.new()
@@ -116,9 +131,13 @@ func _run() -> void:
 		times["реки"] = (Time.get_ticks_usec() - t0) / 1e6
 		_rivers_result = rn
 		var rc := RiverCarve.new()
-		rc.build(rn, sampler.world_size)
+		rc.build(rn, sampler.world_size, sampler.height_m)
 		times["прорез"] = rc.build_time
 		_carve_result = rc
+		var rw := RiverWater.new()
+		rw.build(rn, rc, sampler.world_size, sampler.water_level, hm.get("seed_mask"), lm)
+		times["вода рек"] = rw.build_time
+		_river_water_result = rw
 	_free_gpu()
 	times["всего"] = (Time.get_ticks_usec() - t_all) / 1e6
 	_result = hm
