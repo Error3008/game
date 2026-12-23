@@ -516,7 +516,7 @@ func memory_bytes() -> int:
 
 ## Вода реки в точке (x, y): [уровень, м; «внутри глади», м (полуширина глади − расстояние, > 0 — в воде);
 ## течение x, y (единичное, вниз по реке); уклон глади (падение на метр); вид (RiverNet.KIND_*, KIND_TAIL, KIND_OUTLET);
-## пена 0…1].
+## пена 0…1; у водопадов — уровень самой низкой из рек, чьё русло здесь, м (RiverCascade.shallow), иначе INF].
 ## Пусто — рек рядом нет.
 func water_at(x: float, y: float) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
@@ -566,12 +566,17 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 			near[cc[j]] = j
 	# по цепочке: вес, уровень, полуширина, течение x, y, уклон, пена, каскад
 	const A := 8
+	var low := INF   # уровень самой низкой реки с водопадом (RiverCascade.shallow)
 	var acc := PackedFloat64Array()
 	acc.resize(k * A)
 	for j in nc:
 		var kk := cc[j]
 		var gap := dc[j] - dmin[kk]
 		if gap >= BLEND_M:
+			continue
+		# у каскада кусок быстрины или озера — лишний: участок разрезан только здесь, у дна он один, и вода
+		# обрывалась бы позже дна
+		if kind[cell_items[a + j]] >= KIND_LAKE_LEVEL and casc[cell_items[a + near[kk]]] > 0:
 			continue
 		var w := 1.0 - gap / BLEND_M
 		w *= w
@@ -601,7 +606,11 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 	var pool := false
 	for kk in k:
 		var ws := acc[kk * A]
-		var in_pool := acc[kk * A + 7] > 0.0 and _step(acc, kk * A)
+		var in_pool := false
+		if acc[kk * A + 7] > 0.0:
+			var sc := _step(acc, kk * A, dmin[kk])
+			in_pool = sc.x > 0.0
+			low = minf(low, sc.y)
 		var ins := acc[kk * A + 2] / ws - dmin[kk]
 		if ins > best_in:
 			best_in = ins
@@ -625,7 +634,7 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 		sl = acc[best * A + 5] / ws
 		fo = acc[best * A + 6] / ws
 	var fl := sqrt(fx * fx + fy * fy)
-	out.resize(7)
+	out.resize(8)
 	out[0] = lv / sw
 	out[1] = best_in
 	out[2] = fx / fl if fl > 0.0 else 0.0
@@ -633,21 +642,26 @@ func water_at(x: float, y: float) -> PackedFloat32Array:
 	out[4] = sl / sw
 	out[5] = KIND_TAIL if pool else int(kind[cell_items[a + near[best]]])
 	out[6] = fo / sw
+	out[7] = low
 	return out
 
 
 ## Ступени водопада (RiverCascade) в накопленных по цепочке числах acc с места o: уровень, полуширина, уклон, пена.
-## Ответ — точка в чаше (вид — как у спокойной воды: пена пятнами, а не полосами).
-func _step(acc: PackedFloat64Array, o: int) -> bool:
+## dist — до оси. Ответ: x — 1, если точка в чаше (вид — как у спокойной воды: пена пятнами, а не полосами);
+## y — уровень её воды, если точка в её русле с чашей (INF — нет).
+func _step(acc: PackedFloat64Array, o: int, dist: float) -> Vector2:
 	var ws := acc[o]
 	# ширина дна и глубина русла — обратно из полуширины глади (_water)
 	var w := (acc[o + 2] / ws - STEP_HW0) / STEP_HW1
 	var dep := RiverNet.BED_DEPTH_M + w * RiverNet.BED_DEPTH_K
-	var st := cascade.at(int(acc[o + 7]), acc[o + 1] / ws + (1.0 - FILL) * dep, RiverCascade.JET_M, acc[o + 6] / ws)
+	var lv := acc[o + 1] / ws
+	var st := cascade.at(int(acc[o + 7]), lv + (1.0 - FILL) * dep, RiverCascade.JET_M, acc[o + 6] / ws)
 	if st.z < 0.0:
-		return false
-	acc[o + 1] -= st.x * ws
-	acc[o + 2] += RiverCascade.WIDEN_M * st.y * ws
+		return Vector2(0.0, lv if acc[o + 2] / ws > dist else INF)
+	var up := cascade.lift(int(acc[o + 7]), lv - st.x)
+	acc[o + 1] += (up - st.x) * ws
+	acc[o + 2] += (RiverCascade.WIDEN_M * st.y + up / RiverCarve.BANK_K) * ws
 	acc[o + 5] = st.w * ws
 	acc[o + 6] = st.z * ws
-	return st.w <= 0.0
+	return Vector2(1.0 if st.w <= 0.0 else 0.0,
+			acc[o + 1] / ws if acc[o + 2] / ws + maxf(0.0, st.x) / RiverCascade.WALL_K > dist else INF)

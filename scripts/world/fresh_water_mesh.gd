@@ -12,7 +12,8 @@ extends RefCounted
 ## (RiverNet.KIND_*, RiverWater.KIND_TAIL, KIND_LAKE); CUSTOM1 (RG float) — высота земли, м; пена 0…1 (шаг Г1).
 ## Невидимый край (шаг Б3, решение владельца): где воды больше edge_depth_m, игрок и враги не заходят — полосы вдоль
 ## линии «глубина = edge_depth_m» (как у моря, deep_water_edge.gd), низ и верх — от уровня в точке (у реки он
-## наклонный). Где воду рисует океан, края нет — там край моря.
+## наклонный). Где воду рисует океан, края нет — там край моря. У рек глубина для края — без ямок мелкого шума рельефа
+## (решение владельца 2026-12-23): вода в чашах водопадов налита почти до предела, и каждая ямка ставила бы стену.
 
 const RiverWater := preload("res://scripts/world/river_water.gd")
 const DeepWaterEdge := preload("res://scripts/world/deep_water_edge.gd")
@@ -47,11 +48,11 @@ func enabled() -> bool:
 	return river_water != null or lakes != null
 
 
-## Гладь чанка: heights — сетка рельефа (chunk_size+1)², индекс xi * gs + zi; origin — угол чанка в координатах
+## Гладь чанка: heights — сетка рельефа (chunk_size+1)², индекс xi * gs + zi; raw_h — она же без мелкого шума; origin — угол чанка в координатах
 ## генерации, м. {"mesh": ArrayMesh или null, "cells": клеток, "points": точек с водой,
 ## "edge": треугольники края глубины в координатах чанка, "depth": на точку сетки уровень глади минус земля, м
 ## (как рисуется гладь: у юбки −SKIRT_M; уровня нет — DRY_DEPTH_M; пусто — воды в чанке нет; для травы, шаг Б5)}.
-func build(heights: Array[float], chunk_size: int, cell_size: float, origin: Vector2) -> Dictionary:
+func build(heights: Array[float], raw_h: Array[float], chunk_size: int, cell_size: float, origin: Vector2) -> Dictionary:
 	var gs := chunk_size + 1
 	var nn := gs * gs
 	var lv := PackedFloat32Array()     # уровень (NAN — неизвестен)
@@ -87,7 +88,12 @@ func build(heights: Array[float], chunk_size: int, cell_size: float, origin: Vec
 				sea[i] = 1
 	if points == 0:
 		return {"mesh": null, "cells": 0, "points": 0, "edge": PackedVector3Array(), "depth": PackedFloat32Array()}
-	var edge := _edge(heights, lv, wet, sea, steep, chunk_size, cell_size)
+	# у рек ямка мелкого шума глубины края не добавляет, бугорок — убавляет
+	var bed := PackedFloat32Array()
+	bed.resize(nn)
+	for i in nn:
+		bed[i] = heights[i] if int(attr[i * 5 + 3]) == KIND_LAKE else maxf(heights[i], raw_h[i])
+	var edge := _edge(bed, lv, wet, sea, steep, chunk_size, cell_size)
 	var depth := PackedFloat32Array()
 	depth.resize(nn)
 	for i in nn:
@@ -155,8 +161,8 @@ func point_level(p: Vector2, g: float) -> PackedFloat32Array:
 	if river_water != null:
 		var r := river_water.water_at(p.x, p.y)
 		if not r.is_empty():
-			out[0] = r[0]
-			is_wet = r[1] > 0.0 and r[0] > g
+			out[0] = RiverWater.RiverCascade.shallow(r[0], r[7], g)
+			is_wet = r[1] > 0.0 and out[0] > g
 			out[1] = r[2]
 			out[2] = r[3]
 			out[3] = r[4]
@@ -184,9 +190,9 @@ func point_level(p: Vector2, g: float) -> PackedFloat32Array:
 	return out
 
 
-## Край глубины: f < 0 — в воде глубже edge_depth_m и не океан; низ и верх полосы — только у точек в воде
+## Край глубины: bed — земля, от которой меряется глубина (см. build); f < 0 — в воде глубже edge_depth_m и не океан; низ и верх полосы — только у точек в воде
 ## (у остальных NAN: на пересечении берётся уровень глубокой точки).
-func _edge(heights: Array[float], lv: PackedFloat32Array, wet: PackedByteArray, sea: PackedByteArray, steep: PackedByteArray,
+func _edge(bed: PackedFloat32Array, lv: PackedFloat32Array, wet: PackedByteArray, sea: PackedByteArray, steep: PackedByteArray,
 		chunk_size: int, cell_size: float) -> PackedVector3Array:
 	var nn := lv.size()
 	var f := PackedFloat32Array()
@@ -202,7 +208,7 @@ func _edge(heights: Array[float], lv: PackedFloat32Array, wet: PackedByteArray, 
 			ylo[i] = NAN
 			yhi[i] = NAN
 			continue
-		var s := heights[i] - (lv[i] - edge_depth_m)
+		var s := bed[i] - (lv[i] - edge_depth_m)
 		if s < 0.0 and sea[i] == 0 and steep[i] == 0:
 			f[i] = s
 			any = true

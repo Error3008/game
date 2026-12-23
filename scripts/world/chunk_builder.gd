@@ -19,7 +19,7 @@ var fresh_water := FreshWaterMesh.new()
 
 
 ## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
-## heights — финальные (высота + мелкий шум), raw_h — без мелкого шума (для уровня воды), м; colors — цвет вершин;
+## heights — финальные (высота + мелкий шум), raw_h — без мелкого шума (для уровня воды и края глубины рек), м; colors — цвет вершин;
 ## far_colors — цвет издали (TerrainSampler.far_color_from_weights), к нему земля переходит там, где кончается трава;
 ## grass_density — плотность травы 0…1, grass_top / grass_root — цвета травы (верхушка, корень),
 ## всё смешано по весам биомов (TerrainSampler.grass_from_weights).
@@ -126,7 +126,8 @@ func build_water(c: Vector2, chunk_grid: Dictionary) -> Dictionary:
 	if not fresh_water.enabled():
 		return {"mesh": null, "edge": PackedVector3Array(), "depth": PackedFloat32Array()}
 	var heights : Array[float] = chunk_grid["heights"]
-	return fresh_water.build(heights, chunk_size, cell_size, c * chunk_size * cell_size)
+	var raw_h : Array[float] = chunk_grid["raw_h"]
+	return fresh_water.build(heights, raw_h, chunk_size, cell_size, c * chunk_size * cell_size)
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.

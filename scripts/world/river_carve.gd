@@ -5,7 +5,7 @@ extends RefCounted
 ## бортом (иначе на склонах круче 1:2 срезается гора); врез точки — от ближайшего места каждой цепочки
 ## (главный приток продолжает цепочку), по цепочкам — наибольший.
 ## Кусок — часть кривой участка между соседними точками (RiverNet.CURVE_PARTS на участок); на его концах:
-## дно, полуширина, врез в центре (RiverNet.carve_pt). Читается из нескольких потоков сразу (только чтение).
+## дно, полуширина, врез в центре (RiverNet.carve_pt, у водопадов + _missing). Читается из нескольких потоков сразу (только чтение).
 
 const RiverNet := preload("res://scripts/world/river_net.gd")
 const RiverCascade := preload("res://scripts/world/river_cascade.gd")
@@ -49,6 +49,7 @@ const TAIL_INTO_M := 2.0
 ## (начало — устье, конец — в воде).
 var tails : int = 0
 const TAIL_F := 5
+const MISS_SIDE := 3
 var tail_data := PackedFloat64Array()
 ## Наибольший врез в центре, м; время сборки, с.
 var max_cut : float = 0.0
@@ -67,6 +68,7 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable()) -> vo
 	cascade = RiverCascade.new()
 	cascade.build(rn, height)
 	var reach_of := {}   # цепочка → досягаемость, м
+	var add := _missing(rn, height)
 	for e in ne:
 		var s := rn.edge_src[e]
 		var d := rn.edge_dst[e]
@@ -74,8 +76,8 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable()) -> vo
 		for q in RiverNet.CURVE_PARTS:
 			var f0 := rn.curve_frac[e * per + q]
 			var f1 := rn.curve_frac[e * per + q + 1]
-			var c0 := rn.carve_pt[e * per + q]
-			var c1 := rn.carve_pt[e * per + q + 1]
+			var c0 := rn.carve_pt[e * per + q] + float(add.get(e * per + q, 0.0))
+			var c1 := rn.carve_pt[e * per + q + 1] + float(add.get(e * per + q + 1, 0.0))
 			if c0 <= 0.0 and c1 <= 0.0 and cascade.of_edge[e] == 0:
 				continue
 			var o := (e * per + q) * 2
@@ -128,6 +130,53 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable()) -> vo
 				cell_items[fill[g]] = p
 				fill[g] += 1
 	build_time = (Time.get_ticks_usec() - t0) / 1e6
+
+
+## Водопады: врез в центре известен только в точках кривой (carve_pt), а бугор крутого склона между ними остался бы
+## недорезан, и вода ступени ушла бы под землю; на косогоре так же остался бы сухим край широкой чаши. Рельеф меряется
+## через метр вдоль реки и по всей ширине дна (MISS_SIDE точек в каждую сторону от оси); ответ — сколько врезу не хватает, м:
+## точка кривой (участок · (CURVE_PARTS + 1) + номер) → наибольшая нехватка в кусках по обе стороны от неё.
+func _missing(rn: RiverNet, height: Callable) -> Dictionary:
+	var out := {}
+	if not height.is_valid():
+		return out
+	var per := RiverNet.CURVE_PARTS + 1
+	var into := {}   # (узел, каскад) → участок каскада, который в нём кончается / начинается
+	var from := {}
+	for e in rn.edge_count():
+		if cascade.of_edge[e] > 0:
+			into[Vector2i(rn.edge_dst[e], cascade.of_edge[e])] = e
+			from[Vector2i(rn.edge_src[e], cascade.of_edge[e])] = e
+	for e in rn.edge_count():
+		if cascade.of_edge[e] == 0:
+			continue
+		var s := rn.edge_src[e]
+		var d := rn.edge_dst[e]
+		for q in RiverNet.CURVE_PARTS:
+			var j := e * per + q
+			var a := Vector2(rn.curve[j * 2], rn.curve[j * 2 + 1])
+			var b := Vector2(rn.curve[j * 2 + 2], rn.curve[j * 2 + 3])
+			var n := maxi(1, ceili(a.distance_to(b)))
+			var side := (b - a).normalized().orthogonal()
+			var miss := 0.0
+			for k in n + 1:
+				var t := float(k) / n
+				var f := lerpf(rn.curve_frac[j], rn.curve_frac[j + 1], t)
+				var bed := lerpf(rn.level[s], rn.level[d], f) \
+						- (RiverNet.BED_DEPTH_M + lerpf(rn.width[s], rn.width[d], f) * RiverNet.BED_DEPTH_K)
+				var h := -INF
+				for i in range(-MISS_SIDE, MISS_SIDE + 1):
+					h = maxf(h, float(height.call(a.lerp(b, t) + side * lerpf(rn.width[s], rn.width[d], f) * 0.5 * i / MISS_SIDE)))
+				miss = maxf(miss, h - bed - lerpf(rn.carve_pt[j], rn.carve_pt[j + 1], t))
+			# конец участка — та же точка, что начало следующего участка каскада
+			var ends := PackedInt32Array([j, j + 1])
+			if q == 0 and into.has(Vector2i(s, cascade.of_edge[e])):
+				ends.append(int(into[Vector2i(s, cascade.of_edge[e])]) * per + RiverNet.CURVE_PARTS)
+			if q == RiverNet.CURVE_PARTS - 1 and from.has(Vector2i(d, cascade.of_edge[e])):
+				ends.append(int(from[Vector2i(d, cascade.of_edge[e])]) * per)
+			for i in ends:
+				out[i] = maxf(float(out.get(i, 0.0)), miss)
+	return out
 
 
 ## Продление устья участка e до воды (см. TAIL_MAX_M), если устье на суше.
@@ -410,10 +459,12 @@ func _cut_from(h: float, dmin: PackedFloat64Array, acc: PackedFloat64Array) -> V
 		if acc[kk * A + 4] > 0.0:
 			var bed := acc[kk * A + 3]
 			var dep := RiverNet.BED_DEPTH_M + 2.0 * hw * RiverNet.BED_DEPTH_K
-			var st := cascade.at(int(acc[kk * A + 4]), bed + dep, 0.0)
+			var id := int(acc[kk * A + 4])
+			var st := cascade.at(id, bed + dep, 0.0)
+			var bowl := cascade.bowl(id, bed + dep - st.x, dep)
 			wide += RiverCascade.WIDEN_M * st.y
-			rock = maxf(rock, RiverCascade.rock(st, dep, wide, dist))
-			extra = maxf(0.0, st.x + RiverCascade.bowl(dep) * st.y - maxf(0.0, dist - wide) * RiverCascade.WALL_K)
+			rock = maxf(rock, RiverCascade.rock(st, bowl, wide, dist))
+			extra = maxf(0.0, st.x + bowl * st.y - maxf(0.0, dist - wide) * RiverCascade.WALL_K)
 		inside = maxf(inside, wide - dist)
 		var side := maxf(0.0, dist - hw) * BANK_K
 		var c := acc[kk * A + 2] - side + extra

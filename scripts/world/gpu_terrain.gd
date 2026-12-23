@@ -58,11 +58,11 @@ const CASC_FAR_CELL := 2.0
 const LOGIC_SOURCES := {
 	"res://scripts/world/terrain_sampler.gd": "d8aacdd81edcf7351a046b15a1aa2dc1",
 	"res://scripts/world/biome_data.gd": "1fcc055814549e8d9ba4139533578138",
-	"res://scripts/world/river_cascade.gd": "f421b2b4717e39d88877f8b7874b1db2",
-	"res://scripts/world/river_carve.gd": "aba331bf647cf571ec7c7a541c4c65fb",
-	"res://scripts/world/river_water.gd": "9677f6478aea6d2118c1c70d00fac8a2",
+	"res://scripts/world/river_cascade.gd": "fd3f0a518955dd2c8b12d2c6d9976a23",
+	"res://scripts/world/river_carve.gd": "ca142821820962ec1f39ff8d9d6b6bf7",
+	"res://scripts/world/river_water.gd": "1b6e030fd1ed153e8f80d462c6fd0bfa",
 	"res://scripts/world/lake_map.gd": "04b8866be3037f75a3dd8035913ce7b0",
-	"res://scripts/world/fresh_water_mesh.gd": "1ac5c1c40fd229c49e86252f84fe73f7",
+	"res://scripts/world/fresh_water_mesh.gd": "ac98763bfd000af70ce248799a00191f",
 }
 
 ## Вход шейдера: POINTS — sample_points (сверка), GRID — сетка в текстуры (дальние кольца, grid_dispatch),
@@ -410,7 +410,8 @@ func _cascade_defs() -> String:
 			"CASC_BOWL": RiverCascade.BOWL_M, "CASC_WADE": RiverCascade.WADE_M, "CASC_FILL": RiverCascade.FILL, "CASC_LOW": RiverCascade.LOW_M, "CASC_WIDEN": RiverCascade.WIDEN_M, "CASC_WALL_K": RiverCascade.WALL_K,
 			"CASC_ROCK_OUT": RiverCascade.ROCK_OUT_M, "CASC_FOOT": RiverCascade.FOOT_M, "CASC_POOL_FOAM": RiverCascade.POOL_FOAM, "CASC_FACE_FOAM": RiverCascade.FACE_FOAM,
 			"BED_D0": RiverNet.BED_DEPTH_M, "BED_D1": RiverNet.BED_DEPTH_K, "STEP_HW0": RiverWater.STEP_HW0,
-			"STEP_HW1": RiverWater.STEP_HW1, "STEP_DRY": 1.0 - RiverWater.FILL, "KIND_TAIL": float(RiverWater.KIND_TAIL)}
+			"STEP_HW1": RiverWater.STEP_HW1, "STEP_DRY": 1.0 - RiverWater.FILL, "KIND_TAIL": float(RiverWater.KIND_TAIL),
+			"KIND_LAKE_LEVEL": RiverWater.KIND_LAKE_LEVEL}
 	var out := "#define CASC_ROW %d\n" % RiverCascade.ROW
 	for key: String in v:
 		out += "#define %s %s\n" % [key, _f(v[key])]
@@ -444,6 +445,9 @@ func _source(noise_code: String, const_code: String, biome_head: int, biome_base
 ## Ступени водопадов — river_cascade.gd at; своя копия для буфера прореза и буфера воды (@F — чтение числа,
 ## @N — имя). tb — где в буфере таблица. В дальней сетке ступени — только при клетке до CASC_FAR_CELL м.
 const CASCADE := """
+float cascade_lift_@N(int tb, int id, float lv) {
+	return max(0.0, @F(tb + int(@F(tb + id * 2 - 2)) + int(@F(tb + id * 2 - 1)) * CASC_ROW + 1) - lv);
+}
 vec4 cascade_@N(int tb, int id, float z, float jet, float foam0) {
 	int o = tb + int(@F(tb + id * 2 - 2));
 	int n = int(@F(tb + id * 2 - 1));
@@ -553,8 +557,9 @@ vec2 carve_at(vec2 p, float h) {
 		float wide = hw;
 		if (casc > 0 && far_cell <= CASC_FAR_CELL) {   // _cut_from: ступени водопада
 			float dep = BED_D0 + 2.0 * hw * BED_D1;
-			float bowl = clamp(CASC_WADE - CASC_FILL * dep, 0.0, CASC_BOWL);
 			vec4 st = cascade_carve(int(C[6]), casc, bed + dep, 0.0, 0.0);
+			float bowl = clamp(CASC_WADE - CASC_FILL * dep
+					- cascade_lift_carve(int(C[6]), casc, bed + CASC_FILL * dep - st.x), 0.0, CASC_BOWL);
 			wide += CASC_WIDEN * st.y;
 			if (st.z >= 0.0) {   // river_cascade.gd rock
 				float deep = st.x + bowl * st.y;
@@ -613,6 +618,7 @@ struct RW {
 	float slope;
 	float kind;
 	float foam;
+	float low;
 };
 
 // river_water.gd water_at
@@ -625,6 +631,7 @@ RW water_river(vec2 p) {
 	r.slope = 0.0;
 	r.kind = 0.0;
 	r.foam = 0.0;
+	r.low = 1e30;
 	if (W[0] == 0u) return r;
 	int gn = int(W[1]);
 	int gx = clamp(int(floor(p.x / RW_CELL)), 0, gn - 1);
@@ -647,6 +654,7 @@ RW water_river(vec2 p) {
 	vec2 fl = vec2(0.0);
 	float sl = 0.0;
 	float fo = 0.0;
+	float low = 1e30;
 	int i = a;
 	while (i < b) {
 		uint ch = W[cbase + int(W[items + i])] & 0xffffu;
@@ -664,6 +672,7 @@ RW water_river(vec2 p) {
 			}
 			j++;
 		}
+		bool nc = ((W[cbase + int(W[items + nj])] >> 16) & 0xfffu) != 0u;
 		float ws = 0.0;
 		float wl = 0.0;
 		float wh = 0.0;
@@ -675,6 +684,7 @@ RW water_river(vec2 p) {
 			vec2 dt = water_piece(o, p);
 			float gap = dt.x - dmin;
 			if (gap >= RW_BLEND) continue;
+			if (nc && (W[cbase + int(W[items + q])] >> 28) >= KIND_LAKE_LEVEL) continue;
 			float w = 1.0 - gap / RW_BLEND;
 			w *= w;
 			vec2 dv = vec2(WF(o + 2) - WF(o), WF(o + 3) - WF(o + 1));
@@ -695,12 +705,14 @@ RW water_river(vec2 p) {
 			float dep = BED_D0 + (wh / ws - STEP_HW0) / STEP_HW1 * BED_D1;
 			vec4 st = cascade_water(int(W[6]), casc, wl / ws + STEP_DRY * dep, CASC_JET, wfo / ws);
 			if (st.z >= 0.0) {
-				wl -= st.x * ws;
-				wh += CASC_WIDEN * st.y * ws;
+				float up = cascade_lift_water(int(W[6]), casc, wl / ws - st.x);
+				wl += (up - st.x) * ws;
+				wh += (CASC_WIDEN * st.y + up / CARVE_BANK_K) * ws;
 				wsl = st.w * ws;
 				wfo = st.z * ws;
 				pool = st.w <= 0.0;
 			}
+			if (wh / ws + (st.z >= 0.0 ? max(0.0, st.x) / CASC_WALL_K : 0.0) > dmin) low = min(low, wl / ws);
 		}
 		float ins = wh / ws - dmin;
 		if (ck < 1.0) ins = -1e30;   // гладь — только в целиком прорезанном русле
@@ -732,6 +744,7 @@ RW water_river(vec2 p) {
 	float fn = length(fl);
 	r.found = true;
 	r.level = lv / sw;
+	r.low = low;
 	r.inside = best_in;
 	r.flow = fn > 0.0 ? fl / fn : vec2(0.0);
 	r.slope = sl / sw;
@@ -796,8 +809,8 @@ float lake_level(vec2 p) {
 vec4 fresh_level(vec2 p, float g, out float kind, out float foam, out float obj) {
 	RW r = water_river(p);
 	bool has = r.found;
-	float level = r.level;
-	bool wet = r.found && r.inside > 0.0 && r.level > g;
+	float level = min(r.level, max(r.low, g + CASC_WADE));   // river_cascade.gd shallow
+	bool wet = r.found && r.inside > 0.0 && level > g;
 	vec2 fl = r.flow;
 	float sl = r.slope;
 	kind = r.kind;

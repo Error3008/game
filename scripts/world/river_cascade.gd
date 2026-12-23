@@ -41,12 +41,14 @@ const LOW_M := 2.0
 const MOUTH_M := 3.0
 ## Водопад в озеро: где склон уходит ниже наклона реки, дно чаши — на столько ниже склона, м.
 const SINK_M := 0.3
+## У водопада прямо в озеро вода ступеней — чуть ниже глади: там рисуется озеро, а не река (LAKE_OVER_M), м.
+const UNDER_LAKE_M := 0.01
 
 ## Участок RiverNet → номер каскада (с 1; 0 — нет).
 var of_edge := PackedInt32Array()
 ## Сначала по каскаду — начало его строк в table и число ступеней; затем строки по ROW чисел: уровень верха ступени, м;
 ## падение прежнего наклона на длине обрыва, м; на сколько уровень над струёй ниже этого верха, м (не 0 только у
-## водопадов в озеро, _sink). Последняя строка каскада — уровень низа.
+## водопадов в озеро, _sink). Последняя строка каскада — уровень низа; уровень озера ниже по реке: вода ступеней не ниже его.
 const ROW := 3
 var table := PackedFloat32Array()
 var count : int = 0
@@ -96,8 +98,11 @@ func build(rn: RiverNet, height: Callable = Callable()) -> void:
 		if int(inflow.get(top, 0)) != 1:
 			skip = slope[0] * (float(mouth.get(top, 0.0)) + MOUTH_M)
 		var rows := _rows(rn, run, slope, skip)
-		if height.is_valid() and rn.down[rn.edge_dst[run[run.size() - 1]]] < 0:
+		var end := rn.edge_dst[run[run.size() - 1]]
+		var to_lake := rn.down[end] < 0
+		if height.is_valid() and to_lake:
 			_sink(rn, run, rows, height)
+		rows[rows.size() - ROW + 1] = rn.floor_level[end] - (UNDER_LAKE_M if to_lake else 0.0)
 		var deep := 0.0
 		for i in range(0, rows.size() - ROW, ROW):
 			deep = maxf(deep, rows[i] - rows[i + ROW] + rows[i + ROW + 2])
@@ -180,17 +185,29 @@ func _sink(rn: RiverNet, run: PackedInt32Array, rows: PackedFloat32Array, height
 		prev = v
 
 
-## Чаша глубже дна русла глубиной dep на столько, м.
-static func bowl(dep: float) -> float:
-	return clampf(WADE_M - FILL * dep, 0.0, BOWL_M)
+## Чаша каскада id глубже дна русла глубиной dep на столько, м; z — уровень реки на этой ступени. У озера вода стоит
+## выше обычных FILL глубины — чаша мельче.
+func bowl(id: int, z: float, dep: float) -> float:
+	return clampf(WADE_M - FILL * dep - lift(id, z - (1.0 - FILL) * dep), 0.0, BOWL_M)
 
 
-## Скала 0…1 (0,5 — её край) в dist м от оси: st — ответ at() для дна, dep — глубина русла, wide — полуширина с чашей. На обрыве под струёй —
+## На сколько поднять воду ступени с уровня lv, чтобы она не была ниже озера, куда течёт река, м.
+func lift(id: int, lv: float) -> float:
+	return maxf(0.0, table[int(table[id * 2 - 2]) + int(table[id * 2 - 1]) * ROW + 1] - lv)
+
+
+## Слияние у водопада: одна река уже спустилась в чашу, соседняя ещё нет, дно — по глубокой, а вода — смесь двух.
+## Уровень lv над землёй g — не глубже WADE_M, но и не ниже воды спустившейся реки low (INF — предела нет).
+static func shallow(lv: float, low: float, g: float) -> float:
+	return minf(lv, maxf(low, g + WADE_M))
+
+
+## Скала 0…1 (0,5 — её край) в dist м от оси: st — ответ at() для дна, bowl_m — глубина чаши (bowl), wide — полуширина с чашей. На обрыве под струёй —
 ## вся ширина, дно чаши — галька.
-static func rock(st: Vector4, dep: float, wide: float, dist: float) -> float:
+static func rock(st: Vector4, bowl_m: float, wide: float, dist: float) -> float:
 	if st.z < 0.0:
 		return 0.0
-	var deep := st.x + bowl(dep) * st.y
+	var deep := st.x + bowl_m * st.y
 	if dist < wide:
 		return 1.0 if st.w > 0.0 else 0.0
 	return clampf(0.5 + deep / WALL_K + ROCK_OUT_M - (dist - wide), 0.0, 1.0)
