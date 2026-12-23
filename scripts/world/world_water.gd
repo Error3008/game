@@ -134,6 +134,8 @@ func _run() -> void:
 		rc.build(rn, sampler.world_size, sampler.height_m)
 		times["прорез"] = rc.build_time
 		_carve_result = rc
+		lm.extend(_section_heights, rc)
+		times["озёра"] += lm.ext_time
 		var rw := RiverWater.new()
 		rw.build(rn, rc, sampler.world_size, sampler.water_level, hm.get("seed_mask"), lm)
 		times["вода рек"] = rw.build_time

@@ -204,7 +204,8 @@ const MidObjects := preload("res://scripts/world/mid_objects.gd")
 @export var enable_mid_objects : bool = true
 ## До какого расстояния рисуются дальние копии деревьев, м; дальше — полог в дальнем рельефе.
 @export_range(200.0, 1000.0, 10.0, "suffix:m") var mid_objects_radius : float = 500.0
-## Полог леса в дальнем рельефе проявляется от mid_objects_radius минус это расстояние до mid_objects_radius, м.
+## Без деревьев-пластинок: полог леса в дальнем рельефе проявляется от mid_objects_radius минус это расстояние до
+## mid_objects_radius, м. С пластинками — там, где они кончаются (far_ring.gd, trees_far_m, trees_fade_m).
 @export_range(0.0, 500.0, 10.0, "suffix:m") var canopy_fade_m : float = 200.0
 var mid_objects : MidObjects = null
 ## Вода мира (этап 7.0.11): сетка высот и проход воды одной фоновой задачей при загрузке (world_water.gd).
@@ -827,9 +828,12 @@ func _do_start_generation() -> void:
 			# Ближние копии «видных издалека» гаснут там же, где проявляются дальние, — без наложения.
 			streamer.far_swap_m = mid_objects.fade_in_start
 		if far:
-			# Полог — там, где дальние копии растворяются: вблизи настоящие деревья, а не полог.
-			far_ring.canopy_fade_start = maxf(0.0, mid_objects_radius - canopy_fade_m)
-			far_ring.canopy_fade_end = mid_objects_radius
+			# Полог (подъём земли на высоту крон) — там, где кончаются отдельные деревья: ближе он давал высокие
+			# борта у воды. Без пластинок — сразу за дальними копиями.
+			var trees_end := far_ring.trees_far_m if far_ring.trees_enabled else mid_objects_radius
+			var fade_m := far_ring.trees_fade_m if far_ring.trees_enabled else canopy_fade_m
+			far_ring.canopy_fade_start = maxf(0.0, trees_end - fade_m)
+			far_ring.canopy_fade_end = trees_end
 			far_ring.trees_near_m = mid_objects_radius   # пластинки вырастают, где гаснут копии
 	if enable_ocean and _render_enabled and not Engine.is_editor_hint() and ocean == null:
 		ocean = OceanSurface.new()

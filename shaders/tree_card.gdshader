@@ -33,6 +33,7 @@ uniform bool use_images = false;
 // на ту же долю высоты полога в своей точке (INSTANCE_CUSTOM.x), чтобы не висеть в воздухе.
 uniform float canopy_fade_start = 0.0;
 uniform float canopy_fade_end = 0.0;
+const float GROUND_SINK = 0.1;   // доля высоты в земле, где полога нет (дальняя земля ближе всего опущена на 1 м)
 uniform vec3 hole_center;
 uniform int species_count = 1;
 uniform int conifer_mask = 0;
@@ -54,11 +55,13 @@ vec3 to_linear(vec3 c) {
 
 void vertex() {
 	vec3 o = MODEL_MATRIX[3].xyz;
-	if (canopy_fade_end > 0.0) {
-		o.y -= INSTANCE_CUSTOM.x * (1.0 - smoothstep(canopy_fade_start, canopy_fade_end, distance(o.xz, hole_center.xz)));
-	}
 	float w = length(MODEL_MATRIX[0].xyz);
 	float h = length(MODEL_MATRIX[1].xyz);
+	if (canopy_fade_end > 0.0) {
+		// Без полога дерево стоит на земле целиком (в пологе утоплено на sink), в земле — только запас на неровности.
+		float up = 1.0 - smoothstep(canopy_fade_start, canopy_fade_end, distance(o.xz, hole_center.xz));
+		o.y += (h * max(sink - GROUND_SINK, 0.0) - INSTANCE_CUSTOM.x) * up;
+	}
 	int code = int(COLOR.a * 32.0);
 	bool thin = code >= 16;
 	int sp = code % 16;

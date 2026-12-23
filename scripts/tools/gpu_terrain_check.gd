@@ -28,6 +28,7 @@ const CARVE_N := 6000       # точек поперёк русел
 const CASCADE_N := 6000
 const WATER_N := 6000       # точек у воды рек
 const FUNNEL_N := 3000      # точек вокруг истоков из озёр
+const BAY_N := 4000
 const LAKE_N := 3000        # точек у озёр
 const FOAM_N := 2000        # точек у кусков рек с пеной (шаг Г1)
 const FreshWaterMeshScript := preload("res://scripts/world/fresh_water_mesh.gd")
@@ -415,6 +416,14 @@ func _water_pass(gt: GpuTerrain) -> int:
 		var o := outs[rng.randi_range(0, outs.size() - 1)] * pf
 		var q := Vector2(piece[o], piece[o + 1]) + Vector2(rng.randf_range(-45.0, 45.0), rng.randf_range(-45.0, 45.0))
 		cp.append((q * 256.0).round() / 256.0)
+	# заливы озёр (LakeMap.extend): точки в их квадратах
+	var ext : PackedInt32Array = lm.get("ext_key")
+	for i in (0 if ext.is_empty() else BAY_N):
+		var k := ext[rng.randi_range(0, ext.size() - 1)]
+		var nl := int(lm.get("n"))
+		@warning_ignore("integer_division")
+		var c := Vector2(k % nl + 0.5, k / nl + 0.5) * step
+		cp.append(((c + Vector2(rng.randf(), rng.randf()) * step) * 256.0).round() / 256.0)
 	_add_cascade(cp, rw)
 	var a0 := Time.get_ticks_usec()
 	var gpu := gt.sample_points(cp, 1.0, PackedFloat32Array(), true)
@@ -469,10 +478,9 @@ func _water_pass(gt: GpuTerrain) -> int:
 		var r : PackedFloat32Array = rw.call("water_at", p.x, p.y)
 		if not r.is_empty() and r[1] > 0.0:
 			obj = r[0]
-		if float(lm.call("share_at", p)) > 0.0:
-			var ll := float(lm.call("level_at", p))
-			if ll > -10000.0:
-				obj = maxf(obj, ll)
+		var ll := float(lm.call("level_at", p))
+		if ll > -10000.0:
+			obj = maxf(obj, ll)
 		if obj > g - ObjectScatterScript.SHORE_M + 0.02:
 			blocked_n += 1
 			if gpu[o + GpuTerrain.Out.CANOPY_COVER] > 0.0:

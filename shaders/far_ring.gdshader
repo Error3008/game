@@ -87,9 +87,9 @@ ivec2 otx(ivec2 gc) {
 	return ((gc % outer_tex_size) + outer_tex_size) % outer_tex_size;
 }
 
-float top(ivec2 gc) {
+float top(ivec2 gc, float fade) {
 	vec4 v = texelFetch(h_tex, tx(gc), 0);
-	return v.r + v.g;
+	return v.r + v.g * fade;
 }
 
 void vertex() {
@@ -111,14 +111,14 @@ void vertex() {
 	vec4 cv = texelFetch(c_tex, tx(gc), 0);
 	vec4 ev = texelFetch(e_tex, tx(gc), 0);
 	float hg = hv.r;
-	float dx = (top(gc + ivec2(1, 0)) - top(gc - ivec2(1, 0))) / (2.0 * cell_m);
-	float dz = (top(gc + ivec2(0, 1)) - top(gc - ivec2(0, 1))) / (2.0 * cell_m);
-	vec3 n = normalize(vec3(-dx, 1.0, -dz));
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float fade = 1.0;
 	if (canopy_fade_end > 0.0) {
 		fade = smoothstep(canopy_fade_start, canopy_fade_end, distance(wp.xz, hole_center.xz));
 	}
+	float dx = (top(gc + ivec2(1, 0), fade) - top(gc - ivec2(1, 0), fade)) / (2.0 * cell_m);
+	float dz = (top(gc + ivec2(0, 1), fade) - top(gc - ivec2(0, 1), fade)) / (2.0 * cell_m);
+	vec3 n = normalize(vec3(-dx, 1.0, -dz));
 	float y = hv.r + hv.g * fade + hv.b * micro_k - sink_m;
 	if (morph_band > 0) {
 		ivec4 r = ring_cells;
@@ -135,10 +135,10 @@ void vertex() {
 			vec4 h01 = texelFetch(oh_tex, otx(o + ivec2(0, 1)), 0);
 			vec4 h11 = texelFetch(oh_tex, otx(o + ivec2(1, 1)), 0);
 			vec4 hb = mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
-			float t00 = h00.r + h00.g;
-			float t10 = h10.r + h10.g;
-			float t01 = h01.r + h01.g;
-			float t11 = h11.r + h11.g;
+			float t00 = h00.r + h00.g * fade;
+			float t10 = h10.r + h10.g * fade;
+			float t01 = h01.r + h01.g * fade;
+			float t11 = h11.r + h11.g * fade;
 			float odx = mix(t10 - t00, t11 - t01, f.y) / outer_cell_m;
 			float odz = mix(t01 - t00, t11 - t10, f.x) / outer_cell_m;
 			y = mix(y, hb.r + hb.g * fade, k);
@@ -173,7 +173,7 @@ void vertex() {
 	VERTEX.y = y;
 	ground = gv.rgb;
 	v_rock = cv.a;
-	canopy = vec4(cv.rgb, gv.a * fade);
+	canopy = vec4(cv.rgb, gv.a * (tint_full > 0.0 ? 1.0 : fade));   // с пластинками цвет ведёт tint_*
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_gen = vec3(world_pos.x - world_offset.x, hg, world_pos.z - world_offset.z);
 	v_edge = ev.rg;

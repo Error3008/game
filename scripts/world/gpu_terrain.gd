@@ -61,7 +61,7 @@ const LOGIC_SOURCES := {
 	"res://scripts/world/river_cascade.gd": "fd3f0a518955dd2c8b12d2c6d9976a23",
 	"res://scripts/world/river_carve.gd": "ca142821820962ec1f39ff8d9d6b6bf7",
 	"res://scripts/world/river_water.gd": "3fab6700d44e7c29d3ccd17aae05827a",
-	"res://scripts/world/lake_map.gd": "04b8866be3037f75a3dd8035913ce7b0",
+	"res://scripts/world/lake_map.gd": "2f31d5825e809523f9158621f1ea68b5",
 	"res://scripts/world/fresh_water_mesh.gd": "99e08b15b80a821ad8cd06a53e2bb098",
 }
 
@@ -434,6 +434,7 @@ func _source(noise_code: String, const_code: String, biome_head: int, biome_base
 	defs += "#define FAR_CARVE_FROM %s\n#define FAR_CARVE_FULL %s\n" % [_f(FAR_CARVE_FROM), _f(FAR_CARVE_FULL)]
 	defs += "#define NO_WATER %s\n#define NO_LAKE %s\n#define RW_CELL %s\n#define RW_BLEND %s\n#define RW_MARGIN %s\n#define RW_F %d\n" % [
 			_f(NO_WATER), _f(LakeMap.NO_LAKE), _f(RiverWater.CELL_M), _f(RiverWater.BLEND_M), _f(RiverWater.MARGIN_M), RiverWater.F]
+	defs += "#define LAKE_TILE %s\n" % _f(LakeMap.TILE_M)
 	defs += "#define LAKE_FADE %s\n#define FUNNEL_SLOPE %s\n#define FUNNEL_FULL %s\n#define FUNNEL_REACH %s\n#define SHARE_STEPS %s\n" % [_f(RiverWater.LAKE_FADE_M),
 			_f(RiverWater.FUNNEL_SLOPE), _f(RiverWater.FUNNEL_FULL_M), _f(RiverWater.FUNNEL_REACH_M), _f(float(FreshWaterMesh.SHARE_STEPS))]
 	defs += "#define KIND_OUTLET %s\n#define KIND_RAPIDS %s\n" % [_f(float(RiverWater.KIND_OUTLET)), _f(float(RiverWater.RiverNet.KIND_RAPIDS))]
@@ -807,7 +808,8 @@ vec4 river_line(vec2 p) {
 	return r;
 }
 
-// lake_map.gd level_at: выше из озёр, чья собственная доля в точке > 0; в клетке моря озера нет
+// lake_map.gd level_at: выше из озёр, чья собственная доля в точке > 0; в клетке моря озера нет; в квадрате
+// с заливом (extend) — по маске плиток TILE_M
 float lake_level(vec2 p) {
 	int n = int(L[0]);
 	if (n == 0) return NO_LAKE;
@@ -817,17 +819,30 @@ float lake_level(vec2 p) {
 	int x = clamp(int(floor(p.x / step)), 0, n - 1);
 	int y = clamp(int(floor(p.y / step)), 0, n - 1);
 	float lv = NO_LAKE;
-	if (uintBitsToFloat(L[mb + y * n + x]) <= NO_LAKE) return lv;
 	float fx = p.x / step - 0.5;
 	float fy = p.y / step - 0.5;
 	int x0 = int(floor(fx));
 	int y0 = int(floor(fy));
+	int q = clamp(y0, 0, n - 1) * n + clamp(x0, 0, n - 1);
+	if (((L[fb + (q >> 2)] >> ((q & 3) * 8)) & 2u) != 0u) {
+		int en = int(L[4]);
+		int eb = int(L[5]);
+		int e = 0;
+		int hi = en - 1;
+		while (e < hi) {
+			int m = (e + hi) >> 1;
+			if (int(L[eb + m]) < q) e = m + 1; else hi = m;
+		}
+		int b = (int(floor(p.y / LAKE_TILE - 8.0)) & 15) * 16 + (int(floor(p.x / LAKE_TILE - 8.0)) & 15);
+		return ((L[eb + en * 2 + e * 8 + (b >> 5)] >> (b & 31)) & 1u) != 0u ? uintBitsToFloat(L[eb + en + e]) : lv;
+	}
+	if (uintBitsToFloat(L[mb + y * n + x]) <= NO_LAKE) return lv;
 	float tx = fx - float(x0);
 	float ty = fy - float(y0);
 	for (int k = 0; k < 4; k++) {
 		int c = clamp(y0 + (k >> 1), 0, n - 1) * n + clamp(x0 + (k & 1), 0, n - 1);
 		float w = ((k & 1) == 1 ? tx : 1.0 - tx) * ((k >> 1) == 1 ? ty : 1.0 - ty);
-		if (w > 0.0 && ((L[fb + (c >> 2)] >> ((c & 3) * 8)) & 0xffu) != 0u) lv = max(lv, uintBitsToFloat(L[mb + c]));
+		if (w > 0.0 && ((L[fb + (c >> 2)] >> ((c & 3) * 8)) & 1u) != 0u) lv = max(lv, uintBitsToFloat(L[mb + c]));
 	}
 	return lv;
 }
