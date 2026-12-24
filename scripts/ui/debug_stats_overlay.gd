@@ -4,12 +4,17 @@ extends CanvasLayer
 ## Создаётся миром в _ready (world_generation.gd). Обновляется раз в секунду.
 ## F4 — замер на RUN_SECONDS секунд (например, во время бега), сводка печатается в консоль.
 ## T — телепорт в случайную точку суши не ближе TELEPORT_MIN_KM от старта, Y — назад к старту.
+## [ и ] (держать) — мотать время суток назад и вперёд, \ — остановить или пустить время.
 ## (Не F7/F8: в игре, запущенной из редактора, F8 — «остановить проект», F7 — «пауза».)
 
 const TOGGLE_KEY := KEY_F3
 const RUN_KEY := KEY_F4
 const TELEPORT_KEY := KEY_T
 const HOME_KEY := KEY_Y
+const TIME_BACK_KEY := KEY_BRACKETLEFT     # по месту на клавиатуре: работает в любой раскладке
+const TIME_FORWARD_KEY := KEY_BRACKETRIGHT
+const TIME_STOP_KEY := KEY_BACKSLASH
+const TIME_SCROLL_H := 3.0                 # часов суток за секунду удержания
 const TELEPORT_MIN_KM := 20.0
 const UPDATE_INTERVAL := 1.0
 const RUN_SECONDS := 20.0
@@ -64,9 +69,27 @@ func _unhandled_input(event: InputEvent) -> void:
 		world.call("teleport_to", p)
 	elif key != null and key.pressed and not key.echo and key.keycode == HOME_KEY and is_instance_valid(world):
 		world.call("teleport_to", world.call("start_point"))
+	elif key != null and key.pressed and not key.echo and key.physical_keycode == TIME_STOP_KEY:
+		var day := _day()
+		if day != null:
+			day.set("running", not bool(day.get("running")))
+
+
+func _day() -> Node:
+	return get_tree().get_first_node_in_group(&"day_time")
+
+
+func _scroll_time(delta: float) -> void:
+	var dir := float(Input.is_physical_key_pressed(TIME_FORWARD_KEY)) - float(Input.is_physical_key_pressed(TIME_BACK_KEY))
+	if dir == 0.0:
+		return
+	var day := _day()
+	if day != null:
+		day.set("hour", float(day.get("hour")) + dir * TIME_SCROLL_H * delta)
 
 
 func _process(delta: float) -> void:
+	_scroll_time(delta)
 	var ms := delta * 1000.0
 	_frames += 1
 	_frame_sum_ms += ms
@@ -94,6 +117,11 @@ func _process(delta: float) -> void:
 			Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
 			Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
 			Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	var day := _day()
+	if day != null:
+		var h := float(day.get("hour"))
+		lines.append("время %02d:%02d%s   ([ и ] — мотать, \\ — стоп)" % [floori(h), floori(fmod(h, 1.0) * 60.0),
+				"" if bool(day.get("running")) else " (стоит)"])
 	if is_instance_valid(world):
 		lines.append("чанков %d   очередь чанков %d   очередь травы %d" % [
 				(world.get("streamer") as ChunkStreamer).loaded_count(),

@@ -3,7 +3,8 @@
 [ext_resource type="Script" uid="uid://bdhpodccv0o5l" path="res://scripts/world_generation.gd" id="1_t7ybp"]
 [ext_resource type="PackedScene" uid="uid://c66uyb1iubm6b" path="res://scenes/player.tscn" id="2_player"]
 [ext_resource type="Script" uid="uid://db6tixsv0asyr" path="res://scripts/time_of_day_manager.gd" id="3_1el6v"]
-[ext_resource type="Material" uid="uid://dejwcycs36i40" path="res://materials/sky_material.tres" id="4_sbtk6"]
+[ext_resource type="Material" path="res://materials/day_sky.tres" id="4_sbtk6"]
+[ext_resource type="Material" path="res://materials/night_sky.tres" id="4_night"]
 [ext_resource type="Material" uid="uid://fs2nal0mivp2" path="res://materials/grass_material.tres" id="5_3sdm7"]
 [ext_resource type="Resource" uid="uid://c2ccuvoswugqr" path="res://resources/world/world_config.tres" id="7_wcfg"]
 [ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="8_biome"]
@@ -33,20 +34,24 @@ seed = 5
 fractal_octaves = 3
 
 [sub_resource type="Gradient" id="Gradient_os1fl"]
-offsets = PackedFloat32Array(0, 0.25, 0.5, 0.75, 1)
-colors = PackedColorArray(0.039215688, 0.039215688, 0.101960786, 1, 0.101960786, 0.23137255, 0.36078432, 1, 0.23137255, 0.5568628, 0.92941177, 1, 0.13725491, 0.105882354, 0.21960784, 1, 0.039215688, 0.039215688, 0.101960786, 1)
+offsets = PackedFloat32Array(0, 0.215, 0.235, 0.25, 0.275, 0.31, 0.69, 0.725, 0.75, 0.767, 0.79, 1)
+colors = PackedColorArray(0.08, 0.14, 0.33, 1, 0.08, 0.14, 0.33, 1, 0.17, 0.2, 0.46, 1, 0.27, 0.36, 0.67, 1, 0.28, 0.52, 0.86, 1, 0.17, 0.46, 0.88, 1, 0.17, 0.46, 0.88, 1, 0.27, 0.42, 0.77, 1, 0.29, 0.29, 0.62, 1, 0.16, 0.15, 0.42, 1, 0.08, 0.14, 0.33, 1, 0.08, 0.14, 0.33, 1)
 metadata/_snap_enabled = true
 metadata/_snap_count = 20
 
 [sub_resource type="Gradient" id="Gradient_1ktpx"]
-offsets = PackedFloat32Array(0, 0.25, 0.5, 0.75, 1)
-colors = PackedColorArray(0.06666667, 0.06666667, 0.13333334, 1, 1, 0.54901963, 0.25882354, 1, 0.63529414, 0.8235294, 1, 1, 1, 0.36862746, 0.35686275, 1, 0.06666667, 0.06666667, 0.13333334, 1)
+offsets = PackedFloat32Array(0, 0.215, 0.235, 0.25, 0.275, 0.31, 0.69, 0.725, 0.75, 0.767, 0.79, 1)
+colors = PackedColorArray(0.2, 0.33, 0.54, 1, 0.2, 0.33, 0.54, 1, 0.66, 0.42, 0.55, 1, 1, 0.64, 0.46, 1, 1, 0.85, 0.68, 1, 0.66, 0.84, 0.98, 1, 0.66, 0.84, 0.98, 1, 1, 0.78, 0.5, 1, 1, 0.56, 0.36, 1, 0.7, 0.38, 0.52, 1, 0.2, 0.33, 0.54, 1, 0.2, 0.33, 0.54, 1)
 metadata/_snap_enabled = true
 metadata/_snap_count = 20
 
+[sub_resource type="Gradient" id="Gradient_sunclr"]
+offsets = PackedFloat32Array(0, 0.25, 0.275, 0.32, 0.68, 0.725, 0.75, 1)
+colors = PackedColorArray(1, 0.42, 0.2, 1, 1, 0.5, 0.26, 1, 1, 0.76, 0.5, 1, 1, 0.95, 0.86, 1, 1, 0.95, 0.86, 1, 1, 0.7, 0.38, 1, 1, 0.45, 0.22, 1, 1, 0.38, 0.17, 1)
+
 [sub_resource type="Curve" id="Curve_gqyw6"]
-_data = [Vector2(0, 0.05153954), 0.0, 0.0, 0, 0, Vector2(0.25311202, 0.14725578), 0.0, 0.0, 0, 0, Vector2(0.4979253, 0.05153954), 0.0, 0.0, 0, 0, Vector2(0.75103724, 0.18206167), 0.0, 0.0, 0, 0, Vector2(1, 0.05153954), 0.0, 0.0, 0, 0]
-point_count = 5
+_data = [Vector2(0, 0.12), 0.0, 0.0, 0, 0, Vector2(0.21, 0.12), 0.0, 0.0, 0, 0, Vector2(0.25, 0.2), 0.0, 0.0, 0, 0, Vector2(0.31, 0.1), 0.0, 0.0, 0, 0, Vector2(0.69, 0.1), 0.0, 0.0, 0, 0, Vector2(0.75, 0.22), 0.0, 0.0, 0, 0, Vector2(0.79, 0.12), 0.0, 0.0, 0, 0, Vector2(1, 0.12), 0.0, 0.0, 0, 0]
+point_count = 8
 
 [sub_resource type="Sky" id="Sky_qm1vd"]
 sky_material = ExtResource("4_sbtk6")
@@ -54,9 +59,10 @@ sky_material = ExtResource("4_sbtk6")
 [sub_resource type="Environment" id="Environment_3sdm7"]
 background_mode = 2
 sky = SubResource("Sky_qm1vd")
+ambient_light_source = 3
 fog_enabled = true
 fog_light_color = Color(0.52892876, 0.5641504, 0.61893994, 1)
-fog_sun_scatter = 1.0
+fog_sun_scatter = 0.08
 fog_density = 0.0003
 fog_aerial_perspective = 1.0
 fog_sky_affect = 0.0
@@ -88,22 +94,24 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 45.85924, 0)
 transform = Transform3D(1, 0, 0, 0, 0.21057785, 0.97757655, 0, -0.97757655, 0.21057785, 0, 0, 0)
 script = ExtResource("3_1el6v")
 sky_material = ExtResource("4_sbtk6")
+night_material = ExtResource("4_night")
 top_gradient = SubResource("Gradient_os1fl")
 horizon_gradient = SubResource("Gradient_1ktpx")
 curve_transition = SubResource("Curve_gqyw6")
-start_change_sky_color = true
-time_of_day_in_minutes = 1
+sun_gradient = SubResource("Gradient_sunclr")
+environment = SubResource("Environment_3sdm7")
 
 [node name="Sun" type="DirectionalLight3D" parent="World/TimeOfDayManager" unique_id=1077189379]
-light_color = Color(0.916299, 0.78130823, 0.19003978, 1)
-light_energy = 3.0
+light_color = Color(1, 0.95, 0.86, 1)
+light_energy = 1.4
 shadow_enabled = true
 
 [node name="Moon" type="DirectionalLight3D" parent="World/TimeOfDayManager" unique_id=106138416]
 transform = Transform3D(1, 0, 0, 0, -1, 8.742278e-08, 0, -8.742278e-08, -1, 0, 0, 0)
 visible = false
-light_color = Color(0.8039216, 0.85882354, 0.9411765, 1)
-light_energy = 0.5
+light_color = Color(0.6, 0.74, 1, 1)
+light_specular = 0.5
+light_energy = 0.8
 shadow_enabled = true
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="World" unique_id=514966763]
