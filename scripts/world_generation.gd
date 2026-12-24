@@ -885,8 +885,8 @@ func _on_water_ready() -> void:
 				r.times.get("линии", 0.0), r.times.get("уровень", 0.0), r.times.get("цепочки", 0.0), t.get("реки", 0.0)])
 	if water.carve != null:
 		var rc := water.carve
-		print("Прорез русел: кусков %d, продлено устьев %d, наибольший врез %.1f м, память %.2f МБ, сборка %.3f с" % [
-				rc.count, rc.tails, rc.max_cut, rc.memory_bytes() / 1048576.0, rc.build_time])
+		print("Прорез русел: кусков %d, продлено устьев %d, истоков %d, наибольший врез %.1f м, память %.2f МБ, сборка %.3f с" % [
+				rc.count, rc.tails, rc.heads, rc.max_cut, rc.memory_bytes() / 1048576.0, rc.build_time])
 	if water.lakes != null:
 		var lm := water.lakes
 		var big := 0
@@ -895,8 +895,9 @@ func _on_water_ready() -> void:
 			if lm.area_km2[i] >= 1.0:
 				big += 1
 			sp = maxf(sp, lm.spread[i])
-		print("Озёра: %d (от 1 км²: %d), разброс уровня в озере до %.3f м, память %.2f МБ, сборка %.3f с" % [
-				lm.count, big, sp, lm.memory_bytes() / 1048576.0, lm.build_time])
+		print("Озёра: %d (от 1 км²: %d; спущено реками: %d), опущено до берега %d (до %.2f м), до реки %d (до %.2f м), переливается %d, разброс уровня в озере до %.3f м, память %.2f МБ, сборка %.3f + %.2f с" % [
+				lm.count - lm.drained, big, lm.drained, lm.lowered - lm.sunk, lm.lower_max, lm.sunk, lm.sunk_max, lm.open_left, sp,
+				lm.memory_bytes() / 1048576.0, lm.build_time, lm.ext_time])
 	if water.river_water != null:
 		var rw := water.river_water
 		print("Вода рек: кусков %d, концов на уровне озера/моря %d, с пеной %d (из них пятно под водопадом/порогами %d), память %.2f МБ, сборка %.3f с" % [

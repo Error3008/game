@@ -4,23 +4,29 @@ extends RefCounted
 ## уровне озера, лишнее закрывает рельеф (как у моря); карта нужна, чтобы вода не появлялась в чужих ямах:
 ## в клетках озера и в кольце RING клеток вокруг (берег между центрами клеток) — уровень озера, иначе NO_LAKE.
 
+const RiverCarve := preload("res://scripts/world/river_carve.gd")
+const RiverNet := preload("res://scripts/world/river_net.gd")
+const LakeSpread := preload("res://scripts/world/lake_spread.gd")
 ## «Озера нет» в карте уровня, м.
 const NO_LAKE := -10000.0
 ## Кольцо вокруг клеток озера, клеток.
 const RING := 1
 ## Клетки одного озера — с одним уровнем (каскад озёр рядом — разные озёра), м.
-const SAME_M := 0.01
-## Дотягивание до берега (extend): плитка, м; плиток в стороне квадрата между центрами клеток; мельче этого у границы
-## квадрата, м, — не дотягивать; залив больше стольких плиток или дальше стольких шагов от озера — не залив, а чужой склон.
-const TILE_M := 4.0
-const TILES := 16
-const EXT_MIN_M := 0.1
-const EXT_MAX_TILES := 400
-const EXT_MAX_STEPS := 32
-## Глубже — уже не залив: склон за перевалом (отбор раньше, чем разлив дойдёт до предела), м.
-const EXT_MAX_DEPTH_M := 12.0
-## Чем кончился разлив: ушёл за предел, замкнулся берегом, не хватило высот.
-enum {OPEN, CLOSED, WAIT}
+const SAME_M := LakeSpread.SAME_M
+## Плитка разлива, м; плиток в стороне квадрата между центрами клеток.
+const TILE_M := LakeSpread.TILE_M
+const TILES := LakeSpread.TILES
+## На сколько пробовать опустить озеро, которое переливается через край, м.
+const DROPS : Array[float] = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0]
+## Река в озере ниже его глади больше чем на столько — она прорезала его край (sink), м; шаг проверки вдоль реки, м.
+const CUT_M := 0.25
+const CUT_STEP_M := 2.0
+## Проверка захватывает и борта русла: озеро доходит до реки краем, м от её воды.
+const CUT_BANK_M := 1.5
+## Озеро не больше стольких клеток, которое река проходит насквозь ниже его глади, — лужа: река её спускает (drain).
+const DRAIN_CELLS := 4
+## Озеро не больше стольких клеток, через которое не идёт река, не наполняется (решение владельца 2026-12-24).
+const TINY_CELLS := 4
 
 var n : int = 0
 var step_m : float = 64.0
@@ -36,16 +42,42 @@ var box := PackedInt32Array()
 ## По клеткам: номер озера (−1 — нет) и уровень глади (с кольцом; NO_LAKE — нет).
 var id := PackedInt32Array()
 var map := PackedFloat32Array()
-## Заливы за границей квадратов (extend): номер квадрата по возрастанию (y · n + x клетки его верхнего левого центра),
-## его уровень и маска плиток TILES × TILES (по 8 чисел на квадрат, бит = плитка); ext_flag — по квадрату: есть ли залив.
+## Маски плиток (extend): номер квадрата по возрастанию (y · n + x клетки его верхнего левого центра; у двух озёр в одном
+## квадрате — две записи подряд), уровень, маска TILES × TILES (по 8 чисел на запись, бит = плитка) и номер озера;
+## ext_flag — по квадрату: есть ли маска.
 var ext_key := PackedInt32Array()
 var ext_level := PackedFloat32Array()
 var ext_mask := PackedInt32Array()
+var ext_lake := PackedInt32Array()
 var ext_flag := PackedByteArray()
-## Заливов принято / отвергнуто: вода ушла бы дальше предела или к другому озеру.
-var ext_ok : int = 0
-var ext_open : int = 0
+## Озёр опущено (всего; из них до реки, прорезавшей край), наибольшее опускание, м; озёр, которым порог не нашёлся.
+var lowered : int = 0
+var lower_max : float = 0.0
+var sunk : int = 0
+var sunk_max : float = 0.0
+var open_left : int = 0
+## Озёр убрано: лужи, спущенные реками (drain), и озёра, от которых река ничего не оставила (sink); gone — по озеру (пусто — ни одного).
+var drained : int = 0
+var gone := PackedByteArray()
+## Крошечных озёр без реки, которые не наполнены (TINY_CELLS).
+var tiny : int = 0
 var ext_time : float = 0.0
+## Море прохода воды (HydroMap.seed_mask).
+var _sea := PackedByteArray()
+## Только на время extend и sink (finish): см. _prepare; _slot — где в _ground и _near лежат плитки квадрата (−1 — высот нет);
+## _masks — по озеру: квадрат -> маска; _dry — у озера нет ни одной плитки воды.
+var _heights := Callable()
+var _carve : RiverCarve = null
+var _noise : FastNoiseLite = null
+var _own := PackedInt32Array()
+var _full := PackedByteArray()
+var _slot := PackedInt32Array()
+var _ground := PackedFloat32Array()   # с мелким шумом
+var _micro := PackedFloat32Array()    # сам мелкий шум: врез русла считается от высоты без него
+var _near := PackedByteArray()
+var _quads : Array[PackedInt32Array] = []
+var _masks := []
+var _dry := PackedByteArray()
 var build_time : float = 0.0
 
 
@@ -56,10 +88,12 @@ func build(hm: RefCounted) -> void:
 	var water : PackedFloat64Array = hm.get("water")
 	var surf : PackedFloat64Array = hm.get("surface")
 	var seeds : PackedByteArray = hm.get("seed_mask")
+	var acc : PackedFloat64Array = hm.get("accum")
 	var nn := n * n
 	id.resize(nn)
 	id.fill(-1)
 	level.clear()
+	tiny = 0
 	area_km2.clear()
 	max_depth.clear()
 	cells.clear()
@@ -68,13 +102,15 @@ func build(hm: RefCounted) -> void:
 	var stack := PackedInt32Array()
 	var cell_km2 := step_m * step_m / 1e6
 	for i0 in nn:
-		if id[i0] >= 0 or water[i0] <= 0.0 or seeds[i0] == 1:
+		if id[i0] != -1 or water[i0] <= 0.0 or seeds[i0] == 1:
 			continue
 		var li := level.size()
 		var lo := INF
 		var hi := -INF
 		var dep := 0.0
+		var flow := 0.0
 		var c := 0
+		var own := PackedInt32Array()   # первые клетки озера
 		@warning_ignore("integer_division")
 		var y0 := i0 / n
 		var bx := PackedInt32Array([i0 - y0 * n, y0, i0 - y0 * n, y0])
@@ -85,6 +121,9 @@ func build(hm: RefCounted) -> void:
 			var i := stack[stack.size() - 1]
 			stack.resize(stack.size() - 1)
 			c += 1
+			if c <= TINY_CELLS:
+				own.append(i)
+			flow = maxf(flow, acc[i])
 			lo = minf(lo, surf[i])
 			hi = maxf(hi, surf[i])
 			dep = maxf(dep, water[i])
@@ -98,25 +137,453 @@ func build(hm: RefCounted) -> void:
 			for yy in range(maxi(y - 1, 0), mini(y + 2, n)):
 				for xx in range(maxi(x - 1, 0), mini(x + 2, n)):
 					var j := yy * n + xx
-					if id[j] < 0 and water[j] > 0.0 and seeds[j] == 0 and absf(surf[j] - surf[i]) < SAME_M:
+					if id[j] == -1 and water[j] > 0.0 and seeds[j] == 0 and absf(surf[j] - surf[i]) < SAME_M:
 						id[j] = li
 						stack.append(j)
+		if c <= TINY_CELLS and flow < RiverNet.MIN_AREA_KM2:
+			for i in own:
+				id[i] = -2
+			tiny += 1
+			continue
 		level.append(hi)
 		spread.append(hi - lo)
 		area_km2.append(c * cell_km2)
 		max_depth.append(dep)
 		cells.append(c)
 		box.append_array(bx)
+	for i in nn:
+		if id[i] == -2:
+			id[i] = -1
 	count = level.size()
+	drained = 0
 	ext_key.clear()
 	ext_level.clear()
 	ext_mask.clear()
+	ext_lake.clear()
+	gone.clear()
 	ext_flag.resize(nn)
 	ext_flag.fill(0)
-	# карта уровня: клетки озера и кольцо вокруг (не море); у двух озёр рядом — выше
+	_sea = seeds
 	map.resize(nn)
+	_fill_map()
+	build_time = (Time.get_ticks_usec() - t0) / 1e6
+
+
+## Гладь по земле. Клетка озера — 64 м, а берег и порог, через который озеро переливается, — в мелком рельефе между
+## центрами клеток. Поэтому вода разливается от самого озера плитками TILE_M по 4 соседям:
+## в квадратах озера — где земля (с прорезом русел) ниже его уровня; за ними — только в заливы, замкнутые берегом (русло там —
+## преграда: в нём вода реки). Если за край вода ушла бы без конца, в море или в озеро ниже, уровень выше настоящего
+## порога — озеро опускается целиком и ровно, пока не перестанет (DROPS). Маска плиток — вода и плитка берега вокруг неё.
+## heights(sections, k, t0, step) — высоты рельефа по отрезкам (WorldWater._section_heights); carve — RiverCarve или null;
+## micro — мелкий шум земли (TerrainSampler.micro_noise): чанк и даль прибавляют его к высоте, без него берег был бы не там.
+func extend(heights: Callable, carve: RiverCarve, micro: FastNoiseLite = null) -> void:
+	var t0 := Time.get_ticks_usec()
+	_heights = heights
+	_carve = carve
+	_noise = micro
+	lowered = 0
+	lower_max = 0.0
+	open_left = 0
+	_prepare()
+	var all := PackedInt32Array()
+	for li in count:
+		if _quads[li].size() > 0:
+			all.append(li)
+	var leaking := _spread_all(all, level)
+	var lv := level.duplicate()
+	for d : float in DROPS:
+		if leaking.is_empty():
+			break
+		for li in leaking:
+			lv[li] = level[li] - d
+		leaking = _spread_all(leaking, lv)
+	# ни одно опускание не помогло — уровень прежний
+	open_left = leaking.size()
+	for li in leaking:
+		lv[li] = level[li]
+	if not leaking.is_empty():
+		_spread_all(leaking, lv)
+	_set_levels(lv)
+	_pack()
+	ext_time = (Time.get_ticks_usec() - t0) / 1e6
+
+
+## Опустить озёра, чей край прорезала река (она идёт сквозь гладь ниже неё больше чем на CUT_M, и это не исток), до уровня
+## реки там; озеро, от которого ничего не осталось, убирается. rw — вода рек при нынешних уровнях. true — уровни изменились,
+## воду рек надо строить заново.
+func sink(rw: RefCounted) -> bool:
+	var t0 := Time.get_ticks_usec()
+	var rivers := _rivers_in(rw)   # озеро -> [x, y, уровень реки, …]
+	var act := PackedInt32Array(rivers.keys())
+	act.sort()
+	var lv := level.duplicate()
+	var changed := {}
+	var tried := {}   # озеро -> сколько раз опущено
+	while not act.is_empty():
+		var again := PackedInt32Array()
+		for li in act:
+			var s : PackedFloat32Array = rivers[li]
+			var top := NO_LAKE
+			for i in range(0, s.size(), 3):
+				if s[i + 2] < lv[li] - CUT_M and _covers(li, Vector2(s[i], s[i + 1]), lv[li]):
+					top = maxf(top, s[i + 2])
+			if top > NO_LAKE:
+				# сперва понемногу: вода может остаться за гребнем и до реки не дойти
+				var k : int = tried.get(li, 0)
+				tried[li] = k + 1
+				lv[li] = maxf(level[li] - DROPS[k], top) if k < DROPS.size() else top
+				again.append(li)
+				changed[li] = true
+		act = again
+		_spread_all(act, lv)
+	for li : int in changed:
+		sunk += 1
+		sunk_max = maxf(sunk_max, level[li] - lv[li])
+	var before := lower_max
+	_set_levels(lv)
+	lower_max = before
+	for li : int in changed:
+		if _dry[li] == 1:
+			_remove(li)
+	if not changed.is_empty():
+		_pack()
+	ext_time += (Time.get_ticks_usec() - t0) / 1e6
+	return not changed.is_empty()
+
+
+## Освободить то, что нужно только на время extend и sink.
+func finish() -> void:
+	_heights = Callable()
+	_carve = null
+	_noise = null
+	_own.clear()
+	_full.clear()
+	_slot.clear()
+	_ground.clear()
+	_micro.clear()
+	_near.clear()
+	_quads.clear()
+	_masks.clear()
+	_dry.clear()
+
+
+## Квадраты между центрами клеток: чьи они (номер озера; −1 — озёр нет; −2 — два озера) и залиты ли целиком; по озеру — его
+## краевые квадраты; высоты в них.
+func _prepare() -> void:
+	var nn := n * n
+	_own.resize(nn)
+	_own.fill(-1)
+	_full.resize(nn)
+	_full.fill(0)
+	_slot.resize(nn)
+	_slot.fill(-1)
+	_ground.clear()
+	_micro.clear()
+	_near.clear()
+	_quads.clear()
+	_masks.clear()
+	_masks.resize(count)
+	_dry.resize(count)
+	_dry.fill(0)
+	for li in count:
+		_quads.append(PackedInt32Array())
+	var need := {}
+	for y in range(1, n - 2):
+		for x in range(1, n - 2):
+			var q := y * n + x
+			var a := id[q]
+			var b := id[q + 1]
+			var c := id[q + n]
+			var d := id[q + n + 1]
+			var li := maxi(maxi(a, b), maxi(c, d))
+			if li < 0:
+				continue
+			if a == li and b == li and c == li and d == li:
+				_own[q] = li
+				_full[q] = 1
+				continue
+			need[q] = true
+			_own[q] = li
+			for o : int in [a, b, c, d]:
+				if o >= 0 and o != li:
+					_own[q] = -2
+			_quads[li].append(q)
+			if _own[q] == -2:
+				for o : int in {a: 0, b: 0, c: 0, d: 0}:
+					if o >= 0 and o != li:
+						_quads[o].append(q)
+	_fetch(need)
+
+
+## Новые уровни озёр — в список и карту (с кольцом).
+func _set_levels(lv: PackedFloat32Array) -> void:
+	var any := false
+	for li in count:
+		if lv[li] != level[li]:
+			any = true
+			lowered += 1
+			lower_max = maxf(lower_max, level[li] - lv[li])
+	level = lv
+	if any:
+		_fill_map()
+
+
+## Разлив озёр lakes при уровнях lv — каждое своей задачей; маски — в _masks. Высоты заливов за краем досчитываются пачками,
+## пока каждому хватит. Возвращает озёра, чья вода уходит за край.
+func _spread_all(lakes: PackedInt32Array, lv: PackedFloat32Array) -> PackedInt32Array:
+	var jobs : Array[LakeSpread] = []
+	for li in lakes:
+		var s := _job(li, lv[li])
+		jobs.append(s)
+	var act := jobs
+	while not act.is_empty():
+		var now := act
+		var g := WorkerThreadPool.add_group_task(func(k: int) -> void: now[k].run(), now.size(), -1, true, "озёра: разлив")
+		WorkerThreadPool.wait_for_group_task_completion(g)
+		var need := {}
+		var later : Array[LakeSpread] = []
+		for s in now:
+			if not s.wait.is_empty() and not s.leak:
+				need.merge(s.wait)
+				s.wait = {}
+				later.append(s)
+		if not need.is_empty() and not _fetch(need):
+			break
+		act = later
+	var out := PackedInt32Array()
+	for s in jobs:
+		if s.leak:
+			out.append(s.li)
+		_masks[s.li] = s.mask
+		_dry[s.li] = 1 if s.water.is_empty() else 0
+	return out
+
+
+## Задача разлива озера li при уровне lv.
+func _job(li: int, lv: float) -> LakeSpread:
+	var s := LakeSpread.new()
+	s.n = n
+	s.li = li
+	s.lv = lv
+	s.id = id
+	s.level = level
+	s.box = box
+	s.own_of = _own
+	s.full = _full
+	s.quads = _quads[li]
+	s.slot = _slot
+	s.ground = _ground
+	s.micro = _micro
+	s.near = _near
+	s.carve = _carve
+	return s
+
+
+## Высоты рельефа (с мелким шумом, без прореза русел) и «достают ли русла» по плиткам квадратов need.
+func _fetch(need: Dictionary) -> bool:
+	var qs := PackedInt32Array()
+	for q : int in need:
+		if _slot[q] < 0:
+			qs.append(q)
+	if qs.is_empty():
+		return true
+	var sec := PackedFloat32Array()
+	for q in qs:
+		@warning_ignore("integer_division")
+		var y := q / n
+		var x := q % n
+		for r in TILES:
+			sec.append_array([(x * TILES + 8.5) * TILE_M, (y * TILES + 8.5 + r) * TILE_M, 1.0, 0.0])
+	var h : PackedFloat32Array = _heights.call(sec, TILES, 0.0, TILE_M)
+	if h.size() < qs.size() * 256:
+		return false
+	@warning_ignore("integer_division")
+	var at := _ground.size() / 256
+	var mc := _micro_at(qs)
+	for i in mc.size():
+		h[i] += mc[i]
+	_ground.append_array(h)
+	_micro.append_array(mc)
+	for k in qs.size():
+		_slot[qs[k]] = at + k
+	var part : Array[PackedByteArray] = []
+	part.resize(qs.size())
+	if _carve != null:
+		var g := WorkerThreadPool.add_group_task(func(k: int) -> void:
+			@warning_ignore("integer_division")
+			var y := qs[k] / n
+			part[k] = _carve.near_grid((qs[k] % n * TILES + 8.5) * TILE_M, (y * TILES + 8.5) * TILE_M, TILES, TILE_M),
+				qs.size(), -1, true, "озёра: русла")
+		WorkerThreadPool.wait_for_group_task_completion(g)
+	for p in part:
+		if p.is_empty():
+			p = PackedByteArray()
+			p.resize(256)
+		_near.append_array(p)
+	return true
+
+
+## Мелкий шум земли в плитках квадратов qs, м (у каждой задачи — своя копия шума: общий объект потоки ждали бы).
+func _micro_at(qs: PackedInt32Array) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	if _noise == null:
+		out.resize(qs.size() * 256)
+		return out
+	var parts : Array[PackedFloat32Array] = []
+	var c := ceili(qs.size() / 64.0)
+	parts.resize(c)
+	var g := WorkerThreadPool.add_group_task(func(p: int) -> void:
+		var noise := _noise.duplicate() as FastNoiseLite
+		var a := PackedFloat32Array()
+		for k in range(p * 64, mini(p * 64 + 64, qs.size())):
+			@warning_ignore("integer_division")
+			var y := (qs[k] / n * TILES + 8.5) * TILE_M
+			var x := (qs[k] % n * TILES + 8.5) * TILE_M
+			for r in TILES:
+				for i in TILES:
+					a.append(noise.get_noise_2d(x + i * TILE_M, y + r * TILE_M))
+		parts[p] = a, c, -1, true, "озёра: мелкий шум")
+	WorkerThreadPool.wait_for_group_task_completion(g)
+	for a in parts:
+		out.append_array(a)
+	return out
+
+
+## Реки в озёрах ниже их глади: озеро -> точки поперёк русла через CUT_STEP_M [x, y, уровень реки, …]. Истоки (река там на уровне
+## озера или спускается от него быстриной) и воронки у них не в счёт.
+func _rivers_in(rw: RefCounted) -> Dictionary:
+	var pc : PackedFloat32Array = rw.get("piece")
+	var kinds : PackedByteArray = rw.get("kind")
+	var consts : Dictionary = (rw.get_script() as Script).get_script_constant_map()
+	var f : int = consts["F"]
+	var slope : float = consts["FUNNEL_SLOPE"]
+	var skip : Array[int] = [consts["KIND_OUTLET"], consts["KIND_LAKE_LEVEL"]]
+	var m : int = rw.get("count")
+	var parts : Array[Dictionary] = []
+	parts.resize(m)
+	var g := WorkerThreadPool.add_group_task(func(p: int) -> void:
+		if kinds[p] in skip:
+			return
+		var o := p * f
+		var a := Vector2(pc[o], pc[o + 1])
+		var b := Vector2(pc[o + 2], pc[o + 3])
+		var side := (b - a).normalized().orthogonal()
+		var c := maxi(1, ceili(a.distance_to(b) / CUT_STEP_M))
+		var out := {}
+		for i in c + 1:
+			var t := float(i) / c
+			var hw := lerpf(pc[o + 6], pc[o + 7], t)
+			for e : float in [0.0, -0.8 * hw, 0.8 * hw, -hw - CUT_BANK_M, hw + CUT_BANK_M]:
+				var q := a.lerp(b, t) + side * e
+				var ll := level_at(q)
+				if ll <= NO_LAKE or ll < lerpf(pc[o + 4], pc[o + 5], t) + CUT_M:
+					continue
+				# вода здесь — сама река (смесь кусков), и озеро не сходит к ней воронкой
+				var r : PackedFloat32Array = rw.call("water_at", q.x, q.y, 40.0)
+				if r.is_empty() or r[1] < -CUT_BANK_M - 0.1 or int(r[5]) in skip or float(rw.call("funnel", r, ll)) < r[0] + CUT_M + slope * maxf(-r[1], 0.0):
+					continue
+				var li := id_at(q)
+				if li >= 0:
+					var s : PackedFloat32Array = out.get(li, PackedFloat32Array())
+					s.append_array([q.x, q.y, r[0]])
+					out[li] = s
+		parts[p] = out, m, -1, true, "озёра: реки в них")
+	WorkerThreadPool.wait_for_group_task_completion(g)
+	var all := {}
+	for d in parts:
+		for li : int in d:
+			var s : PackedFloat32Array = all.get(li, PackedFloat32Array())
+			s.append_array(d[li])
+			all[li] = s
+	return all
+
+
+## Есть ли в точке вода озера li при уровне lv: по его нынешней маске (до _pack) и земле с прорезом русла.
+func _covers(li: int, p: Vector2, lv: float) -> bool:
+	var t := Vector2i(floori(p.x / TILE_M), floori(p.y / TILE_M))
+	var q := LakeSpread.tile_quad(t, n)
+	if _full[q] == 1:
+		return _own[q] == li
+	var m : PackedInt32Array = (_masks[li] as Dictionary).get(q, PackedInt32Array())
+	var b := ((t.y - 8) & 15) * TILES + ((t.x - 8) & 15)
+	return not m.is_empty() and (m[b >> 5] >> (b & 31)) & 1 == 1 and _slot[q] >= 0 and _job(li, lv).wet(q, t.x, t.y, true)
+
+
+## Маски озёр — в списки ext_* по возрастанию номера квадрата.
+func _pack() -> void:
+	var keys := PackedInt64Array()
+	for li in count:
+		if _masks[li] != null and id_alive(li):
+			for q : int in _masks[li]:
+				keys.append(q * count + li)
+	keys.sort()
+	ext_key.clear()
+	ext_level.clear()
+	ext_mask.clear()
+	ext_lake.clear()
+	ext_flag.fill(0)
+	for k in keys:
+		@warning_ignore("integer_division")
+		var q := k / count
+		var li := k % count
+		ext_key.append(q)
+		ext_level.append(level[li])
+		ext_lake.append(li)
+		ext_mask.append_array(_masks[li][q])
+		ext_flag[q] = 1
+
+
+## Озеро не убрано (drain, sink).
+func id_alive(li: int) -> bool:
+	return gone.is_empty() or gone[li] == 0
+
+
+## Номер озера, чью гладь отдаёт level_at в точке; −1 — нет.
+func id_at(p: Vector2) -> int:
+	var x0 := floori(p.x / step_m - 0.5)
+	var y0 := floori(p.y / step_m - 0.5)
+	var q := clampi(y0, 0, n - 1) * n + clampi(x0, 0, n - 1)
+	if ext_flag[q] == 1:
+		var e := _entry(q, p)
+		return ext_lake[e] if e >= 0 else -1
+	var lv := level_at(p)
+	if lv <= NO_LAKE:
+		return -1
+	for k in 4:
+		var c := clampi(y0 + (k >> 1), 0, n - 1) * n + clampi(x0 + (k & 1), 0, n - 1)
+		if id[c] >= 0 and map[c] == lv:
+			return id[c]
+	return -1
+
+
+## Спустить лужу li (не больше DRAIN_CELLS клеток): убрать её клетки, кольцо и заливы. false — озеро больше, не тронуто.
+func drain(li: int) -> bool:
+	if li < 0 or cells[li] > DRAIN_CELLS or not id_alive(li):
+		return false
+	_remove(li)
+	for e in ext_key.size():
+		if ext_lake[e] == li:
+			ext_level[e] = NO_LAKE
+	return true
+
+
+## Убрать озеро li: его номер и уровень остаются в списке, но клеток у него нет.
+func _remove(li: int) -> void:
+	if gone.is_empty():
+		gone.resize(count)
+	gone[li] = 1
+	drained += 1
+	for y in range(box[li * 4 + 1], box[li * 4 + 3] + 1):
+		for x in range(box[li * 4], box[li * 4 + 2] + 1):
+			if id[y * n + x] == li:
+				id[y * n + x] = -1
+	_fill_map()
+
+
+## Карта уровня: клетки озера и кольцо вокруг (не море); у двух озёр рядом — выше.
+func _fill_map() -> void:
 	map.fill(NO_LAKE)
-	for i in nn:
+	for i in n * n:
 		var li := id[i]
 		if li < 0:
 			continue
@@ -127,189 +594,27 @@ func build(hm: RefCounted) -> void:
 		for yy in range(maxi(y - RING, 0), mini(y + RING + 1, n)):
 			for xx in range(maxi(x - RING, 0), mini(x + RING + 1, n)):
 				var j := yy * n + xx
-				if seeds[j] == 1:
+				if _sea[j] == 1:
 					continue
 				if (id[j] < 0 or j == i) and lv > map[j]:
 					map[j] = lv
-	build_time = (Time.get_ticks_usec() - t0) / 1e6
 
 
-## Дотянуть озёра до берега. Озеро кончается на линиях между центрами клеток (level_at), а берег местами на несколько
-## метров дальше — вода обрывалась стенкой. От таких мест вода разливается по плиткам TILE_M ниже уровня озера (земля —
-## с прорезом русел); если разлив замкнулся берегом — это залив, уровень озера действует и в нём (и на плитку вокруг, чтобы
-## гладь дошла до земли). Не замкнулся (склон за перевалом, русло вниз, другое озеро) — всё остаётся как было.
-## heights(sections, k, t0, step) — высоты рельефа по отрезкам (WorldWater._section_heights); carve — RiverCarve или null.
-func extend(heights: Callable, carve: RefCounted) -> void:
-	var t0 := Time.get_ticks_usec()
-	ext_ok = 0
-	ext_open = 0
-	# границы: сухой квадрат рядом с озёрным; ряд плиток вдоль общей стороны
-	var top := PackedFloat32Array()   # уровень озера в квадрате (NO_LAKE — сухой)
-	top.resize(n * n)
-	top.fill(NO_LAKE)
-	for i in n * n:
-		if id[i] < 0:
-			continue
-		@warning_ignore("integer_division")
-		var y := i / n
-		var x := i - y * n
-		for q : int in [i, i - 1 if x > 0 else i, i - n if y > 0 else i, i - n - 1 if x > 0 and y > 0 else i]:
-			top[q] = maxf(top[q], map[i])
-	var sec := PackedFloat32Array()
-	var side := PackedInt32Array()   # по отрезку: первая плитка x, y, шаг по x (иначе по y), квадрат озера
-	for y in range(1, n - 2):
-		for x in range(1, n - 2):
-			var i := y * n + x
-			if top[i] <= NO_LAKE:
-				continue
-			var bx := x * TILES + 8
-			var by := y * TILES + 8
-			for k in 4:
-				if top[i + [-1, 1, -n, n][k]] > NO_LAKE:
-					continue
-				var tx : int = bx + [-1, TILES, 0, 0][k]
-				var ty : int = by + [0, 0, -1, TILES][k]
-				sec.append_array([(tx + 0.5) * TILE_M, (ty + 0.5) * TILE_M, 1.0 if k >= 2 else 0.0, 0.0 if k >= 2 else 1.0])
-				side.append_array([tx, ty, 1 if k >= 2 else 0, i])
-	var h : PackedFloat32Array = heights.call(sec, TILES, 0.0, TILE_M)
-	if h.size() < sec.size() / 4 * TILES:
-		return
-	var seeds := []   # [плитка, уровень]
-	for s in side.size() / 4:
-		var lv := top[side[s * 4 + 3]]
-		for j in TILES:
-			if h[s * TILES + j] < lv - EXT_MIN_M:
-				var hz := side[s * 4 + 2] == 1
-				seeds.append([Vector2i(side[s * 4] + (j if hz else 0), side[s * 4 + 1] + (0 if hz else j)), lv])
-	# разлив; высоты квадратов досчитываются пачками, пока каждому хватит
-	var ground := {}
-	var done := {}   # плитка -> уровень разлива, который её уже занял или отверг
-	var got := {}    # квадрат -> [уровень, маска]
-	while not seeds.is_empty():
-		var need := {}
-		var later := []
-		var wait := {}   # плитки разливов, которым не хватило высот: их семена второй раз не разливать
-		for sd : Array in seeds:
-			if done.get(sd[0], NAN) == sd[1] or wait.get(sd[0], NAN) == sd[1]:
-				continue
-			var fl := _flood(sd[0], sd[1], top, ground, need, carve)
-			if fl[0] == WAIT:
-				later.append(sd)
-				for t : Vector2i in fl[1]:
-					wait[t] = sd[1]
-				continue
-			for t : Vector2i in fl[1]:
-				done[t] = sd[1]
-			if fl[0] == CLOSED and _claim(fl[1], sd[1], top, got):
-				ext_ok += 1
-			else:
-				ext_open += 1
-		if not need.is_empty() and not _fetch(need, ground, heights):
-			break
-		seeds = later
-	var keys := got.keys()
-	keys.sort()
-	for q : int in keys:
-		ext_key.append(q)
-		ext_level.append(got[q][0])
-		ext_mask.append_array(got[q][1])
-		ext_flag[q] = 1
-	ext_time = (Time.get_ticks_usec() - t0) / 1e6
+## Запись квадрата q (в нём есть маски), чья гладь действует в точке p, — самая высокая; −1 — нет.
+func _entry(q: int, p: Vector2) -> int:
+	var b := (floori(p.y / TILE_M - 8.0) & 15) * TILES + (floori(p.x / TILE_M - 8.0) & 15)
+	var best := -1
+	var e := ext_key.bsearch(q)
+	while e < ext_key.size() and ext_key[e] == q:
+		if (ext_mask[e * 8 + (b >> 5)] >> (b & 31)) & 1 == 1 and (best < 0 or ext_level[e] > ext_level[best]):
+			best = e
+		e += 1
+	return best
 
 
-static func _tile_quad(t: Vector2i, nn: int) -> int:
-	return ((t.y - 8) >> 4) * nn + ((t.x - 8) >> 4)
-
-
-## Разлив от плитки: [OPEN / CLOSED / WAIT — не хватило высот (квадраты добавлены в need), плитки].
-func _flood(from: Vector2i, lv: float, top: PackedFloat32Array, ground: Dictionary, need: Dictionary, carve: RefCounted) -> Array:
-	var seen := {from: true}
-	var tiles : Array[Vector2i] = [from]
-	var steps := PackedInt32Array([0])
-	var missing := false
-	var i := 0
-	while i < tiles.size():
-		var t := tiles[i]
-		if steps[i] >= EXT_MAX_STEPS or tiles.size() > EXT_MAX_TILES:
-			return [OPEN, tiles]
-		for dy in range(-1, 2):
-			for dx in range(-1, 2):
-				var u := t + Vector2i(dx, dy)
-				if seen.has(u):
-					continue
-				seen[u] = true
-				if u.x < 8 or u.y < 8 or u.x >= n * TILES - 8 or u.y >= n * TILES - 8:
-					return [OPEN, tiles]
-				var q := _tile_quad(u, n)
-				if top[q] > NO_LAKE:
-					# в своё озеро или под озеро выше — можно; озеро ниже — вода утекла бы в него
-					if top[q] < lv - SAME_M:
-						return [OPEN, tiles]
-					continue
-				if not ground.has(q):
-					need[q] = true
-					missing = true
-					continue
-				var g : float = ground[q][((u.y - 8) & 15) * TILES + ((u.x - 8) & 15)]
-				# врез русла нужен, только где без него суша
-				if g >= lv and carve != null:
-					g -= (carve.call("cut_at", (u.x + 0.5) * TILE_M, (u.y + 0.5) * TILE_M, g) as Vector2).x
-				if g < lv - EXT_MAX_DEPTH_M:
-					return [OPEN, tiles]
-				if g < lv:
-					tiles.append(u)
-					steps.append(steps[i] + 1)
-		i += 1
-	return [WAIT if missing else CLOSED, tiles]
-
-
-## Записать залив (с плиткой вокруг) в маски; false — квадрат уже занят заливом другого уровня.
-func _claim(tiles: Array[Vector2i], lv: float, top: PackedFloat32Array, got: Dictionary) -> bool:
-	var all := {}
-	for t in tiles:
-		for dy in range(-1, 2):
-			for dx in range(-1, 2):
-				var u := t + Vector2i(dx, dy)
-				var q := _tile_quad(u, n)
-				if top[q] > NO_LAKE:
-					continue
-				if got.has(q) and got[q][0] != lv:
-					return false
-				all[u] = q
-	for u : Vector2i in all:
-		var q : int = all[u]
-		if not got.has(q):
-			var m := PackedInt32Array()
-			m.resize(8)
-			got[q] = [lv, m]
-		var b := ((u.y - 8) & 15) * TILES + ((u.x - 8) & 15)
-		got[q][1][b >> 5] |= 1 << (b & 31)
-	return true
-
-
-## Высоты рельефа (без прореза русел) по плиткам квадратов.
-func _fetch(need: Dictionary, ground: Dictionary, heights: Callable) -> bool:
-	var sec := PackedFloat32Array()
-	for q : int in need:
-		@warning_ignore("integer_division")
-		var y := q / n
-		var x := q - y * n
-		for r in TILES:
-			sec.append_array([(x * TILES + 8.5) * TILE_M, (y * TILES + 8.5 + r) * TILE_M, 1.0, 0.0])
-	var h : PackedFloat32Array = heights.call(sec, TILES, 0.0, TILE_M)
-	if h.size() < need.size() * TILES * TILES:
-		return false
-	var o := 0
-	for q : int in need:
-		ground[q] = h.slice(o, o + TILES * TILES)
-		o += TILES * TILES
-	return true
-
-
-## Уровень глади озера в точке (м мира), NO_LAKE — озера нет. Озеро достаёт только до центров клеток, соседних
-## с его собственными (доля > 0, как share_at, но по каждому озеру отдельно): иначе у каскада доля нижнего озера
-## продолжала бы верхнее за перевал — стена воды над склоном (этап 7.3Е, шаг 3). Два озера — выше. В клетке моря озера нет.
-## Дальше центров — только в заливах, замкнутых берегом (extend).
+## Уровень глади озера в точке (м мира), NO_LAKE — озера нет. В краевых квадратах — по маскам плиток (extend), в залитых
+## целиком — уровень озера; два озера — выше. До extend — по центрам клеток: озеро достаёт до центров, соседних с его
+## собственными. В клетке моря озера нет.
 func level_at(p: Vector2) -> float:
 	var fx := p.x / step_m - 0.5
 	var fy := p.y / step_m - 0.5
@@ -317,9 +622,8 @@ func level_at(p: Vector2) -> float:
 	var y0 := floori(fy)
 	var q := clampi(y0, 0, n - 1) * n + clampi(x0, 0, n - 1)
 	if ext_flag[q] == 1:
-		var e := ext_key.bsearch(q)
-		var b := (floori(p.y / TILE_M - 8.0) & 15) * TILES + (floori(p.x / TILE_M - 8.0) & 15)
-		return ext_level[e] if (ext_mask[e * 8 + (b >> 5)] >> (b & 31)) & 1 == 1 else NO_LAKE
+		var e := _entry(q, p)
+		return ext_level[e] if e >= 0 else NO_LAKE
 	var x := clampi(floori(p.x / step_m), 0, n - 1)
 	var y := clampi(floori(p.y / step_m), 0, n - 1)
 	if map[y * n + x] <= NO_LAKE:
@@ -365,8 +669,8 @@ func share_at(p: Vector2) -> float:
 
 
 ## Для видеокарты одним буфером (uint): [0] n, [1] шаг (биты float), [2] где начинается карта уровня (биты float),
-## [3] где начинаются признаки (по байту на клетку, 4 в uint: 1 — клетка озера, 2 — в квадрате есть залив),
-## [4] квадратов с заливами, [5] где начинаются их номера, следом уровни (биты float) и маски по 8; n = 0 — озёр нет.
+## [3] где начинаются признаки (по байту на клетку, 4 в uint: 1 — клетка озера, 2 — в квадрате есть маски),
+## [4] записей масок, [5] где начинаются их квадраты, следом уровни (биты float) и маски по 8; n = 0 — озёр нет.
 func gpu_bytes() -> PackedByteArray:
 	var head := PackedInt32Array([n if count > 0 else 0, 0, 6, 6 + n * n, ext_key.size(), 6 + n * n + ceili(n * n / 4.0)])
 	var hb := head.to_byte_array()
@@ -386,4 +690,4 @@ func gpu_bytes() -> PackedByteArray:
 
 
 func memory_bytes() -> int:
-	return id.size() * 4 + map.size() * 4 + ext_flag.size() + ext_key.size() * 40 + count * 4 * 10
+	return id.size() * 4 + map.size() * 4 + ext_flag.size() + _sea.size() + ext_key.size() * 44 + count * 4 * 10

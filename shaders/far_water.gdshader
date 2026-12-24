@@ -26,6 +26,7 @@ const float NEAR_OVERLAP_M = 0.15;      // дальняя гладь заход�
 uniform sampler2D h_tex : filter_nearest;   // r — высота земли
 uniform sampler2D w_tex : filter_nearest;   // гладь: уровень, течение x, z, вид + уклон
 uniform int tex_size = 1;
+uniform float micro_k = 0.0;            // 1 — в высоте земли учесть мелкий рельеф (h_tex.b), как у земли уровня 0
 uniform float cell_m = 8.0;
 uniform vec4 hole_rect = vec4(0.0);
 uniform ivec4 collapse_cells = ivec4(0);
@@ -49,6 +50,7 @@ varying vec3 flow;       // x, z — течение, z — уклон
 varying vec2 look;       // доли: струи, озеро
 varying float surf_sink; // насколько опущена гладь, м
 varying float foam;      // пена 0…1 (шаг Г1)
+varying float land_y;    // настоящая высота земли (без опускания; в полосе перехода — «очень низко»)
 
 ivec2 tx(ivec2 gc) {
 	return ((gc % tex_size) + tex_size) % tex_size;
@@ -73,7 +75,8 @@ void vertex() {
 		VERTEX.xz += vec2(gc - g0) * cell_m;
 	}
 	vec4 wv = texelFetch(w_tex, tx(gc), 0);
-	float hg = texelFetch(h_tex, tx(gc), 0).r;
+	vec4 hv = texelFetch(h_tex, tx(gc), 0);
+	float hg = hv.r;
 	bool ok = wv.r > NO_WATER_BELOW;
 	float lev = ok ? wv.r : hg - DRY_SINK_M;
 	float k = 0.0;
@@ -107,6 +110,7 @@ void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	gen_xz = world_pos.xz - world_offset.xz;
 	water_y = lev;
+	land_y = k > 0.0 ? -1e5 : hg + hv.b * micro_k;
 	has = ok ? 1.0 : 0.0;
 	float ip = floor(wv.a);
 	flow = vec3(wv.g, wv.b, wv.a - ip);
@@ -115,7 +119,11 @@ void vertex() {
 }
 
 void fragment() {
+	float has_d = fwidth(has);   // > 0 — в треугольнике есть узел без уровня (само has у края сглаживание продолжает за 1)
 	if (has < 0.5) discard;
+	// Край сетки воды: гладь там наклонная (к узлу без уровня), а земля уровня 0 опущена, и вода проступала полосками
+	// на траве. Сравниваем с настоящей высотой земли.
+	if (has_d > 1e-4 && water_y < land_y) discard;
 	if (hole_radius > 0.0 && distance(world_pos.xz, hole_center.xz) < hole_radius) discard;
 	if (all(greaterThanEqual(world_pos.xz, hole_rect.xy)) && all(lessThan(world_pos.xz, hole_rect.zw))) discard;
 	if (near_mask_size > 0 && near_at(gen_xz + vec2(NEAR_OVERLAP_M)) && near_at(gen_xz - vec2(NEAR_OVERLAP_M))

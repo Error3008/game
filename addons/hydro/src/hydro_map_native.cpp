@@ -44,6 +44,7 @@ void HydroMapNative::_bind_methods() {
 	HYDRO_BIND_PARAM(FLOAT, sea_level)
 	HYDRO_BIND_PARAM(FLOAT, inland_sea_min_km2)
 	HYDRO_BIND_PARAM(FLOAT, plain_cut_m)
+	HYDRO_BIND_PARAM(FLOAT, swamp_mean_m)
 	HYDRO_BIND_PARAM(FLOAT, mount_keep_m)
 	HYDRO_BIND_PARAM(FLOAT, mount_cut_m)
 	HYDRO_BIND_PARAM(FLOAT, mount_depth_k)

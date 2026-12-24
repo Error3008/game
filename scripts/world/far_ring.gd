@@ -159,6 +159,7 @@ func setup() -> void:
 		wm.shader = WATER_SHADER
 		wm.set_shader_parameter("tex_size", lv.tex_size)
 		wm.set_shader_parameter("cell_m", lv.cell)
+		wm.set_shader_parameter("micro_k", 1.0 if i == 0 else 0.0)
 		wm.set_shader_parameter("sink_m", sink_m if i == 0 else 0.0)
 		wm.set_shader_parameter("bed_sink_m", sink_m if i == 0 else 0.0)   # земля под ним опущена так же
 		wm.set_shader_parameter("sink_from", water_sink_from_m if i == 0 else 0.0)

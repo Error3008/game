@@ -5,6 +5,8 @@ extends RefCounted
 ## 1) заливка по приоритету (8 соседей) → озёра 7.0.2;
 ## 2) какие озёра оставить, какие прорезать (решение владельца 7.0.3): равнины — прорезать мельче plain_cut_m,
 ##    горы — оставить глубже mount_keep_m, вода не глубже mount_depth_k·√площади (дно поднимается);
+##    болото (равнинная яма со средней глубиной меньше swamp_mean_m) — прорезать до дна; в спущенных равнинных ямах
+##    воды нет, река идёт насквозь руслом (решение владельца 2026-12-24);
 ##    горную яму мельче — прорезать не глубже mount_cut_m, остаток ямы — озеро (решение владельца 2026-12-23);
 ##    уровень ямы не ниже озера дальше по стоку, иначе её прорез прошёл бы сквозь то озеро ниже его воды;
 ## 3) поверхность стока S (вода озёр, дно прорезов);
@@ -18,6 +20,8 @@ var sea_level: float = 0.0
 var inland_sea_min_km2: float = 10.0
 ## Равнинные ямы мельче этого — прорезать, м.
 var plain_cut_m: float = 1.0
+## Болота: равнинные ямы со средней глубиной меньше этого — прорезать, м.
+var swamp_mean_m: float = 1.0
 ## Горное озеро оставить, если глубже, м.
 var mount_keep_m: float = 40.0
 ## Прорез горной ямы не глубже, м; что глубже — остаётся озером.
@@ -78,6 +82,7 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 	lab.resize(nn)
 	var lk_s := PackedFloat64Array([0.0])
 	var lk_min := PackedFloat64Array([0.0])
+	var lk_mean := PackedFloat64Array([0.0])
 	var lk_cells := PackedInt32Array([0])
 	var queue := PackedInt32Array()
 	queue.resize(nn)
@@ -91,11 +96,13 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 		queue[0] = s
 		var smax := -INF
 		var hmin := INF
+		var hsum := 0.0
 		while qh < qt:
 			var idx := queue[qh]
 			qh += 1
 			smax = maxf(smax, fill[idx])
 			hmin = minf(hmin, h[idx])
+			hsum += h[idx]
 			@warning_ignore("integer_division")
 			var y := idx / n
 			var x := idx - y * n
@@ -111,6 +118,7 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 					qt += 1
 		lk_s.append(smax)
 		lk_min.append(hmin)
+		lk_mean.append(smax - hsum / qt)
 		lk_cells.append(qt)
 	var nl := lk_s.size()
 	var mz := _mount_zone()
@@ -124,17 +132,21 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 	level.resize(nl)
 	var cap := PackedFloat64Array()
 	cap.resize(nl)
+	# спущенные равнинные ямы: воды в них нет
+	var dry := PackedByteArray()
+	dry.resize(nl)
 	var cell_m2 := step_m * step_m
 	for l in range(1, nl):
 		var is_mount := mount[l] == 1 and lk_s[l] >= mount_lake_min_m
 		var depth := lk_s[l] - lk_min[l]
-		var keep := depth > mount_keep_m if is_mount else depth > plain_cut_m
+		var keep := depth > mount_keep_m if is_mount else (depth > plain_cut_m and lk_mean[l] >= swamp_mean_m)
 		if keep:
 			level[l] = lk_s[l]
 		elif is_mount:
 			level[l] = maxf(lk_min[l], lk_s[l] - mount_cut_m)
 		else:
 			level[l] = lk_min[l]
+			dry[l] = 1
 		cap[l] = mount_depth_k * sqrt(lk_cells[l] * cell_m2) if is_mount else INF
 	# Вниз по стоку уровни не растут: яма не ниже озёр на своём пути к морю. Порядок заливки — от моря вверх,
 	# в каждую яму она входит через одну клетку, поэтому нижние озёра к этому времени уже посчитаны.
@@ -194,7 +206,7 @@ func build(heights: PackedFloat64Array, size: int, step: float) -> void:
 	raised = PackedFloat64Array()
 	raised.resize(nn)
 	for i in nn:
-		if lab[i] > 0:
+		if lab[i] > 0 and dry[lab[i]] == 0:
 			water[i] = maxf(g[i] - hb[i], 0.0)
 		cut[i] = maxf(h[i] - surface[i], 0.0)
 		raised[i] = hb[i] - h[i]

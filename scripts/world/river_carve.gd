@@ -40,7 +40,7 @@ var cell_start := PackedInt32Array()
 var cell_items := PackedInt32Array()
 ## Устья, не дошедшие до воды озера или моря (берега озёр — по клеткам 64 м): русло продлено прямым
 ## куском до ближайшей воды в веере ±TAIL_FAN_DEG от течения (шаг 1 м, до TAIL_MAX_M), с заходом в воду
-## на TAIL_INTO_M; дно — уровень устья − глубина, полуширина — как в устье, врез — до дна по всему куску.
+## на TAIL_INTO_M; дно — уровень устья − глубина (у опущенного озера сходит к его уровню − глубина), полуширина — как в устье, врез — до дна по всему куску.
 const TAIL_MAX_M := 300
 const TAIL_FAN_DEG := 60
 const TAIL_FAN_STEP_DEG := 10
@@ -51,14 +51,34 @@ var tails : int = 0
 const TAIL_F := 5
 const MISS_SIDE := 3
 var tail_data := PackedFloat64Array()
+## Истоки из озёр, начавшиеся на суше (исток — по клеткам 64 м, берег — по земле): русло продлено вверх прямой до ближайшей воды
+## своего озера в веере ±HEAD_FAN_DEG от «против течения», не дальше HEAD_MAX_M и не глубже HEAD_CUT_M (иначе — ущелье),
+## кусками по ~HEAD_STEP_M. Вода сходит от уровня озера к уровню истока ровно, но не выше берегов; дно под ней — на FILL глубины.
+## Круче HEAD_SLOPE (озеро совсем рядом) вода до истока стоит на уровне озера, а спускается быстриной уже в реке (RiverWater._outlets).
+## Озеро ниже истока больше чем на HEAD_UP_M — не тянется: вода текла бы вверх.
+const HEAD_MAX_M := 160
+const HEAD_FAN_DEG := 90
+const HEAD_STEP_M := 8.0
+const HEAD_CUT_M := 16.0
+const HEAD_UP_M := 0.1
+const HEAD_SLOPE := 0.3
+## Русло доводится до такой глубины озера, м: на мели у берега воды не видно, и река начиналась бы тупиком (нет такой рядом — до любой воды).
+const HEAD_WET_M := 0.3
+## Берег выше воды продления хотя бы на столько, м.
+const HEAD_FREE_M := 0.1
+## Сколько истоков продлено; по кускам, вниз по течению, — HEAD_F чисел: участок, x0, y0, x1, y1, уровень воды 0, 1,
+## путь от берега озера до начала куска, м (−1 — кусок в самом озере), падение всего продления, м.
+var heads : int = 0
+const HEAD_F := 9
+var head_data := PackedFloat64Array()
 ## Наибольший врез в центре, м; время сборки, с.
 var max_cut : float = 0.0
 var build_time : float = 0.0
 
 
 ## height(Vector2) -> float — высота рельефа без прореза (TerrainSampler.height_m), для продления устьев;
-## пустая — устья не продлеваются.
-func build(rn: RiverNet, world_size: float, height: Callable = Callable()) -> void:
+## пустая — устья не продлеваются. lakes — LakeMap после extend, для продления истоков; null — не продлеваются.
+func build(rn: RiverNet, world_size: float, height: Callable = Callable(), lakes: RefCounted = null) -> void:
 	var t0 := Time.get_ticks_usec()
 	var ne := rn.edge_count()
 	var per := RiverNet.CURVE_PARTS + 1
@@ -101,6 +121,12 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable()) -> vo
 	if height.is_valid():
 		for e in ne:
 			_tail(rn, e, height, reach_of)
+	heads = 0
+	head_data.clear()
+	if height.is_valid() and lakes != null:
+		for e in ne:
+			if rn.lake_cell.has(rn.edge_src[e]):
+				_head(rn, e, height, lakes, reach_of)
 	count = chain.size()
 	_group_by_chain()
 	# сетка поиска: подсчёт, затем раскладка
@@ -188,7 +214,9 @@ func _tail(rn: RiverNet, e: int, height: Callable, reach_of: Dictionary) -> void
 	var o := (e * per + RiverNet.CURVE_PARTS) * 2
 	var p1 := Vector2(rn.curve[o], rn.curve[o + 1])
 	var lv := rn.level[d]
-	if float(height.call(p1)) < lv:
+	# озеро опущено — тянуть до воды при его новом уровне
+	var top : float = rn.mouth_level.get(d, lv)
+	if float(height.call(p1)) < top:
 		return
 	var p0 := Vector2(rn.curve[o - 2], rn.curve[o - 1])
 	var dir := (p1 - p0).normalized() if p1 != p0 else Vector2.RIGHT
@@ -197,7 +225,7 @@ func _tail(rn: RiverNet, e: int, height: Callable, reach_of: Dictionary) -> void
 	for a in range(-TAIL_FAN_DEG, TAIL_FAN_DEG + 1, TAIL_FAN_STEP_DEG):
 		var v := dir.rotated(deg_to_rad(a))
 		for t in range(1, mini(best, TAIL_MAX_M + 1)):
-			if float(height.call(p1 + v * float(t))) < lv:
+			if float(height.call(p1 + v * float(t))) < top:
 				best = t
 				best_v = v
 				break
@@ -205,14 +233,16 @@ func _tail(rn: RiverNet, e: int, height: Callable, reach_of: Dictionary) -> void
 		return
 	var w := rn.width[d]
 	var bed := lv - (RiverNet.BED_DEPTH_M + w * RiverNet.BED_DEPTH_K)
+	var bed2 := bed - maxf(lv - top, 0.0)
 	var len_m := float(best) + TAIL_INTO_M
 	var p2 := p1 + best_v * len_m
 	var c := 0.0
 	for t in range(0, ceili(len_m) + 1):
-		c = maxf(c, float(height.call(p1 + best_v * minf(float(t), len_m))) - bed)
+		var at := minf(float(t), len_m)
+		c = maxf(c, float(height.call(p1 + best_v * at)) - lerpf(bed, bed2, at / len_m))
 	if c <= 0.0:
 		return
-	piece.append_array([p1.x, p1.y, p2.x, p2.y, bed, bed, w * 0.5, w * 0.5, c, c])
+	piece.append_array([p1.x, p1.y, p2.x, p2.y, bed, bed2, w * 0.5, w * 0.5, c, c])
 	var ch := rn.edge_chain[e]
 	chain.append(ch)
 	casc.append(0)
@@ -220,6 +250,105 @@ func _tail(rn: RiverNet, e: int, height: Callable, reach_of: Dictionary) -> void
 	max_cut = maxf(max_cut, c)
 	tails += 1
 	tail_data.append_array([e, p1.x, p1.y, p2.x, p2.y])
+
+
+## Продление истока участка e вверх до воды его озера (см. HEAD_MAX_M), если исток на суше.
+func _head(rn: RiverNet, e: int, height: Callable, lakes: RefCounted, reach_of: Dictionary) -> void:
+	var s := rn.edge_src[e]
+	var ids : PackedInt32Array = lakes.get("id")
+	var li := ids[int(rn.lake_cell[s])]
+	if li < 0:
+		return
+	var top : float = (lakes.get("level") as PackedFloat32Array)[li]
+	var per := RiverNet.CURVE_PARTS + 1
+	# исток уже в воде или первый участок сам проходит через это озеро
+	for q in per:
+		var o := (e * per + q) * 2
+		var c := Vector2(rn.curve[o], rn.curve[o + 1])
+		if int(lakes.call("id_at", c)) == li and float(height.call(c)) < top - HEAD_WET_M:
+			return
+	var w := rn.width[s]
+	var dep := RiverNet.BED_DEPTH_M + w * RiverNet.BED_DEPTH_K
+	var under := RiverCascade.FILL * dep
+	var own := maxf(rn.level[s] - dep + under, rn.floor_level[s])
+	if top < own - HEAD_UP_M:
+		return
+	var p := Vector2(rn.curve[e * per * 2], rn.curve[e * per * 2 + 1])
+	var next := Vector2(rn.curve[e * per * 2 + 2], rn.curve[e * per * 2 + 3])
+	var back := (p - next).normalized() if p != next else Vector2.RIGHT
+	var best := HEAD_MAX_M + 1
+	var v := back
+	for wet : float in [HEAD_WET_M, 0.0]:
+		for a in range(-HEAD_FAN_DEG, HEAD_FAN_DEG + 1, TAIL_FAN_STEP_DEG):
+			var u := back.rotated(deg_to_rad(a))
+			for t in range(2, best, 2):
+				var c := p + u * float(t)
+				if int(lakes.call("id_at", c)) == li and float(height.call(c)) < top - wet:
+					best = t
+					v = u
+					break
+		if best <= HEAD_MAX_M:
+			break
+	if best > HEAD_MAX_M:
+		return
+	var deep := best
+	# от истока до самой воды, дальше — мель на уровне озера
+	for t in best:
+		var c := p + v * float(t)
+		if int(lakes.call("id_at", c)) == li and float(height.call(c)) < top:
+			best = t
+			break
+	# земля через метр от истока вверх: ось и самый низкий из берегов у края глади
+	var side := v.orthogonal() * (w * 0.5 + under / BANK_K)
+	var axis := PackedFloat64Array()
+	var bank := PackedFloat64Array()
+	for t in best + 1:
+		var c := p + v * float(t)
+		axis.append(float(height.call(c)))
+		bank.append(minf(float(height.call(c + side)), float(height.call(c - side))) - HEAD_FREE_M)
+	var parts := maxi(1, roundi(best / HEAD_STEP_M)) if best > 0 else 0
+	var end := top if top - own > HEAD_SLOPE * best else own
+	var at := PackedInt32Array()
+	var lv := PackedFloat64Array()   # от берега (0) к истоку (parts)
+	for i in parts + 1:
+		var f := float(i) / maxi(parts, 1)
+		var t := roundi(best * (1.0 - f))
+		var z := lerpf(top, end, f)
+		if i > 0 and i < parts and end == own:
+			for j in range(maxi(t - int(HEAD_STEP_M * 0.5), 0), mini(t + int(HEAD_STEP_M * 0.5), best) + 1):
+				z = minf(z, bank[j])
+			z = maxf(minf(z, lv[i - 1]), minf(own, top))
+		at.append(t)
+		lv.append(z)
+	var cut := PackedFloat64Array()
+	for i in parts:
+		var c := 0.0
+		for t in range(at[i + 1], at[i] + 1):
+			c = maxf(c, axis[t] - lerpf(lv[i + 1], lv[i], float(t - at[i + 1]) / maxi(at[i] - at[i + 1], 1)) + under)
+		if c > HEAD_CUT_M:
+			return
+		cut.append(c)
+	var into := p + v * (deep + TAIL_INTO_M)
+	var shoal := 0.0   # врез по мели
+	for t in range(best, deep + 1):
+		shoal = maxf(shoal, float(height.call(p + v * float(t))) - top + under)
+	var shore := p + v * float(best)
+	var ch := rn.edge_chain[e]
+	for i in range(-1, parts):
+		var a := into if i < 0 else p + v * float(at[i])
+		var b := shore if i < 0 else p + v * float(at[i + 1])
+		var z0 := top if i < 0 else lv[i]
+		var z1 := top if i < 0 else lv[i + 1]
+		var c := shoal if i < 0 else cut[i]
+		# у истока дно — как у самой реки
+		var bed1 := rn.level[s] - dep if i == parts - 1 else z1 - under
+		piece.append_array([a.x, a.y, b.x, b.y, z0 - under, bed1, w * 0.5, w * 0.5, c, c])
+		chain.append(ch)
+		casc.append(0)
+		reach_of[ch] = maxf(float(reach_of.get(ch, 0.0)), w * 0.5 + c / BANK_K)
+		max_cut = maxf(max_cut, c)
+		head_data.append_array([e, a.x, a.y, b.x, b.y, z0, z1, -1.0 if i < 0 else float(best - at[i]), top - end])
+	heads += 1
 
 
 ## Куски одной цепочки — подряд (порядок цепочек — по первому появлению): тогда в каждой клетке сетки
@@ -349,6 +478,35 @@ func cut_grid(ox: float, oy: float, side: int, step: float, heights: PackedFloat
 				any = true
 	if not any:
 		out.clear()
+	return out
+
+
+## Где на сетке side × side точек с шагом step от (ox, oy), м, врез вообще возможен: 1 — прямоугольник куска, расширенный
+## на досягаемость его цепочки (как в сетке поиска). Пусто — нигде. Дешёвый отсев перед cut_at.
+func near_grid(ox: float, oy: float, side: int, step: float) -> PackedByteArray:
+	var out := PackedByteArray()
+	var span := (side - 1) * step
+	var cand := pieces_in_rect(ox, oy, ox + span, oy + span)
+	if cand.is_empty():
+		return out
+	var reach := {}
+	for p in cand:
+		var o := p * F
+		var r := maxf(piece[o + 6], piece[o + 7]) + maxf(piece[o + 8], piece[o + 9]) / BANK_K
+		if casc[p] > 0:
+			r += (cascade.step_max[casc[p] - 1] + RiverCascade.BOWL_M) / RiverCascade.WALL_K + RiverCascade.WIDEN_M
+		reach[chain[p]] = maxf(float(reach.get(chain[p], 0.0)), r)
+	out.resize(side * side)
+	for p in cand:
+		var o := p * F
+		var r : float = reach[chain[p]] + 0.01
+		var x0 := maxi(ceili((minf(piece[o], piece[o + 2]) - r - ox) / step), 0)
+		var x1 := mini(floori((maxf(piece[o], piece[o + 2]) + r - ox) / step), side - 1)
+		var y0 := maxi(ceili((minf(piece[o + 1], piece[o + 3]) - r - oy) / step), 0)
+		var y1 := mini(floori((maxf(piece[o + 1], piece[o + 3]) + r - oy) / step), side - 1)
+		for y in range(y0, y1 + 1):
+			for x in range(x0, x1 + 1):
+				out[y * side + x] = 1
 	return out
 
 

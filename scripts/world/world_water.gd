@@ -134,11 +134,24 @@ func _run() -> void:
 		rc.build(rn, sampler.world_size, sampler.height_m)
 		times["прорез"] = rc.build_time
 		_carve_result = rc
-		lm.extend(_section_heights, rc)
-		times["озёра"] += lm.ext_time
+		lm.extend(_section_heights, rc, sampler.micro_noise)
+		# опущенные озёра: устья тянутся до их воды, реки у них — на новом уровне; река, прорезавшая край, опускает озеро до себя
+		# истоки — тоже, поэтому прорез строится заново всегда
+		rn.sink_mouths(lm.id, lm.level)
+		rc.build(rn, sampler.world_size, sampler.height_m, lm)
+		times["прорез"] += rc.build_time
 		var rw := RiverWater.new()
 		rw.build(rn, rc, sampler.world_size, sampler.water_level, hm.get("seed_mask"), lm)
 		times["вода рек"] = rw.build_time
+		if lm.sink(rw):
+			rn.sink_mouths(lm.id, lm.level)
+			rc.build(rn, sampler.world_size, sampler.height_m, lm)
+			times["прорез"] += rc.build_time
+			rw = RiverWater.new()
+			rw.build(rn, rc, sampler.world_size, sampler.water_level, hm.get("seed_mask"), lm)
+			times["вода рек"] += rw.build_time
+		lm.finish()
+		times["озёра"] += lm.ext_time
 		_river_water_result = rw
 	_free_gpu()
 	times["всего"] = (Time.get_ticks_usec() - t_all) / 1e6

@@ -58,10 +58,11 @@ const CASC_FAR_CELL := 2.0
 const LOGIC_SOURCES := {
 	"res://scripts/world/terrain_sampler.gd": "d8aacdd81edcf7351a046b15a1aa2dc1",
 	"res://scripts/world/biome_data.gd": "1fcc055814549e8d9ba4139533578138",
-	"res://scripts/world/river_cascade.gd": "fd3f0a518955dd2c8b12d2c6d9976a23",
-	"res://scripts/world/river_carve.gd": "ca142821820962ec1f39ff8d9d6b6bf7",
-	"res://scripts/world/river_water.gd": "3fab6700d44e7c29d3ccd17aae05827a",
-	"res://scripts/world/lake_map.gd": "2f31d5825e809523f9158621f1ea68b5",
+	"res://scripts/world/river_cascade.gd": "d2d7e36cc0249518302154d3195d009a",
+	"res://scripts/world/river_carve.gd": "62fa3a1d048a5b251bb82028777deea3",
+	"res://scripts/world/river_water.gd": "2cba879dcf77572532e927c5c5266d24",
+	"res://scripts/world/lake_map.gd": "97ae591d3e2805704f1cf1e31b1283b1",
+	"res://scripts/world/lake_spread.gd": "f800ff2a47ad21d0b6682ff9d91f05d1",
 	"res://scripts/world/fresh_water_mesh.gd": "99e08b15b80a821ad8cd06a53e2bb098",
 }
 
@@ -406,7 +407,7 @@ static func _f(v: float) -> String:
 
 ## Числа каскада (river_cascade.gd, river_water.gd _step) для шейдера.
 func _cascade_defs() -> String:
-	var v := {"CASC_FAR_CELL": CASC_FAR_CELL, "CASC_RUN": RiverCascade.FACE_RUN_M, "CASC_JET": RiverCascade.JET_M,
+	var v := {"CASC_FAR_CELL": CASC_FAR_CELL, "CASC_RUN": RiverCascade.FACE_RUN_M, "CASC_JET": RiverCascade.JET_M, "CASC_EDGE": RiverCascade.EDGE_M,
 			"CASC_BOWL": RiverCascade.BOWL_M, "CASC_WADE": RiverCascade.WADE_M, "CASC_FILL": RiverCascade.FILL, "CASC_LOW": RiverCascade.LOW_M, "CASC_WIDEN": RiverCascade.WIDEN_M, "CASC_WALL_K": RiverCascade.WALL_K,
 			"CASC_ROCK_OUT": RiverCascade.ROCK_OUT_M, "CASC_FOOT": RiverCascade.FOOT_M, "CASC_POOL_FOAM": RiverCascade.POOL_FOAM, "CASC_FACE_FOAM": RiverCascade.FACE_FOAM,
 			"BED_D0": RiverNet.BED_DEPTH_M, "BED_D1": RiverNet.BED_DEPTH_K, "STEP_HW0": RiverWater.STEP_HW0,
@@ -454,7 +455,7 @@ float cascade_lift_@N(int tb, int id, float lv) {
 vec4 cascade_@N(int tb, int id, float z, float jet, float foam0) {
 	int o = tb + int(@F(tb + id * 2 - 2));
 	int n = int(@F(tb + id * 2 - 1));
-	if (z >= @F(o) || z <= @F(o + n * CASC_ROW)) return vec4(0.0, 0.0, -1.0, 0.0);
+	if (z >= @F(o) - CASC_EDGE || z <= @F(o + n * CASC_ROW) + CASC_EDGE) return vec4(0.0, 0.0, -1.0, 0.0);
 	int i = 0;
 	while (i < n - 1 && z <= @F(o + (i + 1) * CASC_ROW)) i++;
 	float top = @F(o + i * CASC_ROW);
@@ -809,7 +810,7 @@ vec4 river_line(vec2 p) {
 }
 
 // lake_map.gd level_at: выше из озёр, чья собственная доля в точке > 0; в клетке моря озера нет; в квадрате
-// с заливом (extend) — по маске плиток TILE_M
+// с маской (extend) — по плиткам TILE_M
 float lake_level(vec2 p) {
 	int n = int(L[0]);
 	if (n == 0) return NO_LAKE;
@@ -834,7 +835,10 @@ float lake_level(vec2 p) {
 			if (int(L[eb + m]) < q) e = m + 1; else hi = m;
 		}
 		int b = (int(floor(p.y / LAKE_TILE - 8.0)) & 15) * 16 + (int(floor(p.x / LAKE_TILE - 8.0)) & 15);
-		return ((L[eb + en * 2 + e * 8 + (b >> 5)] >> (b & 31)) & 1u) != 0u ? uintBitsToFloat(L[eb + en + e]) : lv;
+		// два озера в одном квадрате — две записи подряд, действует более высокая
+		for (; e < en && int(L[eb + e]) == q; e++)
+			if (((L[eb + en * 2 + e * 8 + (b >> 5)] >> (b & 31)) & 1u) != 0u) lv = max(lv, uintBitsToFloat(L[eb + en + e]));
+		return lv;
 	}
 	if (uintBitsToFloat(L[mb + y * n + x]) <= NO_LAKE) return lv;
 	float tx = fx - float(x0);

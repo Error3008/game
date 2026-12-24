@@ -35,6 +35,7 @@ public:
 	HYDRO_PARAM(double, sea_level)
 	HYDRO_PARAM(double, inland_sea_min_km2)
 	HYDRO_PARAM(double, plain_cut_m)
+	HYDRO_PARAM(double, swamp_mean_m)
 	HYDRO_PARAM(double, mount_keep_m)
 	HYDRO_PARAM(double, mount_cut_m)
 	HYDRO_PARAM(double, mount_depth_k)

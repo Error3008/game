@@ -14,6 +14,7 @@ struct Params {
 	double sea_level = 0.0;
 	double inland_sea_min_km2 = 10.0;
 	double plain_cut_m = 1.0;
+	double swamp_mean_m = 1.0;
 	double mount_keep_m = 40.0;
 	double mount_cut_m = 8.0;
 	double mount_depth_k = 0.1;
@@ -268,7 +269,7 @@ void build(int n, double step_m, const double *h, const Params &pr, const Out &o
 	t0 = t1;
 	// 2) Озёра: связные области (8 соседей), уровень, дно, площадь; горы.
 	std::vector<int32_t> lab(nn, 0);
-	std::vector<double> lk_s{ 0.0 }, lk_min{ 0.0 };
+	std::vector<double> lk_s{ 0.0 }, lk_min{ 0.0 }, lk_mean{ 0.0 };
 	std::vector<int64_t> lk_cells{ 0 };
 	std::vector<int32_t> queue(nn);
 	auto in_lake = [&](int64_t k) { return fill[k] > h[k] && fill[k] > pr.sea_level; };
@@ -280,11 +281,12 @@ void build(int n, double step_m, const double *h, const Params &pr, const Out &o
 		lab[s] = cur;
 		int64_t qh = 0, qt = 1;
 		queue[0] = (int32_t)s;
-		double smax = -INF, hmin = INF;
+		double smax = -INF, hmin = INF, hsum = 0.0;
 		while (qh < qt) {
 			int32_t idx = queue[qh++];
 			smax = gmax(smax, fill[idx]);
 			hmin = gmin(hmin, h[idx]);
+			hsum += h[idx];
 			int y = idx / n;
 			int x = idx - y * n;
 			for (int d = 0; d < 8; d++) {
@@ -301,6 +303,7 @@ void build(int n, double step_m, const double *h, const Params &pr, const Out &o
 		}
 		lk_s.push_back(smax);
 		lk_min.push_back(hmin);
+		lk_mean.push_back(smax - hsum / (double)qt);
 		lk_cells.push_back(qt);
 	}
 	const size_t nl = lk_s.size();
@@ -313,15 +316,17 @@ void build(int n, double step_m, const double *h, const Params &pr, const Out &o
 	}
 	// Уровень каждого озера и предел глубины воды.
 	std::vector<double> level(nl, 0.0), cap(nl, 0.0);
+	std::vector<uint8_t> dry(nl, 0); // спущенные равнинные ямы: воды в них нет
 	const double cell_m2 = step_m * step_m;
 	for (size_t l = 1; l < nl; l++) {
 		bool is_mount = mount[l] == 1 && lk_s[l] >= pr.mount_lake_min_m;
 		double depth = lk_s[l] - lk_min[l];
-		bool keep = is_mount ? depth > pr.mount_keep_m : depth > pr.plain_cut_m;
+		bool keep = is_mount ? depth > pr.mount_keep_m : (depth > pr.plain_cut_m && lk_mean[l] >= pr.swamp_mean_m);
 		if (keep) {
 			level[l] = lk_s[l];
 		} else {
 			level[l] = is_mount ? gmax(lk_min[l], lk_s[l] - pr.mount_cut_m) : lk_min[l];
+			dry[l] = is_mount ? 0 : 1;
 		}
 		cap[l] = is_mount ? pr.mount_depth_k * std::sqrt((double)lk_cells[l] * cell_m2) : INF;
 	}
@@ -392,7 +397,7 @@ void build(int n, double step_m, const double *h, const Params &pr, const Out &o
 		}
 	}
 	for (int64_t i = 0; i < nn; i++) {
-		o.water[i] = lab[i] > 0 ? gmax(g[i] - hb[i], 0.0) : 0.0;
+		o.water[i] = lab[i] > 0 && dry[lab[i]] == 0 ? gmax(g[i] - hb[i], 0.0) : 0.0;
 		o.cut[i] = gmax(h[i] - surface[i], 0.0);
 		o.raised[i] = hb[i] - h[i];
 	}

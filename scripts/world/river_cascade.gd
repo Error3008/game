@@ -17,6 +17,8 @@ const BIG_M := 85.0
 ## отстоит от скалы.
 const FACE_RUN_M := 1.2
 const JET_M := 0.6
+## Ближе этого к краю каскада ступеней уже нет, м: ровный плёс под водопадом стоит точно на краю, и округление решало бы за него.
+const EDGE_M := 0.001
 ## Обрыв занимает не больше этой доли ступени (на очень крутых водопадах).
 const FACE_MAX := 0.5
 ## Чаша под струёй: глубже дна реки и шире русла в середине ступени, м.
@@ -219,7 +221,7 @@ static func rock(st: Vector4, bowl_m: float, wide: float, dist: float) -> float:
 func at(id: int, z: float, jet: float, foam0: float = 0.0) -> Vector4:
 	var o := int(table[id * 2 - 2])
 	var n := int(table[id * 2 - 1])
-	if z >= table[o] or z <= table[o + n * ROW]:
+	if z >= table[o] - EDGE_M or z <= table[o + n * ROW] + EDGE_M:
 		return Vector4(0.0, 0.0, -1.0, 0.0)
 	var i := 0
 	while i < n - 1 and z <= table[o + (i + 1) * ROW]:

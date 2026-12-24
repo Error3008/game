@@ -10,6 +10,12 @@ extends RefCounted
 
 ## Порог водосбора реки, км² (решение владельца 7.0.5: 0,5).
 const MIN_AREA_KM2 := 0.5
+## Ручей до стольких участков, в который сверху не впадает озеро, — не река (решение владельца 2026-12-24).
+const SHORT_EDGES := 5
+## Протока озеро — озеро до стольких участков, чьи озёра отличаются по уровню не больше чем на LINK_DROP_M, м, — не река:
+## озёра рядом живут отдельно (решение владельца 2026-12-24). Уровни — прохода воды, до опускания озёр (LakeMap.extend).
+const LINK_EDGES := 6
+const LINK_DROP_M := 2.0
 ## Ширина: от MIN_WIDTH_M до MAX_WIDTH_M у реки с наибольшим водосбором (по √водосбора).
 const MIN_WIDTH_M := 2.0
 const MAX_WIDTH_M := 50.0
@@ -54,6 +60,8 @@ var up := PackedInt32Array()
 ## Участки: узел-начало (клетка реки) и узел-конец; по возрастанию номера клетки начала.
 var edge_src := PackedInt32Array()
 var edge_dst := PackedInt32Array()
+## Истоки из озёр: узел без притоков → клетка озера, которое в него вытекает (с наибольшим водосбором).
+var lake_cell := {}
 ## Центр клетки, цель (дно долины), точка плавной линии по узлам, м.
 var cx := PackedFloat64Array()
 var cy := PackedFloat64Array()
@@ -78,6 +86,8 @@ var carve := PackedFloat64Array()
 var carve_pt := PackedFloat64Array()
 ## Уровень воды озера или моря, куда впадает цепочка узла (ниже него уровень не опускается).
 var floor_level := PackedFloat64Array()
+## Устья в озёрах, опущенных до настоящего берега (sink_mouths): узел → уровень озера, м.
+var mouth_level := {}
 ## Прежний уровень (поверхность стока клетки), м — для сравнения.
 var surface0 := PackedFloat64Array()
 ## По участкам: доля длины кривой в её точках (CURVE_PARTS + 1 на участок, от 0 до 1) — уровень вдоль участка
@@ -157,6 +167,7 @@ func _graph(hm: RefCounted) -> void:
 				area_max = a
 			if a >= MIN_AREA_KM2 and water[i] <= 0.0 and rec[i] >= 0:
 				riv.append(i)
+	riv = _without_short(riv, acc, rec, water, hm.get("surface"), sea)
 	# узлы: клетки рек и их приёмники, по возрастанию номера клетки
 	var all := riv.duplicate()
 	for c in riv:
@@ -193,6 +204,12 @@ func _graph(hm: RefCounted) -> void:
 		if acc[c] >= best[d]:
 			best[d] = acc[c]
 			up[d] = s
+	lake_cell.clear()
+	for i in nn:
+		if water[i] > 0.0 and acc[i] >= MIN_AREA_KM2 and rec[i] >= 0:
+			var k := ix[rec[i]]
+			if k >= 0 and down[k] >= 0 and up[k] < 0 and (not lake_cell.has(k) or acc[i] > acc[int(lake_cell[k])]):
+				lake_cell[k] = i
 	cx.resize(m)
 	cy.resize(m)
 	area.resize(m)
@@ -205,6 +222,46 @@ func _graph(hm: RefCounted) -> void:
 		cy[k] = (y + 0.5) * step_m
 		area[k] = acc[c]
 		width[k] = maxf(MIN_WIDTH_M, MAX_WIDTH_M * sqrt(acc[c] / area_max))
+
+
+## Клетки рек без коротких ручьёв (SHORT_EDGES) и без проток между озёрами почти одного уровня (LINK_EDGES, LINK_DROP_M):
+## река — всё дерево клеток до общего устья. Остальные протоки из озёр остаются.
+func _without_short(riv: PackedInt32Array, acc: PackedFloat64Array, rec: PackedInt32Array, water: PackedFloat64Array,
+		surf: PackedFloat64Array, sea: PackedByteArray) -> PackedInt32Array:
+	var is_riv := PackedByteArray()
+	is_riv.resize(n * n)
+	for c in riv:
+		is_riv[c] = 1
+	var root := PackedInt32Array()
+	root.resize(riv.size())
+	var size := {}   # клетка у устья → участков в реке
+	for i in riv.size():
+		var c := riv[i]
+		while is_riv[rec[c]] == 1:
+			c = rec[c]
+		root[i] = c
+		size[c] = int(size.get(c, 0)) + 1
+	var from_lake := {}   # клетка у устья → уровень самого высокого озера, вытекающего в реку, м
+	for i in n * n:
+		if water[i] > 0.0 and acc[i] >= MIN_AREA_KM2 and rec[i] >= 0 and is_riv[rec[i]] == 1:
+			var c := rec[i]
+			while is_riv[rec[c]] == 1:
+				c = rec[c]
+			from_lake[c] = maxf(float(from_lake.get(c, -INF)), surf[i])
+	var out := PackedInt32Array()
+	for i in riv.size():
+		var c := root[i]
+		var edges := int(size[c])
+		if not from_lake.has(c):
+			if edges > SHORT_EDGES:
+				out.append(riv[i])
+			continue
+		var mouth := rec[c]
+		var link := edges <= LINK_EDGES and water[mouth] > 0.0 and sea[mouth] == 0 \
+				and float(from_lake[c]) - surf[mouth] <= LINK_DROP_M
+		if not link:
+			out.append(riv[i])
+	return out
 
 
 ## Разрез через каждую клетку реки поперёк направления «главный приток → приёмник» (как 7.0.6).
@@ -626,3 +683,20 @@ func _falls() -> void:
 			rapids_drop.append(tot)
 			for r in run:
 				edge_kind[r] = KIND_RAPIDS
+
+
+## Озёра опущены (LakeMap.extend, sink): нижний уровень цепочек, впадающих в них, — новый уровень озера. false — ничего не изменилось.
+func sink_mouths(lake_id: PackedInt32Array, lake_level: PackedFloat32Array) -> bool:
+	var any := false
+	var order := _topo()
+	for i in range(order.size() - 1, -1, -1):
+		var k := order[i]
+		if down[k] >= 0:
+			floor_level[k] = floor_level[down[k]]
+			continue
+		var li := lake_id[nodes[k]]
+		if li >= 0 and lake_level[li] < floor_level[k] - 0.001:
+			floor_level[k] = lake_level[li]
+			mouth_level[k] = floor_level[k]
+			any = true
+	return any
