@@ -160,7 +160,7 @@ func set_biomes(list: Array[BiomeData]) -> void:
 			break
 		if _pixel_count >= PIXEL_MAX or not _pixel_ok(b):
 			push_warning("Биом «%s»: граница в пикселе не поддерживается (нужно: среди трёх верхних слоёв, " % b.name
-					+ "без условий влажности и холмистости, без травы) — рисуется по узлам")
+					+ "без условий влажности, холмистости и сырости, без травы) — рисуется по узлам")
 			break
 		_pixel_count += 1
 	for k in range(_pixel_count, _land_order.size()):
@@ -170,7 +170,8 @@ func set_biomes(list: Array[BiomeData]) -> void:
 
 static func _pixel_ok(b: BiomeData) -> bool:
 	return b.humidity_range.x <= -1.0 and b.humidity_range.y >= 2.0 \
-			and b.hilliness_range.x <= -1.0 and b.hilliness_range.y >= 2.0 and b.grass_density <= 0.0
+			and b.hilliness_range.x <= -1.0 and b.hilliness_range.y >= 2.0 \
+			and b.wetness_range.x <= -1.0 and b.wetness_range.y >= 2.0 and b.grass_density <= 0.0
 
 
 ## Шум по умолчанию, если в инспекторе не задан: гладкий симплекс с октавами.
@@ -433,20 +434,21 @@ func bare_at(pos: Vector2, h: float) -> float:
 ## Веса биомов в точке (порядок списка biomes), в сумме 1; h — высота из height_m(), м; slope — крутизна, °.
 ## Под водой — только водный биом. На суше биомы ложатся слоями по приоритету: каждый берёт
 ## долю (вес своих условий) от того, что осталось; самый нижний забирает остаток.
-func biome_weights(pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
-	return _layer_weights(pos, h, slope, 0)
+## wet — сырость точки 0…1 (water_near.gd wetness); 0 — вдали от воды или вода не нужна.
+func biome_weights(pos: Vector2, h: float, slope: float, wet: float = 0.0) -> PackedFloat32Array:
+	return _layer_weights(pos, h, slope, 0, wet)
 
 
 ## Веса «под» слоями с границей в пикселе: как если бы этих слоёв не было (их рисует видеокарта поверх).
 ## w — веса из biome_weights() для той же точки. Без таких слоёв — сами w.
-func under_weights(w: PackedFloat32Array, pos: Vector2, h: float, slope: float) -> PackedFloat32Array:
+func under_weights(w: PackedFloat32Array, pos: Vector2, h: float, slope: float, wet: float = 0.0) -> PackedFloat32Array:
 	if _pixel_count == 0 or h <= water_level:
 		return w
 	var rest := 1.0
 	for k in range(_pixel_count):
 		rest -= w[_land_order[k]]
 	if rest < 0.01:
-		return _layer_weights(pos, h, slope, _pixel_count)
+		return _layer_weights(pos, h, slope, _pixel_count, wet)
 	var u := w.duplicate()
 	for k in range(_pixel_count):
 		u[_land_order[k]] = 0.0
@@ -455,7 +457,7 @@ func under_weights(w: PackedFloat32Array, pos: Vector2, h: float, slope: float) 
 	return u
 
 
-func _layer_weights(pos: Vector2, h: float, slope: float, first: int) -> PackedFloat32Array:
+func _layer_weights(pos: Vector2, h: float, slope: float, first: int, wet: float) -> PackedFloat32Array:
 	var w := PackedFloat32Array()
 	w.resize(biomes.size())
 	if h <= water_level:
@@ -469,7 +471,7 @@ func _layer_weights(pos: Vector2, h: float, slope: float, first: int) -> PackedF
 	var last := _land_order.size() - 1
 	for k in range(first, last):
 		var i := _land_order[k]
-		var share := remaining * biomes[i].climate_window(above, slope, temp, hum, hills)
+		var share := remaining * biomes[i].climate_window(above, slope, temp, hum, hills, wet)
 		w[i] = share
 		remaining -= share
 		if remaining <= 0.0:

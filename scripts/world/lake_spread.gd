@@ -49,6 +49,7 @@ var exits := {}                   # плитки за краем озёрных 
 var wait := {}                    # квадраты, чьих высот не хватило
 var leak : bool = false
 var mask := {}                    # квадрат -> 8 чисел маски
+var wet_mask := {}                # то же, но без плиток берега (для расстояния до воды, LakeNear)
 
 
 func run() -> void:
@@ -249,6 +250,8 @@ func _mask() -> void:
 		var b := (uy & 15) * TILES + (ux & 15)
 		bits[b >> 5] |= 1 << (b & 31)
 	_put(last, bits)
+	for q : int in mask:
+		wet_mask[q] = (mask[q] as PackedInt32Array).duplicate()
 	for i in edge:
 		@warning_ignore("integer_division")
 		var ty := y0 + i / w

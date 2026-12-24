@@ -150,6 +150,7 @@ extends Node3D
 	preload("res://resources/world/biomes/rock_high.tres"),
 	preload("res://resources/world/biomes/snow.tres"),
 	preload("res://resources/world/biomes/sand.tres"),
+	preload("res://resources/world/biomes/wet_meadow.tres"),
 ]
 
 @export_group("Enemies (временный простой спавн)")
@@ -895,9 +896,9 @@ func _on_water_ready() -> void:
 			if lm.area_km2[i] >= 1.0:
 				big += 1
 			sp = maxf(sp, lm.spread[i])
-		print("Озёра: %d (от 1 км²: %d; спущено реками: %d), опущено до берега %d (до %.2f м), до реки %d (до %.2f м), переливается %d, разброс уровня в озере до %.3f м, память %.2f МБ, сборка %.3f + %.2f с" % [
+		print("Озёра: %d (от 1 км²: %d; спущено реками: %d), опущено до берега %d (до %.2f м), до реки %d (до %.2f м), переливается %d, разброс уровня в озере до %.3f м, память %.2f МБ, сборка %.3f + %.2f с (расстояние до воды %.2f)" % [
 				lm.count - lm.drained, big, lm.drained, lm.lowered - lm.sunk, lm.lower_max, lm.sunk, lm.sunk_max, lm.open_left, sp,
-				lm.memory_bytes() / 1048576.0, lm.build_time, lm.ext_time])
+				lm.memory_bytes() / 1048576.0, lm.build_time, lm.ext_time, lm.near_time])
 	if water.river_water != null:
 		var rw := water.river_water
 		print("Вода рек: кусков %d, концов на уровне озера/моря %d, с пеной %d (из них пятно под водопадом/порогами %d), память %.2f МБ, сборка %.3f с" % [
@@ -911,6 +912,10 @@ func _on_water_ready() -> void:
 		fw.sea_mask = water.sea_mask
 		fw.sea_step = WorldWater.STEP_M
 		fw.sea_level = water_level
+		var near := chunk_builder.water_near
+		near.river_water = water.river_water
+		near.lakes = water.lakes
+		near.sea_level = water_level
 	if object_scatter != null:
 		object_scatter.set_carve(water.carve, water.river_water, water.lakes)
 	if far_ring != null:

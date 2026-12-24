@@ -7,6 +7,7 @@ extends RefCounted
 
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
 const FreshWaterMesh := preload("res://scripts/world/fresh_water_mesh.gd")
+const WaterNear := preload("res://scripts/world/water_near.gd")
 
 var sampler : TerrainSampler
 var chunk_size : int = 16
@@ -16,6 +17,8 @@ var cell_size : float = 1.0
 var carve : RiverCarve = null
 ## Гладь рек и озёр чанка (этап 7.3 Б1): поля задаёт мир вместе с прорезом; без них гладь не строится.
 var fresh_water := FreshWaterMesh.new()
+## Сырость у рек и озёр для биомов (water_near.gd, этап 7.4): поля задаёт мир вместе с прорезом; без них — 0.
+var water_near := WaterNear.new()
 
 
 ## Сетка высот и цветов чанка c: (chunk_size+1)² точек, индекс xi * grid_size + zi.
@@ -96,10 +99,11 @@ func grid(c: Vector2) -> Dictionary:
 			var dx := (hx[k + ext] - hx[k - ext]) / (2.0 * cell_size)
 			var dz := (hx[k + 1] - hx[k - 1]) / (2.0 * cell_size)
 			var slope := rad_to_deg(atan(sqrt(dx * dx + dz * dz)))
-			var w := sampler.biome_weights(pos, h, slope)
+			var wet := water_near.wetness(pos.x, pos.y, h)
+			var w := sampler.biome_weights(pos, h, slope, wet)
 			colors[xi * grid_size + zi]  = sampler.color_from_weights(w)
 			far_colors[xi * grid_size + zi] = sampler.far_color_from_weights(w)
-			var u := sampler.under_weights(w, pos, h, slope)
+			var u := sampler.under_weights(w, pos, h, slope, wet)
 			under_colors[xi * grid_size + zi] = sampler.color_from_weights(u)
 			under_far[xi * grid_size + zi] = sampler.far_color_from_weights(u)
 			edge[(xi * grid_size + zi) * 2]     = sampler.temperature_base(pos)

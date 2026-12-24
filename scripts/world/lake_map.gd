@@ -7,6 +7,7 @@ extends RefCounted
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
 const RiverNet := preload("res://scripts/world/river_net.gd")
 const LakeSpread := preload("res://scripts/world/lake_spread.gd")
+const LakeNear := preload("res://scripts/world/lake_near.gd")
 ## «Озера нет» в карте уровня, м.
 const NO_LAKE := -10000.0
 ## Кольцо вокруг клеток озера, клеток.
@@ -62,6 +63,13 @@ var gone := PackedByteArray()
 ## Крошечных озёр без реки, которые не наполнены (TINY_CELLS).
 var tiny : int = 0
 var ext_time : float = 0.0
+## Расстояние до воды озёр (finish, LakeNear): номер квадрата по возрастанию (у двух озёр в одном квадрате — две записи
+## подряд), озеро и по LakeNear.BYTES байт на запись; near_flag — по квадрату: 1 — есть записи, 2 — залит целиком.
+var near_key := PackedInt32Array()
+var near_lake := PackedInt32Array()
+var near_dist := PackedByteArray()
+var near_flag := PackedByteArray()
+var near_time : float = 0.0
 ## Море прохода воды (HydroMap.seed_mask).
 var _sea := PackedByteArray()
 ## Только на время extend и sink (finish): см. _prepare; _slot — где в _ground и _near лежат плитки квадрата (−1 — высот нет);
@@ -77,6 +85,7 @@ var _micro := PackedFloat32Array()    # сам мелкий шум: врез р�
 var _near := PackedByteArray()
 var _quads : Array[PackedInt32Array] = []
 var _masks := []
+var _wet := []   # по озеру: квадрат -> плитки воды (LakeSpread.wet_mask)
 var _dry := PackedByteArray()
 var build_time : float = 0.0
 
@@ -251,8 +260,9 @@ func sink(rw: RefCounted) -> bool:
 	return not changed.is_empty()
 
 
-## Освободить то, что нужно только на время extend и sink.
+## Конец расчёта: расстояние до воды по готовым озёрам, затем освободить то, что нужно только на время extend и sink.
 func finish() -> void:
+	_build_near()
 	_heights = Callable()
 	_carve = null
 	_noise = null
@@ -264,6 +274,7 @@ func finish() -> void:
 	_near.clear()
 	_quads.clear()
 	_masks.clear()
+	_wet.clear()
 	_dry.clear()
 
 
@@ -283,6 +294,8 @@ func _prepare() -> void:
 	_quads.clear()
 	_masks.clear()
 	_masks.resize(count)
+	_wet.clear()
+	_wet.resize(count)
 	_dry.resize(count)
 	_dry.fill(0)
 	for li in count:
@@ -355,6 +368,7 @@ func _spread_all(lakes: PackedInt32Array, lv: PackedFloat32Array) -> PackedInt32
 		if s.leak:
 			out.append(s.li)
 		_masks[s.li] = s.mask
+		_wet[s.li] = s.wet_mask
 		_dry[s.li] = 1 if s.water.is_empty() else 0
 	return out
 
@@ -507,6 +521,86 @@ func _covers(li: int, p: Vector2, lv: float) -> bool:
 	var m : PackedInt32Array = (_masks[li] as Dictionary).get(q, PackedInt32Array())
 	var b := ((t.y - 8) & 15) * TILES + ((t.x - 8) & 15)
 	return not m.is_empty() and (m[b >> 5] >> (b & 31)) & 1 == 1 and _slot[q] >= 0 and _job(li, lv).wet(q, t.x, t.y, true)
+
+
+## Расстояние до воды: каждое озеро своей задачей, записи — по возрастанию квадрата.
+func _build_near() -> void:
+	var t0 := Time.get_ticks_usec()
+	near_key.clear()
+	near_lake.clear()
+	near_dist.clear()
+	near_flag.resize(n * n)
+	near_flag.fill(0)
+	var jobs : Array[LakeNear] = []
+	var of := PackedInt32Array()
+	for li in count:
+		if _wet.size() <= li or _wet[li] == null or not id_alive(li):
+			continue
+		var s := LakeNear.new()
+		s.n = n
+		s.wet = _wet[li]
+		jobs.append(s)
+		of.append(li)
+	var job_of := {}
+	for k in of.size():
+		job_of[of[k]] = jobs[k]
+	for q in range(n + 1, n * n - n - 1):
+		if _full[q] == 0 or not id_alive(_own[q]):
+			continue
+		near_flag[q] = 2
+		# внутри озера квадраты далеко от берега не нужны
+		if _full[q - 1] + _full[q + 1] + _full[q - n] + _full[q + n] \
+				+ _full[q - n - 1] + _full[q - n + 1] + _full[q + n - 1] + _full[q + n + 1] < 8 and job_of.has(_own[q]):
+			(job_of[_own[q]] as LakeNear).full[q] = true
+	if not jobs.is_empty():
+		for s in jobs:
+			s.flag = near_flag
+		var g := WorkerThreadPool.add_group_task(func(k: int) -> void: jobs[k].run(), jobs.size(), -1, true, "озёра: расстояние")
+		WorkerThreadPool.wait_for_group_task_completion(g)
+	var order := PackedInt64Array()   # квадрат, задача, запись задачи
+	for k in jobs.size():
+		for e in jobs[k].key.size():
+			order.append((jobs[k].key[e] << 40) | (k << 20) | e)
+	order.sort()
+	for o in order:
+		var k := (o >> 20) & 0xfffff
+		var e := o & 0xfffff
+		var q := o >> 40
+		near_key.append(q)
+		near_lake.append(of[k])
+		near_dist.append_array(jobs[k].dist.slice(e * LakeNear.BYTES, (e + 1) * LakeNear.BYTES))
+		near_flag[q] |= 1
+	near_time = (Time.get_ticks_usec() - t0) / 1e6
+	ext_time += near_time
+
+
+## Озёра рядом с точкой: [уровень, м; расстояние до воды, м (0 — в ней), …] — по паре на озеро; пусто — ближе ~30 м их нет.
+func shore_at(p: Vector2) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	var fx := p.x / step_m - 0.5
+	var fy := p.y / step_m - 0.5
+	var x0 := clampi(floori(fx), 0, n - 1)
+	var y0 := clampi(floori(fy), 0, n - 1)
+	var q := y0 * n + x0
+	if near_flag.is_empty() or near_flag[q] == 0:
+		return out
+	if near_flag[q] & 2:
+		out.append_array([level[id[q]], 0.0])
+	if near_flag[q] & 1:
+		var tx := clampf((fx - x0) * TILES, 0.0, TILES)
+		var ty := clampf((fy - y0) * TILES, 0.0, TILES)
+		var ix := mini(int(tx), TILES - 1)
+		var iy := mini(int(ty), TILES - 1)
+		tx -= ix
+		ty -= iy
+		var e := near_key.bsearch(q)
+		while e < near_key.size() and near_key[e] == q:
+			var b := e * LakeNear.BYTES + iy * LakeNear.SIDE + ix
+			var d := lerpf(lerpf(near_dist[b], near_dist[b + 1], tx),
+					lerpf(near_dist[b + LakeNear.SIDE], near_dist[b + LakeNear.SIDE + 1], tx), ty)
+			out.append_array([level[near_lake[e]], d / LakeNear.SCALE])
+			e += 1
+	return out
 
 
 ## Маски озёр — в списки ext_* по возрастанию номера квадрата.
@@ -672,7 +766,8 @@ func share_at(p: Vector2) -> float:
 ## [3] где начинаются признаки (по байту на клетку, 4 в uint: 1 — клетка озера, 2 — в квадрате есть маски),
 ## [4] записей масок, [5] где начинаются их квадраты, следом уровни (биты float) и маски по 8; n = 0 — озёр нет.
 func gpu_bytes() -> PackedByteArray:
-	var head := PackedInt32Array([n if count > 0 else 0, 0, 6, 6 + n * n, ext_key.size(), 6 + n * n + ceili(n * n / 4.0)])
+	var head := PackedInt32Array([n if count > 0 else 0, 0, 8, 8 + n * n, ext_key.size(), 8 + n * n + ceili(n * n / 4.0), near_key.size(), 0])
+	head[7] = head[5] + ext_key.size() * 2 + ext_mask.size()
 	var hb := head.to_byte_array()
 	hb.encode_float(4, step_m)
 	if count == 0:
@@ -680,14 +775,23 @@ func gpu_bytes() -> PackedByteArray:
 	var flags := PackedByteArray()
 	flags.resize(ceili(n * n / 4.0) * 4)
 	for i in n * n:
-		flags[i] = (1 if id[i] >= 0 else 0) + ext_flag[i] * 2
+		flags[i] = (1 if id[i] >= 0 else 0) + ext_flag[i] * 2 + (near_flag[i] * 4 if not near_flag.is_empty() else 0)
 	hb.append_array(map.to_byte_array())
 	hb.append_array(flags)
 	hb.append_array(ext_key.to_byte_array())
 	hb.append_array(ext_level.to_byte_array())
 	hb.append_array(ext_mask.to_byte_array())
+	# расстояние до воды (shore_at): квадраты, уровни их озёр, записи по LakeNear.BYTES
+	var near_level := PackedFloat32Array()
+	near_level.resize(near_key.size())
+	for e in near_key.size():
+		near_level[e] = level[near_lake[e]]
+	hb.append_array(near_key.to_byte_array())
+	hb.append_array(near_level.to_byte_array())
+	hb.append_array(near_dist)
 	return hb
 
 
 func memory_bytes() -> int:
-	return id.size() * 4 + map.size() * 4 + ext_flag.size() + _sea.size() + ext_key.size() * 44 + count * 4 * 10
+	return id.size() * 4 + map.size() * 4 + ext_flag.size() + _sea.size() + ext_key.size() * 44 + count * 4 * 10 \
+			+ near_key.size() * 8 + near_dist.size() + near_flag.size()

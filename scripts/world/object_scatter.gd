@@ -12,6 +12,7 @@ const TRUNK_COLLISION_SINK : float = 1.0
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
 const RiverWater := preload("res://scripts/world/river_water.gd")
 const LakeMap := preload("res://scripts/world/lake_map.gd")
+const WaterNear := preload("res://scripts/world/water_near.gd")
 
 var sampler : TerrainSampler
 var chunk_size : int = 16
@@ -30,6 +31,8 @@ var carve : RiverCarve = null
 var river_water : RiverWater = null
 var lakes : LakeMap = null
 const SHORE_M := 0.2
+## Сырость у рек и озёр для весов биомов (water_near.gd, этап 7.4); без воды — 0.
+var water_near := WaterNear.new()
 
 # Копии собственных шумов спавна объектов с сидом от сида мира (null — своего шума нет).
 var _spawn_noises : Array[FastNoiseLite] = []
@@ -203,7 +206,12 @@ func biome_weights_cell(pos: Vector2, cache: Dictionary = {}, cell_m: float = BI
 	if cache.has(key):
 		return cache[key]
 	var center := (Vector2(key) + Vector2(0.5, 0.5)) * cell_m
-	var w := sampler.biome_weights(center, sampler.height_m(center), 0.0)
+	var h := sampler.height_m(center)
+	# Сырость — от земли с прорезом (как в чанке), остальное — от рельефа без него.
+	var wet := 0.0
+	if river_water != null or lakes != null:
+		wet = water_near.wetness(center.x, center.y, h - (carve.cut_at(center.x, center.y, h).x if carve != null else 0.0))
+	var w := sampler.biome_weights(center, h, 0.0, wet)
 	cache[key] = w
 	return w
 
@@ -232,6 +240,9 @@ func set_carve(c: RiverCarve, rw: RiverWater = null, lm: LakeMap = null) -> void
 	carve = c
 	river_water = rw
 	lakes = lm
+	water_near.river_water = rw
+	water_near.lakes = lm
+	water_near.sea_level = water_level
 	_tiles_mutex.lock()
 	_tiles.clear()
 	_tiles_mutex.unlock()

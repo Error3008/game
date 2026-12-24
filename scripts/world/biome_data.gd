@@ -30,13 +30,16 @@ extends Resource
 ## Холмистость 0…1 (0 — равнина, 1 — холмистая область).
 @export var hilliness_range: Vector2 = Vector2(-10.0, 10.0)
 @export_range(0.0, 1.0, 0.01) var hilliness_blend: float = 0.0
+## Сырость 0…1: близость к реке или озеру (water_near.gd): 1 — у воды, 0 — дальше полосы или высоко над гладью.
+@export var wetness_range: Vector2 = Vector2(-10.0, 10.0)
+@export_range(0.0, 1.0, 0.01) var wetness_blend: float = 0.0
 
 @export_group("Покров")
 ## Голый биом (камень, снег): без объектов, даже соседних биомов на краю (траву убирает плотность травы 0).
 @export var bare: bool = false
 ## Граница в пикселе: край этого слоя рисует видеокарта в каждой точке экрана — узкий (~30 см) и с лёгким
 ## шумом, по высоте, крутизне и температуре точки, а не по узлам сетки (иначе зубцы по треугольникам и мыло).
-## Только для самых верхних по приоритету слоёв (не больше трёх подряд) без условий влажности и холмистости,
+## Только для самых верхних по приоритету слоёв (не больше трёх подряд) без условий влажности, холмистости и сырости,
 ## без травы. Веса для объектов и травы по-прежнему считает процессор — граница на месте, где вес 0,5.
 @export var pixel_edge: bool = false
 
@@ -71,7 +74,7 @@ extends Resource
 
 ## Вес условий биома в точке, 0…1: произведение плавных окон по всем условиям.
 func climate_window(height_above_m: float, slope_deg: float, temperature: float,
-		humidity: float, hilliness: float) -> float:
+		humidity: float, hilliness: float, wetness: float = 0.0) -> float:
 	var w := window(height_above_m, height_range, height_blend)
 	if w <= 0.0:
 		return 0.0
@@ -84,7 +87,10 @@ func climate_window(height_above_m: float, slope_deg: float, temperature: float,
 	w *= window(humidity, humidity_range, humidity_blend)
 	if w <= 0.0:
 		return 0.0
-	return w * window(hilliness, hilliness_range, hilliness_blend)
+	w *= window(hilliness, hilliness_range, hilliness_blend)
+	if w <= 0.0:
+		return 0.0
+	return w * window(wetness, wetness_range, wetness_blend)
 
 
 ## Плавное окно: 1 внутри range (x — от, y — до), 0 снаружи, край ±blend вокруг каждой границы.

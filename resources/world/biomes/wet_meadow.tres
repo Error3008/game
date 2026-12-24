@@ -1,0 +1,23 @@
+[gd_resource type="Resource" script_class="BiomeData" format=3]
+
+[ext_resource type="Script" uid="uid://cpdg0ijd3qv6" path="res://scripts/world/biome_data.gd" id="1_biome"]
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="2_item"]
+[ext_resource type="Resource" path="res://resources/world/objects/bush_1.tres" id="o_bush_1"]
+[ext_resource type="Resource" uid="uid://cnpjdf4sdijae" path="res://resources/world/objects/flowers_1.tres" id="o_flowers_1"]
+[ext_resource type="Resource" uid="uid://c7u1txlikui6r" path="res://resources/world/objects/flowers_3.tres" id="o_flowers_3"]
+
+[resource]
+script = ExtResource("1_biome")
+name = "Сырой луг"
+ground_color = Color(0.2, 0.42, 0.14, 1)
+priority = 30
+wetness_range = Vector2(0.15, 10)
+wetness_blend = 0.15
+objects = Array[ExtResource("2_item")]([ExtResource("o_flowers_1"), ExtResource("o_flowers_3"), ExtResource("o_bush_1")])
+object_multipliers = Dictionary[ExtResource("2_item"), float]({
+ExtResource("o_flowers_1"): 0.6,
+ExtResource("o_flowers_3"): 1.5,
+ExtResource("o_bush_1"): 3.0
+})
+grass_color = Color(0.1, 0.62, 0.04, 1)
+grass_color_root = Color(0.02, 0.24, 0.02, 1)

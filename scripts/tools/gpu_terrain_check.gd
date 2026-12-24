@@ -32,6 +32,7 @@ const BAY_N := 4000
 const LAKE_N := 3000        # точек у озёр
 const FOAM_N := 2000        # точек у кусков рек с пеной (шаг Г1)
 const FreshWaterMeshScript := preload("res://scripts/world/fresh_water_mesh.gd")
+const WaterNearScript := preload("res://scripts/world/water_near.gd")
 const ObjectScatterScript := preload("res://scripts/world/object_scatter.gd")
 const SCENE_PATH := "res://scenes/generated_world.tscn"
 const MAP_N := 200          # сетка карты MAP_N × MAP_N по миру
@@ -428,16 +429,21 @@ func _water_pass(gt: GpuTerrain) -> int:
 	var a0 := Time.get_ticks_usec()
 	var gpu := gt.sample_points(cp, 1.0, PackedFloat32Array(), true)
 	var gpu_ms := (Time.get_ticks_usec() - a0) / 1000.0
-	var names := ["есть уровень", "в воде", "уровень", "течение", "вид", "полог в воде", "пена", "доля озера", "цвет дна"]
-	var tols := [0.0, 0.0, 0.01, 0.01, 0.0, 0.0, 0.01, 0.01, 1e-3]
-	var mx := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-	var over := [0, 0, 0, 0, 0, 0, 0, 0, 0]
-	var worst := [-1, -1, -1, -1, -1, -1, -1, -1, -1]
+	var names := ["есть уровень", "в воде", "уровень", "течение", "вид", "полог в воде", "пена", "доля озера", "цвет дна", "сырость", "веса у воды"]
+	var tols := [0.0, 0.0, 0.01, 0.01, 0.0, 0.0, 0.01, 0.01, 1e-3, 0.02, 0.01]
+	var mx := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	var over := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+	var worst := [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
 	var foam_n := 0
 	var wet_n := 0
 	var lake_n := 0
 	var blocked_n := 0
 	var edge_n := 0
+	var near := WaterNearScript.new()
+	near.river_water = rw
+	near.lakes = lm
+	near.sea_level = sm.water_level
+	var damp_n := 0
 	for i in cp.size():
 		var p := cp[i]
 		var o := i * st
@@ -449,7 +455,7 @@ func _water_pass(gt: GpuTerrain) -> int:
 		var gg := gpu[o + GpuTerrain.Out.HEIGHT]
 		var c_has := not is_nan(lc)
 		var g_has := lg > GpuTerrain.NO_WATER + 1.0
-		var ds := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+		var ds := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 		# есть ли уровень — важно только там, где вода видна (у той стороны, где уровень есть, он выше земли)
 		if c_has != g_has and ((c_has and lc > g + 0.01) or (g_has and lg > gg + 0.01)):
 			ds[0] = 1.0
@@ -482,6 +488,14 @@ func _water_pass(gt: GpuTerrain) -> int:
 						gpu[o + GpuTerrain.Out.WATER_SHARE])
 				for q in 3:
 					ds[8] = maxf(ds[8], absf(e[q] - gpu[o + int(v[1]) + q]))
+		# сырость — при земле видеокарты (высоту сверяют выше); веса — при её же крутизне и сырости
+		var wet := near.wetness(p.x, p.y, gg)
+		if wet > 0.0 and wet < 1.0:
+			damp_n += 1
+		ds[9] = absf(wet - gpu[o + GpuTerrain.Out.WET])
+		var bw := sm.biome_weights(p, gg, gpu[o + GpuTerrain.Out.SLOPE], gpu[o + GpuTerrain.Out.WET])
+		for bi in nb:
+			ds[10] = maxf(ds[10], absf(bw[bi] - gpu[o + GpuTerrain.Out.WEIGHTS + bi]))
 		# правило объектов: уровень реки (внутри глади) и озера (доля > 0), выше — полога нет
 		var obj := -INF
 		var r : PackedFloat32Array = rw.call("water_at", p.x, p.y)
@@ -494,7 +508,7 @@ func _water_pass(gt: GpuTerrain) -> int:
 			blocked_n += 1
 			if gpu[o + GpuTerrain.Out.CANOPY_COVER] > 0.0:
 				ds[5] = 1.0
-		for k in 9:
+		for k in 11:
 			if ds[k] > mx[k]:
 				mx[k] = ds[k]
 				worst[k] = i
@@ -502,8 +516,9 @@ func _water_pass(gt: GpuTerrain) -> int:
 				over[k] += 1
 	print("Точек %d (в воде — %d, из них озеро — %d, с пеной — %d; на линии берега ±2 см — %d; полог убран по правилу — %d), видеокарта %.1f мс" % [
 			cp.size(), wet_n, lake_n, foam_n, edge_n, blocked_n, gpu_ms])
+	print("Точек с сыростью между 0 и 1: %d" % damp_n)
 	var fails := 0
-	for k in 9:
+	for k in 11:
 		var l := "%-14s наиб %-9s допуск %-9s" % [names[k], _e(mx[k]), _e(tols[k])]
 		if over[k] > 0:
 			l += " !! ПРОВАЛ: сверх допуска %d" % over[k]

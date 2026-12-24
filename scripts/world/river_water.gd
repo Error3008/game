@@ -743,7 +743,8 @@ func memory_bytes() -> int:
 ## Вода реки в точке (x, y): [уровень, м; «внутри глади», м (полуширина глади − расстояние, > 0 — в воде);
 ## течение x, y (единичное, вниз по реке); уклон глади (падение на метр); вид (RiverNet.KIND_*, KIND_TAIL, KIND_OUTLET);
 ## пена 0…1; у водопадов — уровень самой низкой из рек, чьё русло здесь, м (RiverCascade.shallow), иначе INF;
-## доля озера 0…1; у ближайшей к воде реки — расстояние до края глади её быстрины у озера, м (INF — нет)]. Пусто — рек рядом нет (ближе reach м от края глади).
+## доля озера 0…1; у ближайшей к воде реки — расстояние до края глади её быстрины у озера, м (INF — нет);
+## полуширина её глади, м]. Пусто — рек рядом нет (ближе reach м от края глади).
 func water_at(x: float, y: float, reach: float = MARGIN_M) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
 	if count == 0:
@@ -870,7 +871,7 @@ func water_at(x: float, y: float, reach: float = MARGIN_M) -> PackedFloat32Array
 		fo = acc[best * A + 6] / ws
 		la = acc[best * A + 8] / ws
 	var fl := sqrt(fx * fx + fy * fy)
-	out.resize(10)
+	out.resize(11)
 	out[0] = lv / sw
 	out[1] = best_in
 	out[2] = fx / fl if fl > 0.0 else 0.0
@@ -881,6 +882,7 @@ func water_at(x: float, y: float, reach: float = MARGIN_M) -> PackedFloat32Array
 	out[7] = low
 	out[8] = la / sw
 	out[9] = outlet[best]
+	out[10] = acc[best * A + 2] / acc[best * A]
 	return out
 
 
