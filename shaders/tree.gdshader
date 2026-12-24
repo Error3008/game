@@ -8,6 +8,11 @@ uniform float wind_strength = 0.005;
 uniform float wind_speed = 1.5;
 uniform vec2 wind_direction = vec2(1.0, 0.5);
 uniform float stiffness = 1.2; 
+// Висячие пряди ивы (отметка в UV2 и альфе цвета, build_world_meshes.gd): частота относительно ветра,
+// запаздывание волны на метр длины (рад), во сколько раз усилить размах, записанный в модели.
+uniform float strand_speed = 1.3;
+uniform float strand_lag = 0.45;
+uniform float strand_swing = 1.0;
 uniform float trunk_flexibility : hint_range(0.0, 1.0) = 0.5; // Гибкость ствола (1.0 = как листва, 0.0 = бетон)
 
 // Сдвиг сцены к координатам от старта (ставит ChunkStreamer на каждый узел объектов, обновляет при
@@ -27,7 +32,10 @@ void vertex() {
     vec2 world_xz = world_pos.xz + scene_to_start;
     vec3 v_color = COLOR.rgb; 
     
-    float height_factor = max(0.0, VERTEX.y);
+    // Прядь: UV2 = (насколько ниже корня, м; размах, м), у остального UV2 = 0. Вместе с кроной она ходит
+    // так же, как её корень (высота корня, а не своя), а своё качание добавляется ниже.
+    float drop = UV2.x;
+    float height_factor = max(0.0, VERTEX.y + drop);
     float wind_time = TIME * wind_speed;
     
     // Доля кроны по цвету вершины: белый — крона (1), красный — ствол (0). У новых моделей между ними
@@ -53,6 +61,17 @@ void vertex() {
     vec2 wind_dir_norm = normalize(wind_direction);
     VERTEX.x += wind_dir_norm.x * wind_wave * sway;
     VERTEX.z += wind_dir_norm.y * wind_wave * sway;
+
+    if (drop > 0.0) {
+        // Маятник: волна идёт от корня к концу с запаздыванием, у каждой пряди свой сдвиг по времени.
+        float t = dot(MODEL_MATRIX[3].xz + scene_to_start, wind_direction) * 0.5 + wind_time * strand_speed
+                + COLOR.a * 6.2832 - drop * strand_lag;
+        float along = sin(t) * 0.8 + sin(t * 2.3 + COLOR.a * 17.0) * 0.2;
+        float across = 0.35 * sin(t * 0.77 + COLOR.a * 11.0);
+        vec2 off = (wind_dir_norm * along + vec2(-wind_dir_norm.y, wind_dir_norm.x) * across) * UV2.y * strand_swing;
+        VERTEX.xz += off;
+        VERTEX.y += dot(off, off) / (2.0 * drop);  // конец чуть приподнимается: длина пряди та же
+    }
 
     vec3 eye = lod_override ? lod_center : MAIN_CAM_INV_VIEW_MATRIX[3].xyz;
     float d = distance(MODEL_MATRIX[3].xyz, eye);

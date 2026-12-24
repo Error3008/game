@@ -5,6 +5,10 @@
 [ext_resource type="Resource" path="res://resources/world/objects/bush_1.tres" id="o_bush_1"]
 [ext_resource type="Resource" uid="uid://cnpjdf4sdijae" path="res://resources/world/objects/flowers_1.tres" id="o_flowers_1"]
 [ext_resource type="Resource" uid="uid://c7u1txlikui6r" path="res://resources/world/objects/flowers_3.tres" id="o_flowers_3"]
+[ext_resource type="Resource" path="res://resources/world/objects/reed_1.tres" id="o_reed_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/reed_2.tres" id="o_reed_2"]
+[ext_resource type="Resource" path="res://resources/world/objects/willow_1.tres" id="o_willow_1"]
+[ext_resource type="Resource" path="res://resources/world/objects/willow_2.tres" id="o_willow_2"]
 
 [resource]
 script = ExtResource("1_biome")
@@ -13,7 +17,7 @@ ground_color = Color(0.2, 0.42, 0.14, 1)
 priority = 30
 wetness_range = Vector2(0.15, 10)
 wetness_blend = 0.15
-objects = Array[ExtResource("2_item")]([ExtResource("o_flowers_1"), ExtResource("o_flowers_3"), ExtResource("o_bush_1")])
+objects = Array[ExtResource("2_item")]([ExtResource("o_flowers_1"), ExtResource("o_flowers_3"), ExtResource("o_bush_1"), ExtResource("o_reed_1"), ExtResource("o_reed_2"), ExtResource("o_willow_1"), ExtResource("o_willow_2")])
 object_multipliers = Dictionary[ExtResource("2_item"), float]({
 ExtResource("o_flowers_1"): 0.6,
 ExtResource("o_flowers_3"): 1.5,

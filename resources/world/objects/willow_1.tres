@@ -1,0 +1,25 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/willow_1.res" id="2_mesh"]
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
+seed = 120
+
+[resource]
+script = ExtResource("1_item")
+name = "willow_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 7.0
+trunk_radius = 0.6
+density_multiplier = 0.32
+scale_min = 0.8
+scale_max = 1.15
+far_visible = true
+spawn_noise = SubResource("FastNoiseLite_spawn")
+spawn_noise_size = 120.0
+spawn_threshold = 0.45
+max_slope = 25.0
+wetness_range = Vector2(0.55, 1)
+calm_water_only = true
+trunk_collision_radius = 0.42

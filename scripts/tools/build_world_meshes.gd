@@ -2,6 +2,7 @@ extends SceneTree
 ## Сборка мешей окружения (этап 5) из `models/*.glb` в `meshes/<имя>.res` с общими материалами.
 ## Запуск (из корня проекта, после того как редактор импортировал .glb):
 ##   python3 scripts/tools/run_headless.py res://scripts/tools/build_world_meshes.gd
+## Только одна группа (остальные файлы не трогаются): … build_world_meshes.gd -- reed
 ## Что делает:
 ## 1. Палитры: у моделей одной группы палитры одинаковые (копии могли дополняться между экспортами) —
 ##    берётся одна общая (первая, в которой цвета всех используемых моделями пикселей совпадают
@@ -18,6 +19,7 @@ extends SceneTree
 ##    цвет вершины красный (ствол почти не качается), кроне — белый, как у старых tree_1..3; у места,
 ##    где крона сидит на стволе, — переход (1, w, w), w растёт с расстоянием до ствола (TRUNK_BLEND_M),
 ##    чтобы крона там двигалась вместе со стволом и не отрывалась от него.
+## 6. Висячие пряди ивы (группа, "strands" — модели): отметка для ветра-маятника (tree.gdshader), см. _mark_strands.
 ## Печатает размеры: высоту, радиус кроны и радиус основания (у земли) — для настроек SpawnableItem.
 
 const TREE_SHADER := preload("res://shaders/tree.gdshader")
@@ -25,13 +27,15 @@ const OUT_MESH_DIR := "res://meshes/"
 const OUT_MAT_DIR := "res://materials/world/"
 
 ## Группа: модели, палитра (имя PNG без модели), ветер, двусторонность (для StandardMaterial3D).
+## Любое число из WIND можно задать группе своё (тростник: корень стоит, гнётся верх).
 const GROUPS : Array[Dictionary] = [
 	{"mat": "boulder", "palette": "boulder_palette", "wind": false, "two_sided": true,
 		"models": ["boulder_1", "boulder_2", "boulder_big"]},
 	{"mat": "bush", "palette": "bush_palette", "wind": true, "two_sided": true, "trunk": [3],
 		"models": ["bush_1", "bush_pine", "bush_dry", "spruce_1", "spruce_2"]},
-	{"mat": "tree", "palette": "tree_palette", "wind": true, "two_sided": true, "trunk": [0, 1, 5, 6, 9, 10],
-		"models": ["pine_1", "birch_1", "spruce_dead"]},
+	{"mat": "tree", "palette": "tree_palette", "wind": true, "two_sided": true, "trunk": [0, 1, 5, 6, 9, 10, 12],
+		"strands": ["willow_1", "willow_2"],
+		"models": ["pine_1", "birch_1", "spruce_dead", "willow_1", "willow_2"]},
 	{"mat": "wood", "palette": "wood_palette", "wind": false, "two_sided": true,
 		"models": ["log_1", "stump_1", "branches_1"]},
 	{"mat": "flower", "palette": "flower_palette", "wind": true, "two_sided": true,
@@ -40,19 +44,24 @@ const GROUPS : Array[Dictionary] = [
 		"models": ["mushroom_1", "cactus_1"]},
 	{"mat": "fern", "palette": "misc_palette", "wind": true, "two_sided": true,
 		"models": ["fern_1"]},
+	{"mat": "reed", "palette": "reed_palette", "wind": true, "two_sided": true, "stiffness": 1.2,
+		"models": ["reed_1", "reed_2"]},
 ]
 ## Трава: без материала.
 const GRASS_MODELS : Array[String] = ["grass_2", "grass_tall"]
 ## Упрощённые копии для среднего пояса (см. п. 4 выше).
-const FAR_HAND : Array[String] = ["spruce_1", "spruce_2", "pine_1"]
+const FAR_HAND : Array[String] = ["spruce_1", "spruce_2", "pine_1", "willow_1"]
 const FAR_AUTO : Array[String] = ["tree_1", "tree_2", "tree_3", "birch_1", "spruce_dead", "boulder_big"]
 const FAR_AUTO_MIN := 0.3
 ## Клетки коры в палитрах (поле "trunk" группы): деревья — 0, 1 сосна, 5, 6 берёза (кора и полоски),
-## 9, 10 сухая ель; кусты — 3 (стволы елей и куста).
+## 9, 10 сухая ель, 12 ива; кусты — 3 (стволы елей и куста).
 ## Расстояние от ствола, на котором крона качается уже в полную силу: м, но не больше доли высоты
 ## модели (у куста в метр переход на весь куст его бы почти остановил).
 const TRUNK_BLEND_M := 1.5
 const TRUNK_BLEND_K := 0.35
+## Размах конца пряди, м: STRAND_SWING_K · длина^STRAND_SWING_P (ива 3,5–5 м — 27–35 см, малая 0,8 м — ~11 см).
+const STRAND_SWING_K := 0.13
+const STRAND_SWING_P := 0.6
 ## Ветер для новых моделей (как у tree_shader_material.tres, кроме текстуры).
 const WIND := {"wind_strength": 0.05, "wind_speed": 1.5, "wind_direction": Vector2(1, 0.5),
 		"stiffness": 0.5, "trunk_flexibility": 0.2}
@@ -62,8 +71,20 @@ var _errors := 0
 
 func _initialize() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT_MAT_DIR))
+	var only := OS.get_cmdline_user_args()
 	for g: Dictionary in GROUPS:
-		_build_group(g)
+		if only.is_empty() or only.has(g["mat"]):
+			_build_group(g)
+	if not only.is_empty():
+		for g: Dictionary in GROUPS:
+			for m: String in g["models"]:
+				if only.has(g["mat"]) and FAR_HAND.has(m):
+					_build_far_hand(m)
+				elif only.has(g["mat"]) and FAR_AUTO.has(m):
+					_build_far_auto(m)
+		print("ИТОГ: ошибок %d (только %s)" % [_errors, ", ".join(only)])
+		quit(1 if _errors > 0 else 0)
+		return
 	for m: String in GRASS_MODELS:
 		var mesh := _source_mesh(m)
 		if mesh == null:
@@ -114,7 +135,7 @@ func _build_group(g: Dictionary) -> void:
 		sm.shader = TREE_SHADER
 		sm.set_shader_parameter("albedo_texture", tex)
 		for k: String in WIND:
-			sm.set_shader_parameter(k, WIND[k])
+			sm.set_shader_parameter(k, g.get(k, WIND[k]))
 		mat = sm
 	else:
 		var st := StandardMaterial3D.new()
@@ -133,7 +154,7 @@ func _build_group(g: Dictionary) -> void:
 	for m: String in models:
 		var mesh : ArrayMesh = meshes[m]
 		if g.has("trunk"):
-			mesh = _with_trunk_mask(mesh, g["trunk"], chosen.get_width())
+			mesh = _with_trunk_mask(mesh, g["trunk"], chosen.get_width(), (g.get("strands", []) as Array).has(m))
 		for s in range(mesh.get_surface_count()):
 			mesh.surface_set_material(s, mat)
 		_save_mesh(mesh, m)
@@ -204,7 +225,8 @@ func _grass_mesh(src: ArrayMesh) -> ArrayMesh:
 ## крона — (1, w, w), w = плавно от 0 у ствола до 1 на TRUNK_BLEND_M (не больше TRUNK_BLEND_K высоты)
 ## от ближайшей вершины ствола.
 ## Уровни упрощения (LOD) пересчитываются заново, как при импорте .glb.
-func _with_trunk_mask(src: ArrayMesh, cells: Array, palette_w: int) -> ArrayMesh:
+## strands — ещё и отметить висячие пряди (_mark_strands).
+func _with_trunk_mask(src: ArrayMesh, cells: Array, palette_w: int, strands: bool = false) -> ArrayMesh:
 	var trunk_pts := PackedVector3Array()
 	for s in range(src.get_surface_count()):
 		var a := src.surface_get_arrays(s)
@@ -236,12 +258,69 @@ func _with_trunk_mask(src: ArrayMesh, cells: Array, palette_w: int) -> ArrayMesh
 			cols[i] = Color(1, w, w)
 			blended += 1 if w < 0.999 else 0
 		total += uvs.size()
+		if strands:
+			_mark_strands(arrs, cols)
 		arrs[Mesh.ARRAY_COLOR] = cols
 		im.add_surface(src.surface_get_primitive_type(s), arrs, [], {}, src.surface_get_material(s),
 				src.surface_get_name(s))
 	im.generate_lods(60.0, 25.0, [])
 	print("  маска ствола: ствол %d, переход %d из %d вершин" % [trunk, blended, total])
 	return im.get_mesh()
+
+
+## Висячие пряди: конец — вершина кроны ниже всех своих соседей, которых ровно три (у низа купола их больше);
+## середина — эти три соседа; корень — вершины купола над серединой (сами не отмечаются, прядь на них висит).
+## Пишет UV2 = (насколько вершина ниже корня, м; размах, м) и сдвиг качания пряди в альфу цвета (0…1).
+## Размах растёт от корня к концу; у остальных вершин UV2 = 0 — ветер обычный.
+func _mark_strands(arrs: Array, cols: PackedColorArray) -> void:
+	var verts : PackedVector3Array = arrs[Mesh.ARRAY_VERTEX]
+	var idx : PackedInt32Array = arrs[Mesh.ARRAY_INDEX]
+	# Вершины грани не общие (жёсткие нормали) — соседи ищутся по месту вершины.
+	var near := {}
+	for t in range(0, idx.size(), 3):
+		for a in 3:
+			if cols[idx[t + a]].g == 0.0:
+				continue
+			var ka := verts[idx[t + a]].snappedf(0.001)
+			var set_a : Dictionary = near.get_or_add(ka, {})
+			for b in 3:
+				if b != a:
+					set_a[verts[idx[t + b]].snappedf(0.001)] = true
+	var mark := {}
+	var count := 0
+	var longest := 0.0
+	for tip: Vector3 in near:
+		var mids : Array = (near[tip] as Dictionary).keys()
+		if mids.size() != 3 or mids.any(func(m: Vector3) -> bool: return m.y <= tip.y + 0.05):
+			continue
+		var root_y := 0.0
+		var roots := 0
+		for m: Vector3 in mids:
+			for r: Vector3 in near[m]:
+				if r != tip and not mids.has(r):
+					root_y += r.y
+					roots += 1
+		if roots == 0:
+			continue
+		root_y /= roots
+		var length := root_y - tip.y
+		var swing := STRAND_SWING_K * pow(length, STRAND_SWING_P)
+		var shift := fposmod(count * 0.618034, 1.0)
+		for v: Vector3 in mids + [tip]:
+			var drop := maxf(root_y - v.y, 0.01)
+			mark[v] = Vector3(drop, swing * pow(drop / length, 1.3), shift)
+		count += 1
+		longest = maxf(longest, length)
+	var uv2 := PackedVector2Array()
+	uv2.resize(verts.size())
+	for i in verts.size():
+		var k := verts[i].snappedf(0.001)
+		if mark.has(k) and cols[i].g > 0.0:
+			var e : Vector3 = mark[k]
+			uv2[i] = Vector2(e.x, e.y)
+			cols[i].a = e.z
+	arrs[Mesh.ARRAY_TEX_UV2] = uv2
+	print("  прядей %d, самая длинная %.2f м" % [count, longest])
 
 
 ## Меш из импортированной модели (копия, чтобы не трогать кэш импорта).

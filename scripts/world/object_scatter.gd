@@ -13,6 +13,7 @@ const RiverCarve := preload("res://scripts/world/river_carve.gd")
 const RiverWater := preload("res://scripts/world/river_water.gd")
 const LakeMap := preload("res://scripts/world/lake_map.gd")
 const WaterNear := preload("res://scripts/world/water_near.gd")
+const RiverNet := preload("res://scripts/world/river_net.gd")
 
 var sampler : TerrainSampler
 var chunk_size : int = 16
@@ -31,6 +32,11 @@ var carve : RiverCarve = null
 var river_water : RiverWater = null
 var lakes : LakeMap = null
 const SHORE_M := 0.2
+## Спокойная вода (SpawnableItem.calm_water_only): река ближе CALM_REACH_M м от точки — не порог и не водопад,
+## уклон глади не больше CALM_SLOPE, пена не больше CALM_FOAM.
+const CALM_REACH_M := 8.0
+const CALM_SLOPE := 0.02
+const CALM_FOAM := 0.05
 ## Сырость у рек и озёр для весов биомов (water_near.gd, этап 7.4); без воды — 0.
 var water_near := WaterNear.new()
 
@@ -219,19 +225,23 @@ func biome_weights_cell(pos: Vector2, cache: Dictionary = {}, cell_m: float = BI
 ## Вес спавна типа ti в точке: биомы, в списках которых есть этот тип (вес × плотность объектов),
 ## умноженные на маску собственного шума объекта, если он задан.
 func spawn_weight_at(ti: int, pos: Vector2, cache: Dictionary = {}, cell_m: float = BIOME_CELL_M) -> float:
+	# Свой шум — первым: он дешевле весов биомов, а вне пятен веса уже не нужны.
+	var mask := 1.0
+	var noise := _spawn_noises[ti]
+	if noise != null:
+		var item := items[ti]
+		var raw_n := (noise.get_noise_2dv(pos) + 1.0) * 0.5
+		if item.spawn_curve != null:
+			raw_n = item.spawn_curve.sample_baked(raw_n)
+		mask = smoothstep(item.spawn_threshold - 0.08, item.spawn_threshold + 0.08, raw_n)
+		if mask <= 0.0:
+			return 0.0
 	var bw := biome_weights_cell(pos, cache, cell_m)
 	var f := _factors[ti]
 	var w := 0.0
 	for i in range(bw.size()):
 		w += f[i] * bw[i]
-	var noise := _spawn_noises[ti]
-	if noise != null and w > 0.0:
-		var item := items[ti]
-		var raw_n := (noise.get_noise_2dv(pos) + 1.0) * 0.5
-		if item.spawn_curve != null:
-			raw_n = item.spawn_curve.sample_baked(raw_n)
-		w *= smoothstep(item.spawn_threshold - 0.08, item.spawn_threshold + 0.08, raw_n)
-	return w
+	return w * mask
 
 
 ## Прорез русел (null — без прореза). Запас плиток сбрасывается: в нём места без прореза.
@@ -248,24 +258,115 @@ func set_carve(c: RiverCarve, rw: RiverWater = null, lm: LakeMap = null) -> void
 	_tiles_mutex.unlock()
 
 
-## Высота земли с прорезом русел; NAN — точка в русле (там объектов нет). h — высота рельефа в точке.
-func _carved(x: float, z: float, h: float) -> float:
-	if carve == null:
-		return h
-	var rc := carve.cut_at(x, z, h)
-	if rc.y > 0.0:
+## Разрешено ли типу стоять в воде рек и озёр (правило «глубина воды» включено).
+static func in_water(item: SpawnableItem) -> bool:
+	return item.water_depth_range.y > 0.0
+
+
+## Может ли тип стоять в квадрате min_x…max_x × min_z…max_z (м): false — ему нужна вода рек или озёр
+## (глубина или сырость больше нуля), а её рядом точно нет. Быстрый отсев до проверок по ячейкам.
+func _water_possible(item: SpawnableItem, min_x: float, min_z: float, max_x: float, max_z: float) -> bool:
+	if item.water_depth_range.x <= 0.0 and item.wetness_range.x <= 0.0:
+		return true
+	if lakes != null:
+		if lakes.near_flag.is_empty():
+			return true
+		# квадраты LakeMap.shore_at: без отметки озёр ближе ~30 м нет
+		var last := lakes.n - 1
+		for y in range(clampi(floori(min_z / lakes.step_m - 0.5), 0, last), clampi(floori(max_z / lakes.step_m - 0.5), 0, last) + 1):
+			for x in range(clampi(floori(min_x / lakes.step_m - 0.5), 0, last), clampi(floori(max_x / lakes.step_m - 0.5), 0, last) + 1):
+				if lakes.near_flag[y * lakes.n + x] != 0:
+					return true
+	if river_water == null:
+		return false
+	# Радиус квадрата + насколько тип может отойти от воды при своей наименьшей сырости.
+	var reach := Vector2(max_x - min_x, max_z - min_z).length() * 0.5
+	if item.water_depth_range.x <= 0.0:
+		reach += WaterNear.RIVER_MAX_M * (1.0 - item.wetness_range.x)
+	# Дальше предела поиска реки (он — от её оси) ответ «нет» ничего не значит — не отсеиваем.
+	if reach > RiverWater.FAR_REACH_M * 0.5:
+		return true
+	return not river_water.water_at((min_x + max_x) * 0.5, (min_z + max_z) * 0.5, reach).is_empty()
+
+
+## То же для клетки WATER_CELL_M вокруг точки (cache — на одну плитку): у реки большая часть плитки — суша,
+## у озера — глубина, и веса биомов там считать незачем.
+const WATER_CELL_M := 4.0
+## Запас: на сколько земля в клетке может быть выше, чем в её середине, и неточность расстояния до озера, м.
+const WATER_CELL_RISE_M := 4.0
+const WATER_CELL_LAKE_M := 8.0
+func _water_cell(item: SpawnableItem, x: float, z: float, cache: Dictionary) -> bool:
+	if item.water_depth_range.x <= 0.0 and item.wetness_range.x <= 0.0:
+		return true
+	var key := Vector2i(floori(x / WATER_CELL_M), floori(z / WATER_CELL_M))
+	if cache.has(key):
+		return cache[key]
+	var c := (Vector2(key) + Vector2(0.5, 0.5)) * WATER_CELL_M
+	var reach := WATER_CELL_M * 0.71 + spread(item)
+	var strip := 0.0 if item.water_depth_range.x > 0.0 else 1.0 - item.wetness_range.x
+	var level := -INF
+	if river_water != null:
+		var r := river_water.water_at(c.x, c.y, reach + WaterNear.RIVER_MAX_M * strip)
+		if not r.is_empty():
+			level = r[0]
+	if lakes != null:
+		var s := lakes.shore_at(c)
+		for i in range(0, s.size(), 2):
+			if s[i + 1] <= reach + WaterNear.LAKE_M * strip + WATER_CELL_LAKE_M:
+				level = maxf(level, s[i])
+	var ok := level > -INF
+	if ok and item.water_depth_range.y > 0.0:
+		ok = level - _ground(c.x, c.y) <= item.water_depth_range.y + WATER_CELL_RISE_M
+	cache[key] = ok
+	return ok
+
+
+## Спокойна ли вода у точки (r — ответ water_at с запасом CALM_REACH_M): рядом нет порогов, водопада
+## (и его хвоста), пены и уклона глади.
+static func _calm(r: PackedFloat32Array) -> bool:
+	if r.is_empty():
+		return true
+	var kind := int(r[5])
+	return kind != RiverNet.KIND_RAPIDS and kind != RiverNet.KIND_FALLS and kind != RiverWater.KIND_TAIL \
+			and r[4] <= CALM_SLOPE and r[6] <= CALM_FOAM
+
+
+## Высота земли с прорезом русел; NAN — объекту сюда нельзя: точка в русле (туда — только тем, кому можно
+## в воду, и только под гладью), а для них сразу и глубина со спокойствием воды (река ищется один раз: это дорого).
+## h — высота рельефа в точке, pos2d = Vector2(x, z).
+func _carved(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h: float) -> float:
+	if not in_water(item):
+		if carve == null:
+			return h
+		var rc := carve.cut_at(x, z, h)
+		return NAN if rc.y > 0.0 else h - rc.x
+	var r := river_water.water_at(x, z, CALM_REACH_M) if river_water != null else PackedFloat32Array()
+	if item.calm_water_only and not _calm(r):
 		return NAN
-	return h - rc.x
+	var level := _level(r, pos2d)
+	if item.water_depth_range.x > 0.0 and level == -INF:
+		return NAN
+	var cut := carve.cut_at(x, z, h) if carve != null else Vector2.ZERO
+	var ground := h - cut.x
+	if (cut.y > 0.0 and level <= ground) or not _depth_ok(item, level, ground):
+		return NAN
+	return ground
 
 
 ## Можно ли поставить объект типа item в точке pos2d (высота h_center): вода, высота над водой,
-## «голое», крутизна склона. Общая для ближней и дальней расстановки.
+## «голое», крутизна склона. Общая для ближней и дальней расстановки. Тем, кому можно в воду, воду проверил _carved.
 ## x, z — в двойной точности (как в расстановке), pos2d = Vector2(x, z).
 func _terrain_ok(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h_center: float) -> bool:
-	if h_center <= water_level:
-		return false
-	if _fresh_level(x, z, pos2d) > h_center - SHORE_M:
-		return false
+	if not in_water(item):
+		if h_center <= water_level or _fresh_level(x, z, pos2d) > h_center - SHORE_M:
+			return false
+		if item.calm_water_only and river_water != null and not _calm(river_water.water_at(x, z, CALM_REACH_M)):
+			return false
+	# Сырость «от и до»: близость к рекам и озёрам.
+	if item.wetness_range.x > 0.0 or item.wetness_range.y < 1.0:
+		var wet := water_near.wetness(x, z, h_center)
+		if wet < item.wetness_range.x or wet > item.wetness_range.y:
+			return false
 	# Высота над водой «от и до» (от уровня океана; озёра и реки — пересмотреть).
 	var above_water := h_center - water_level
 	if above_water < item.water_height_range.x or above_water > item.water_height_range.y:
@@ -288,14 +389,26 @@ func _terrain_ok(item: SpawnableItem, x: float, z: float, pos2d: Vector2, h_cent
 	return true
 
 
+## Глубина воды «от и до» для типа, которому можно в воду. level — гладь (-INF — воды нет), ground — земля.
+## Гладь на уровне моря (устье) — уже море: там не ставится ничего.
+func _depth_ok(item: SpawnableItem, level: float, ground: float) -> bool:
+	if level > ground:
+		return level > water_level + WaterNear.SEA_FADE_M \
+				and level - ground >= item.water_depth_range.x and level - ground <= item.water_depth_range.y
+	return item.water_depth_range.x <= 0.0 and ground > water_level
+
+
 ## Уровень глади рек и озёр в точке (как FreshWaterMesh.build: река — внутри глади, озеро — где доля > 0;
 ## из двух — выше); -INF — воды нет.
 func _fresh_level(x: float, z: float, pos2d: Vector2) -> float:
+	return _level(river_water.water_at(x, z) if river_water != null else PackedFloat32Array(), pos2d)
+
+
+## То же по готовому ответу water_at (r).
+func _level(r: PackedFloat32Array, pos2d: Vector2) -> float:
 	var lv := -INF
-	if river_water != null:
-		var r := river_water.water_at(x, z)
-		if not r.is_empty() and r[1] > 0.0:
-			lv = r[0]
+	if not r.is_empty() and r[1] > 0.0:
+		lv = r[0]
 	if lakes != null:
 		var ll := lakes.level_at(pos2d)
 		if ll > LakeMap.NO_LAKE:
@@ -528,7 +641,7 @@ func scatter_far(tile: Vector2i, tile_m: float) -> Array:
 						rot_i = 10 + k * 4
 						scale_i = 11 + k * 4
 					var pos2d := Vector2(world_x, world_z)
-					var h_center := _carved(world_x, world_z, sampler.height_m(pos2d))
+					var h_center := _carved(item, world_x, world_z, pos2d, sampler.height_m(pos2d))
 					if is_nan(h_center) or not _terrain_ok(item, world_x, world_z, pos2d, h_center):
 						continue
 					var scale_factor := lerpf(item.scale_min, item.scale_max, WorldHash.to_float(h, scale_i))
@@ -635,6 +748,11 @@ func _build_tile(ti: int, tx: int, tz: int, tc: int) -> Array:
 	var weight_cache := {}
 	var cells := PackedInt32Array()
 	var pts := PackedFloat64Array()
+	var water_cache := {}
+	var side := tc * type_cell_size
+	var pad := spread(item)
+	if not _water_possible(item, tx * side - pad, tz * side - pad, (tx + 1) * side + pad, (tz + 1) * side + pad):
+		return [cells, pts]
 	for cx in range(tx * tc, tx * tc + tc):
 		for cz in range(tz * tc, tz * tc + tc):
 			var center_x := (float(cx) + 0.5) * type_cell_size
@@ -645,6 +763,8 @@ func _build_tile(ti: int, tx: int, tz: int, tc: int) -> Array:
 			var h := WorldHash.cell_hash(cx, cz, type_seed)
 			var spawn_roll := WorldHash.to_float(h, 0)
 			if spawn_roll > roll_limit:
+				continue
+			if not _water_cell(item, center_x, center_z, water_cache):
 				continue
 
 			# 2. Маска спавна: биомы (и собственный шум объекта)
@@ -674,7 +794,7 @@ func _build_tile(ti: int, tx: int, tz: int, tc: int) -> Array:
 
 				# 4. Вода, «голое», крутизна склона
 				var pos2d := Vector2(world_x, world_z)
-				var h_center := _carved(world_x, world_z, sampler.height_m(pos2d))
+				var h_center := _carved(item, world_x, world_z, pos2d, sampler.height_m(pos2d))
 				if is_nan(h_center) or not _terrain_ok(item, world_x, world_z, pos2d, h_center):
 					continue
 				cells.append(cx)

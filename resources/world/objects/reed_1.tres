@@ -1,0 +1,28 @@
+[gd_resource type="Resource" script_class="SpawnableItem" format=3]
+
+[ext_resource type="Script" uid="uid://c74r16fx0mili" path="res://scripts/spawnable_item.gd" id="1_item"]
+[ext_resource type="ArrayMesh" path="res://meshes/reed_1.res" id="2_mesh"]
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_spawn"]
+seed = 110
+
+[resource]
+script = ExtResource("1_item")
+name = "reed_1"
+mesh = ExtResource("2_mesh")
+spacing_radius = 0.4
+trunk_radius = 0.1
+density_multiplier = 0.85
+scale_min = 0.8
+scale_max = 1.15
+visibility_range = 140.0
+cast_shadows = false
+spawn_noise = SubResource("FastNoiseLite_spawn")
+spawn_noise_size = 45.0
+spawn_threshold = 0.55
+check_slope = false
+is_obstacle = false
+collide_only_with_trunks = true
+water_depth_range = Vector2(0.05, 0.5)
+calm_water_only = true
+has_trunk_collision = false
