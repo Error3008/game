@@ -19,6 +19,7 @@ extends RefCounted
 const RiverWater := preload("res://scripts/world/river_water.gd")
 const DeepWaterEdge := preload("res://scripts/world/deep_water_edge.gd")
 const LakeMap := preload("res://scripts/world/lake_map.gd")
+const RiverCarve := preload("res://scripts/world/river_carve.gd")
 
 ## Вид «озеро» в CUSTOM0.a.
 const KIND_LAKE := 4
@@ -69,6 +70,7 @@ func build(heights: Array[float], raw_h: Array[float], chunk_size: int, cell_siz
 	steep.resize(nn)
 	attr.resize(nn * 6)
 	var points := 0
+	var shore := false                 # есть точки, где проступает дно (RiverCarve.wet_mix)
 	for xi in gs:
 		for zi in gs:
 			var i := xi * gs + zi
@@ -84,23 +86,28 @@ func build(heights: Array[float], raw_h: Array[float], chunk_size: int, cell_siz
 			if level > g:
 				wet[i] = 1
 				points += 1
+			shore = shore or level - g > RiverCarve.BED_WET_FROM_M
 			lv[i] = level
 			if pl[3] > EDGE_MAX_SLOPE:
 				steep[i] = 1
 			if sea_mask != null and level <= sea_level + SEA_CLIP_M and _is_sea(p):
 				sea[i] = 1
+	var depth := PackedFloat32Array()
+	var share := PackedFloat32Array()   # доля озера на точку (для цвета дна)
+	if shore:
+		depth.resize(nn)
+		share.resize(nn)
+		for i in nn:
+			share[i] = attr[i * 6 + 5]
+			depth[i] = DRY_DEPTH_M if is_nan(lv[i]) else lv[i] - heights[i]
 	if points == 0:
-		return {"mesh": null, "cells": 0, "points": 0, "edge": PackedVector3Array(), "depth": PackedFloat32Array()}
+		return {"mesh": null, "cells": 0, "points": 0, "edge": PackedVector3Array(), "depth": depth, "share": share}
 	# у рек ямка мелкого шума глубины края не добавляет, бугорок — убавляет
 	var bed := PackedFloat32Array()
 	bed.resize(nn)
 	for i in nn:
 		bed[i] = heights[i] if int(attr[i * 6 + 3]) == KIND_LAKE else maxf(heights[i], raw_h[i])
 	var edge := _edge(bed, lv, wet, sea, steep, chunk_size, cell_size)
-	var depth := PackedFloat32Array()
-	depth.resize(nn)
-	for i in nn:
-		depth[i] = DRY_DEPTH_M if is_nan(lv[i]) else lv[i] - heights[i]
 	# клетки: хоть один угол в воде, все углы с уровнем, не все углы — море
 	var remap := PackedInt32Array()
 	remap.resize(nn)
@@ -137,7 +144,7 @@ func build(heights: Array[float], raw_h: Array[float], chunk_size: int, cell_siz
 			# как у рельефа: (x,z) → (x+1,z) → (x,z+1) и (x+1,z) → (x+1,z+1) → (x,z+1)
 			idx.append_array([remap[c4[0]], remap[c4[1]], remap[c4[3]], remap[c4[1]], remap[c4[2]], remap[c4[3]]])
 	if cells == 0:
-		return {"mesh": null, "cells": 0, "points": points, "edge": edge, "depth": depth}
+		return {"mesh": null, "cells": 0, "points": points, "edge": edge, "depth": depth, "share": share}
 	var normals := PackedVector3Array()
 	normals.resize(verts.size())
 	normals.fill(Vector3.UP)
@@ -152,7 +159,7 @@ func build(heights: Array[float], raw_h: Array[float], chunk_size: int, cell_siz
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {},
 			Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
 			| Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
-	return {"mesh": mesh, "cells": cells, "points": points, "edge": edge, "depth": depth}
+	return {"mesh": mesh, "cells": cells, "points": points, "edge": edge, "depth": depth, "share": share}
 
 
 ## Уровень глади в точке p при высоте земли g (как рисуется: юбка уже опущена): [уровень, м (NAN — рядом нет

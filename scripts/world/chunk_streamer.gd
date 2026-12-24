@@ -341,10 +341,6 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 	var raw_h   : Array[float] = grid["raw_h"]
 	t_phase = _stat_phase("высоты", t_phase)
 
-	var built := chunk_builder.build_mesh(grid)
-	var chunk_mesh : ArrayMesh = built["mesh"]
-	var chunk_col_shape : ConcavePolygonShape3D = built["collision"]
-	t_phase = _stat_phase("сетка+коллизия", t_phase)
 	var water := chunk_builder.build_water(c, grid)
 	var water_mesh : ArrayMesh = water["mesh"]
 	var fresh_edge : PackedVector3Array = water["edge"]
@@ -352,6 +348,11 @@ func _generate_chunk(epoch: int, ci: Vector2i) -> void:
 		t_phase = _stat_phase("гладь рек и озёр", t_phase)
 		if water_mesh != null:
 			gen_stats.add_count("чанков с водой рек и озёр", 1)
+	# после воды: она красит дно в цветах сетки
+	var built := chunk_builder.build_mesh(grid)
+	var chunk_mesh : ArrayMesh = built["mesh"]
+	var chunk_col_shape : ConcavePolygonShape3D = built["collision"]
+	t_phase = _stat_phase("сетка+коллизия", t_phase)
 	var edge_tris := PackedVector3Array()
 	var edge_heights : Array[float] = []
 	if deep_edge.may_need(heights):

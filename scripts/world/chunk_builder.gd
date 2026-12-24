@@ -122,12 +122,21 @@ func grid(c: Vector2) -> Dictionary:
 
 ## Гладь рек и озёр чанка c по сетке из grid(): {"mesh": ArrayMesh в координатах чанка или null (воды нет),
 ## "edge": треугольники края глубины рек и озёр, "depth": глубина на точку сетки для травы (пусто — воды нет)}.
+## Цвета сетки под водой здесь же получают дно (RiverCarve.wet_mix) — звать один раз и до build_mesh.
 func build_water(c: Vector2, chunk_grid: Dictionary) -> Dictionary:
 	if not fresh_water.enabled():
 		return {"mesh": null, "edge": PackedVector3Array(), "depth": PackedFloat32Array()}
 	var heights : Array[float] = chunk_grid["heights"]
 	var raw_h : Array[float] = chunk_grid["raw_h"]
-	return fresh_water.build(heights, raw_h, chunk_size, cell_size, c * chunk_size * cell_size)
+	var water := fresh_water.build(heights, raw_h, chunk_size, cell_size, c * chunk_size * cell_size)
+	var depth : PackedFloat32Array = water["depth"]
+	if not depth.is_empty():
+		var share : PackedFloat32Array = water["share"]
+		for key: String in ["colors", "far_colors", "under_colors", "under_far"]:
+			var cols : Array[Color] = chunk_grid[key]
+			for i in depth.size():
+				cols[i] = RiverCarve.wet_mix(cols[i], depth[i], share[i])
+	return water
 
 
 ## Меш и коллизия по сетке из grid(): {"mesh": ArrayMesh, "collision": ConcavePolygonShape3D}.

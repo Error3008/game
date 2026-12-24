@@ -59,11 +59,11 @@ const LOGIC_SOURCES := {
 	"res://scripts/world/terrain_sampler.gd": "d8aacdd81edcf7351a046b15a1aa2dc1",
 	"res://scripts/world/biome_data.gd": "1fcc055814549e8d9ba4139533578138",
 	"res://scripts/world/river_cascade.gd": "d2d7e36cc0249518302154d3195d009a",
-	"res://scripts/world/river_carve.gd": "62fa3a1d048a5b251bb82028777deea3",
+	"res://scripts/world/river_carve.gd": "8ac8ef97c0f31a5134ee0d79383c6ff1",
 	"res://scripts/world/river_water.gd": "2cba879dcf77572532e927c5c5266d24",
 	"res://scripts/world/lake_map.gd": "97ae591d3e2805704f1cf1e31b1283b1",
 	"res://scripts/world/lake_spread.gd": "f800ff2a47ad21d0b6682ff9d91f05d1",
-	"res://scripts/world/fresh_water_mesh.gd": "99e08b15b80a821ad8cd06a53e2bb098",
+	"res://scripts/world/fresh_water_mesh.gd": "25337c3e1a14ccfa50471b80c4b3501c",
 }
 
 ## Вход шейдера: POINTS — sample_points (сверка), GRID — сетка в текстуры (дальние кольца, grid_dispatch),
@@ -428,6 +428,9 @@ func _source(noise_code: String, const_code: String, biome_head: int, biome_base
 		defs += "#define OUT_%s %d\n" % [key, Out[key]]
 	defs += "#define BED_COLOR vec3(%s, %s, %s)\n#define BED_BLEND_M %s\n" % [_f(RiverCarve.BED_COLOR.r),
 			_f(RiverCarve.BED_COLOR.g), _f(RiverCarve.BED_COLOR.b), _f(RiverCarve.BED_BLEND_M)]
+	defs += "#define BED_WET_FROM %s\n#define BED_WET_BLEND %s\n#define BED_DARK_FROM %s\n#define BED_DARK_TO %s\n#define BED_DARK_K %s\n" % [
+			_f(RiverCarve.BED_WET_FROM_M), _f(RiverCarve.BED_WET_BLEND_M), _f(RiverCarve.BED_DARK_FROM_M),
+			_f(RiverCarve.BED_DARK_TO_M), _f(RiverCarve.BED_DARK_K)]
 	var carve := CARVE_STUB if m == Mode.HEIGHTS else "#define CARVE_BINDING %d\n#define CARVE_CELL %s\n#define CARVE_BANK_K %s\n#define CARVE_F %d\n#define CARVE_BLEND %s\n" % [
 			3 if m == Mode.POINTS else 5, _f(RiverCarve.CELL_M), _f(RiverCarve.BANK_K), RiverCarve.F, _f(RiverCarve.BLEND_M)] + _cascade_defs() + CARVE_HEAD + CASCADE.replace("@F", "CF").replace("@N", "carve") + CARVE
 	var water := WATER_STUB if m == Mode.HEIGHTS else "#define WATER_BINDING %d\n#define LAKES_BINDING %d\n" % [
@@ -589,7 +592,9 @@ vec2 carve_at(vec2 p, float h) {
 """
 
 const CARVE_STUB := """
+#define CASC_FAR_CELL 0.0
 float carve_rock = 0.0;
+float far_cell = 0.0;
 float far_bed_k = 1.0;
 vec2 carve_at(vec2 p, float h) { return vec2(0.0, -1e30); }
 """
@@ -1116,6 +1121,13 @@ vec3 bed_mix(vec3 c, float inside) {
 	return mix(c, BED_COLOR, min(inside / BED_BLEND_M, 1.0));
 }
 
+// --- RiverCarve.wet_mix: дно под водой (depth — глубина, м, lake — доля озера) ---
+vec3 wet_mix(vec3 c, float depth, float lake) {
+	if (depth <= BED_WET_FROM) return c;
+	float dark = mix(1.0, BED_DARK_K, smoothstep(BED_DARK_FROM, BED_DARK_TO, depth));
+	return mix(c, BED_COLOR, min((depth - BED_WET_FROM) / BED_WET_BLEND, 1.0) * lake) * dark;
+}
+
 // --- TerrainSampler.far_color_from_weights ---
 vec3 far_color(float w[MAX_B]) {
 	int nb = int(D[BIOME_HEAD]);
@@ -1154,6 +1166,7 @@ struct Full {
 	float inside;   // «внутри русла», м (> 0 — в русле)
 	float rock;     // скала у водопада (river_cascade.gd rock), 0…1
 	float bed_k;    // насколько русло прорезано (дальняя сетка; иначе 1)
+	float depth;    // глубина рек и озёр, м (−1e30 — воды рядом нет)
 	vec4 water;     // гладь (fresh_level): уровень или NO_WATER, течение x, z, уклон
 	float w_kind;   // вид глади
 	float w_foam;   // пена
@@ -1243,8 +1256,15 @@ Full full_eval(vec2 pos, float step, int samples, bool given, float hg, float sg
 	f.w_foam = 0.0;
 	f.w_share = 0.0;
 	f.w_obj = -1e30;
+	f.depth = -1e30;
 	if (carve) {
 		f.water = fresh_level(pos, f.h, f.w_kind, f.w_foam, f.w_share, f.w_obj);
+		if (f.water.x > NO_WATER) {
+			// мелкий рельеф рисуется только в мелкой дальней сетке (уровень 0)
+			f.depth = f.water.x - f.h - (far_cell > 0.0 && far_cell <= CASC_FAR_CELL ? f.c.micro : 0.0);
+			f.ground = wet_mix(f.ground, f.depth, f.w_share);
+			f.far_c = wet_mix(f.far_c, f.depth, f.w_share);
+		}
 		if (f.w_obj > f.h - SHORE_M) {   // в воде деревьев нет (object_scatter.gd _terrain_ok, шаг Б5)
 			f.c_sum = 0.0;
 			f.h_sum = 0.0;
@@ -1303,7 +1323,7 @@ void main() {
 	O[o + OUT_ROCK] = f.rock;
 	float u[MAX_B];
 	under_weights(f.c, f.hw, (pc.flags & 1) != 0 ? I[i].w : f.slope, w, u);
-	vec3 uf = bed_mix(far_color(u), f.inside);
+	vec3 uf = wet_mix(bed_mix(far_color(u), f.inside), f.depth, f.w_share);
 	O[o + OUT_UNDER_R] = uf.r;
 	O[o + OUT_UNDER_G] = uf.g;
 	O[o + OUT_UNDER_B] = uf.b;
@@ -1317,7 +1337,7 @@ void main() {
 ## (TerrainSampler.under_weights; эти слои кладёт шейдер колец), доля полога; img_c — цвет крон (sRGB);
 ## img_e — для границы в пикселе: температура без высоты (r), крутизна, ° (g).
 ## Крутизна — разностями ±cell (как было в старой дали), мелкий рельеф — в img_h.b (для уровня 0).
-## Высота и крутизна — с прорезом русел (set_carve), в русле полога нет, цвет дна — галька (RiverCarve.bed_mix).
+## Высота и крутизна — с прорезом русел (set_carve), в русле полога нет, цвет дна — галька (RiverCarve.bed_mix, wet_mix).
 ## img_w — гладь рек и озёр (set_water, fresh_water_mesh.gd point_level): уровень (NO_WATER — нет), течение x, z,
 ## в a — вид + 8 · доля озера в SHARE_STEPS-х + 128 · round(пена · 100) + min(уклон, 0.999) (целая часть: остаток от
 ## деления на 128 — вид и доля, частное — пена, сотые; дробная — уклон; far_water.gdshader); где вода (правило объектов), полога нет.
@@ -1365,7 +1385,7 @@ void main() {
 	imageStore(img_h, t, vec4(f.h, f.h_sum, f.c.micro, code));
 	float u[MAX_B];
 	under_weights(f.c, f.h, f.slope, w, u);
-	imageStore(img_g, t, vec4(bed_mix(far_color(u), f.inside * f.bed_k), min(f.c_sum, 1.0)));
+	imageStore(img_g, t, vec4(wet_mix(bed_mix(far_color(u), f.inside * f.bed_k), f.depth, f.w_share), min(f.c_sum, 1.0)));
 	imageStore(img_c, t, vec4(f.canopy, f.rock));
 	imageStore(img_e, t, vec4(f.c.temp_n, f.slope, 0.0, 0.0));
 	vec4 rl = river_line(vec2(gc) * pc.cell);

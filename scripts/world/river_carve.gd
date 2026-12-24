@@ -21,6 +21,16 @@ const A := 5
 ## (по «внутри русла»: 0 у края — цвет биома, BED_BLEND_M и дальше — только галька).
 const BED_COLOR := Color(0.52, 0.51, 0.49)
 const BED_BLEND_M := 0.5
+## Дно под водой рек и озёр (В14, wet_mix): галька у берега, темнее с глубиной. От BED_WET_FROM_M глубины галька
+## проступает (чуть выше кромки воды), за BED_WET_BLEND_M закрывает цвет биома; темнеет от BED_DARK_FROM_M до
+## BED_DARK_TO_M, там цвет · BED_DARK_K. Юбка глади (−SKIRT_M, fresh_water_mesh.gd) гальки не получает.
+## Галька по глубине — только в озере (доля озера): у реки она уже есть по «внутри русла» (bed_mix), а по глубине
+## на крутом берегу край шёл бы зубцами по клеткам.
+const BED_WET_FROM_M := -0.04
+const BED_WET_BLEND_M := 0.1
+const BED_DARK_FROM_M := 0.3
+const BED_DARK_TO_M := 2.5
+const BED_DARK_K := 0.45
 ## Смесь кусков цепочки у изгибов и слияний (этап 7.3 А, см. _blend), м.
 const BLEND_M := 6.0
 
@@ -412,6 +422,16 @@ static func bed_mix(c: Color, inside: float) -> Color:
 	if inside <= 0.0:
 		return c
 	return c.lerp(BED_COLOR, minf(inside / BED_BLEND_M, 1.0))
+
+
+## Цвет дна под водой: depth — глубина в точке, м (меньше BED_WET_FROM_M — суша, цвет прежний), lake — доля
+## озера 0…1. После bed_mix.
+static func wet_mix(c: Color, depth: float, lake: float) -> Color:
+	if depth <= BED_WET_FROM_M:
+		return c
+	var dark := lerpf(1.0, BED_DARK_K, smoothstep(BED_DARK_FROM_M, BED_DARK_TO_M, depth))
+	var b := c.lerp(BED_COLOR, minf((depth - BED_WET_FROM_M) / BED_WET_BLEND_M, 1.0) * lake)
+	return Color(b.r * dark, b.g * dark, b.b * dark)
 
 
 ## Байт в памяти (массивы данных).
