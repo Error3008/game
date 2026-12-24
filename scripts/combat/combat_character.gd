@@ -38,6 +38,9 @@ const STAGGER_CLIP_LENGTH: float = 1.17
 ## Через сколько секунд после старта Death замораживаем позу трупа (клип 2.0 с, после 1.58 неподвижен).
 const DEATH_FREEZE_TIME: float = 1.75
 
+const Wading := preload("res://scripts/combat/wading.gd")
+const WADE_PARAM := "parameters/Locomotion/1/blend_position"
+
 @export_group("Configuration")
 @export var stats: CharacterStats = null
 @export var hitbox_target_mask: int = 4 # Default 4 (scans enemies) for player, 2 for enemy
@@ -61,6 +64,9 @@ var posture_component: PostureComponent = null
 var finisher_component: FinisherComponent = null
 ## Кто добивает этого актора сейчас (null — никто).
 var _finished_by: CombatCharacter3D = null
+
+## Брод: глубина воды под ногами, её влияние на скорость, разгон и рывок (7.5).
+var wading: Wading = Wading.new()
 
 # Target & Combat State
 var current_target: Node3D = null
@@ -302,10 +308,14 @@ func damage_multiplier(type: DamageInfo.DamageType) -> float:
 	return clampf(mult, b.x, b.y)
 
 
-## Скорость движения по ключу с общим множителем move.speed.
+## Скорость движения по ключу с общим множителем move.speed и водой. Вода — отдельным множителем, а не модификатором
+## move.speed: у того нижний предел 0.5, и с бронёй брод упирался бы в него. Бег от колена равен ходьбе.
 ## StatBlock.get_value кэширует итог, так что вызов дешёвый (2 чтения из словаря).
 func move_speed(key: StringName) -> float:
-	return stat_block.get_value(key) * stat_block.get_value(StatKeys.MOVE_SPEED)
+	var speed := stat_block.get_value(key)
+	if key == StatKeys.MOVE_RUN:
+		speed = lerpf(minf(speed, stat_block.get_value(StatKeys.MOVE_WALK)), speed, wading.run_share())
+	return speed * stat_block.get_value(StatKeys.MOVE_SPEED) * wading.speed_factor()
 
 
 ## Базы статов, которыми владеет сам актор (движение, входящий урон, здоровье).
@@ -339,6 +349,8 @@ func _physics_process(delta: float) -> void:
 			velocity.z = lerp(velocity.z, 0.0, stats.decel * delta)
 			move_and_slide()
 		return
+
+	wading.update(self, stats, delta)
 
 	# Always tick stamina component (regen & delay)
 	if is_instance_valid(stamina_component):
@@ -441,8 +453,8 @@ func _physics_process(delta: float) -> void:
 			velocity.x = desired_move_velocity.x
 			velocity.z = desired_move_velocity.z
 		else:
-			velocity.x = lerp(velocity.x, 0.0, stats.decel * delta)
-			velocity.z = lerp(velocity.z, 0.0, stats.decel * delta)
+			velocity.x = lerp(velocity.x, 0.0, stats.decel * wading.decel_factor() * delta)
+			velocity.z = lerp(velocity.z, 0.0, stats.decel * wading.decel_factor() * delta)
 			target_combat_movement = Vector2.ZERO
 
 	_update_animations(delta)
@@ -463,8 +475,8 @@ func cmd_move(world_dir: Vector3, is_running: bool) -> void:
 
 	if world_dir != Vector3.ZERO:
 		var speed := move_speed(StatKeys.MOVE_RUN if is_running else StatKeys.MOVE_WALK)
-		desired_move_velocity.x = lerp(velocity.x, world_dir.x * speed, stats.accel * get_physics_process_delta_time())
-		desired_move_velocity.z = lerp(velocity.z, world_dir.z * speed, stats.accel * get_physics_process_delta_time())
+		desired_move_velocity.x = lerp(velocity.x, world_dir.x * speed, stats.accel * wading.accel_factor() * get_physics_process_delta_time())
+		desired_move_velocity.z = lerp(velocity.z, world_dir.z * speed, stats.accel * wading.accel_factor() * get_physics_process_delta_time())
 		is_moving_requested = true
 		cmd_face_direction(world_dir, get_physics_process_delta_time())
 	else:
@@ -486,10 +498,10 @@ func cmd_combat_move(lateral: float, forward: float, speed_override: float = -1.
 		var right_b := get_right_basis()
 
 		var move_dir := (forward_b * forward + right_b * lateral).normalized()
-		var speed := speed_override * stat(StatKeys.MOVE_SPEED) if speed_override > 0.0 else move_speed(StatKeys.MOVE_COMBAT_STRAFE if absf(lateral) > 0.1 else StatKeys.MOVE_COMBAT_WALK)
+		var speed := wading.burst_speed(speed_override, stat_block.get_value(StatKeys.MOVE_COMBAT_WALK)) * stat(StatKeys.MOVE_SPEED) if speed_override > 0.0 else move_speed(StatKeys.MOVE_COMBAT_STRAFE if absf(lateral) > 0.1 else StatKeys.MOVE_COMBAT_WALK)
 
-		desired_move_velocity.x = lerp(velocity.x, move_dir.x * speed, stats.combat_accel * get_physics_process_delta_time())
-		desired_move_velocity.z = lerp(velocity.z, move_dir.z * speed, stats.combat_accel * get_physics_process_delta_time())
+		desired_move_velocity.x = lerp(velocity.x, move_dir.x * speed, stats.combat_accel * wading.accel_factor() * get_physics_process_delta_time())
+		desired_move_velocity.z = lerp(velocity.z, move_dir.z * speed, stats.combat_accel * wading.accel_factor() * get_physics_process_delta_time())
 		is_moving_requested = true
 	else:
 		is_moving_requested = false
@@ -585,6 +597,10 @@ func cmd_dash(chosen_dir: DashComponent.DashDirection) -> bool:
 
 	# Cannot dash while blocking or holding guard
 	if is_blocking():
+		return false
+
+	# В воде глубже колена рывка нет; проверка до отмены удара: запрещённый рывок удар не обрывает
+	if not wading.dash_allowed():
 		return false
 
 	# Dodge cancel: can cancel attack if in recovery phase
@@ -1110,15 +1126,25 @@ func _update_animations(delta: float) -> void:
 	var blend_val := 0.0
 	if horizontal_speed > 0.05:
 		var walk_spd := move_speed(StatKeys.MOVE_WALK)
-		var run_spd := move_speed(StatKeys.MOVE_RUN)
+		# Разрыв «ходьба — бег» берём сухопутный и гасим позу бега долей брода: в воде бег сходится к ходьбе, и вбежавший
+		# с разбега (скорость ещё выше ходьбы) бежал бы в замедлении по пояс
+		var run_gap := (stat_block.get_value(StatKeys.MOVE_RUN) - stat_block.get_value(StatKeys.MOVE_WALK)) \
+				* stat_block.get_value(StatKeys.MOVE_SPEED) * wading.speed_factor()
+		var run_spd := walk_spd + maxf(run_gap, 0.01)
 		if horizontal_speed <= walk_spd:
 			blend_val = remap(horizontal_speed, 0.0, walk_spd, 0.0, 0.5)
 		else:
-			blend_val = clampf(remap(horizontal_speed, walk_spd, run_spd, 0.5, 1.0), 0.5, 1.0)
+			blend_val = 0.5 + 0.5 * clampf(inverse_lerp(walk_spd, run_spd, horizontal_speed), 0.0, 1.0) * (1.0 - wading.share())
 
 	if "parameters/Locomotion/blend_position" in animation_tree:
 		var cur_loco: float = animation_tree.get("parameters/Locomotion/blend_position")
 		animation_tree.set("parameters/Locomotion/blend_position", lerp(cur_loco, blend_val, stats.locomotion_blend_speed * delta))
+
+	# Брод: на месте ходьбы — смесь «ходьба ↔ брод» с общим тактом шага; глубину дна сглаживаем, чтобы меч не дёргался
+	var wade := 0.0
+	if WADE_PARAM in animation_tree:
+		wade = lerpf(animation_tree.get(WADE_PARAM), wading.share(), clampf(stats.wade_blend_speed * delta, 0.0, 1.0))
+		animation_tree.set(WADE_PARAM, wade)
 
 	# 5. Step rate adjustment (TimeScale)
 	if "parameters/SpeedScale/scale" in animation_tree:
@@ -1130,9 +1156,14 @@ func _update_animations(delta: float) -> void:
 			# (по тому же положению в блендспейсе, что и сама анимация); в боевом режиме берём
 			# скорость боевых клипов.
 			var loco_t := clampf((blend_val - 0.5) * 2.0, 0.0, 1.0)
-			var clip_speed := lerpf(stats.walk_clip_speed, stats.run_clip_speed, loco_t)
+			var clip_speed := lerpf(wading.clip_speed(wade), stats.run_clip_speed, loco_t)
 			if "parameters/CombatMode/blend_amount" in animation_tree:
 				var cm: float = animation_tree.get("parameters/CombatMode/blend_amount")
 				clip_speed = lerpf(clip_speed, stats.combat_clip_speed, clampf(cm, 0.0, 1.0))
-			speed_scale = maxf(0.8, (horizontal_speed / clip_speed) * stats.anim_speed_multiplier)
+			# В воде нижний предел темпа ниже: иначе медленные ноги скользили бы
+			var min_scale := lerpf(0.8, stats.wade_min_anim_scale, wading.share())
+			speed_scale = maxf(min_scale, (horizontal_speed / clip_speed) * stats.anim_speed_multiplier)
+			# Вбежал с разбега: по воде несёт, но ноги не частят
+			if wading.share() > 0.0:
+				speed_scale = minf(speed_scale, lerpf(2.0, stats.wade_max_anim_scale, wading.share()))
 		animation_tree.set("parameters/SpeedScale/scale", speed_scale)

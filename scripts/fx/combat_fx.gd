@@ -6,6 +6,7 @@ extends Node
 ## заряженный удар (StatusComponent.charged_hit) даёт яркие оранжевые искры в точке контакта.
 
 const GROUP: StringName = &"combat_fx"
+const WaterFX := preload("res://scripts/fx/water_fx.gd")
 
 enum Kind { HIT, BLOCK, PARRY, GUARD_BREAK, CHARGED_HIT, BURN_TICK }
 
@@ -30,6 +31,8 @@ var scenes: Dictionary = {
 	Kind.BURN_TICK: preload("res://scenes/fx/burn_tick_sparks.tscn"),
 }
 
+## Круги и брызги у ног в воде (7.5).
+var water_fx: WaterFX = null
 var _pools: Dictionary = {}  ## Kind -> Array[GPUParticles3D]
 var _tweens: Dictionary = {}  ## OmniLight3D -> Tween вспышки
 var _next: Dictionary = {}  ## Kind -> индекс следующего эффекта
@@ -52,6 +55,9 @@ func _ready() -> void:
 			list.append(fx)
 		_pools[kind] = list
 		_next[kind] = 0
+	water_fx = WaterFX.new()
+	water_fx.name = "WaterFX"
+	add_child(water_fx)
 	for actor: Node in get_tree().root.find_children("*", "CombatCharacter3D", true, false):
 		_watch(actor as CombatCharacter3D)
 	get_tree().node_added.connect(_on_node_added)
@@ -65,6 +71,7 @@ func _on_node_added(node: Node) -> void:
 func _watch(actor: CombatCharacter3D) -> void:
 	if not actor.hit_received.is_connected(_on_hit_received):
 		actor.hit_received.connect(_on_hit_received.bind(actor))
+	water_fx.watch(actor)
 	# StatusComponent создаётся в _ready актора — подключаемся после него.
 	_attach_status.call_deferred(actor)
 

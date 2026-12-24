@@ -175,6 +175,17 @@ const PUNISH_STUN_MARGIN: float = 0.1
 ## Окно ответа после блока (с), не дольше отката цели.
 const PUNISH_WINDOW: float = 0.7
 
+## Край глубокой воды (7.5): слой его полос; упёрся (почти не движется EDGE_STUCK_S) — встаёт лицом к цели и ждёт,
+## пока направление на неё не сменится. Обхода воды нет.
+const EDGE_LAYER: int = preload("res://scripts/world/deep_water_edge.gd").LAYER
+const EDGE_STUCK_S: float = 0.5
+const EDGE_STUCK_SPEED: float = 0.25    ## м/с
+const EDGE_TURN_DOT: float = 0.94       ## ~20°: цель сместилась настолько — пробует идти снова
+const EDGE_MOVED_M: float = 0.7         ## самого сдвинуло от места упора — тоже
+var _edge_time: float = 0.0
+var _edge_dir: Vector3 = Vector3.ZERO   ## куда упёрся (ноль — не упёрся)
+var _edge_pos: Vector3 = Vector3.ZERO
+
 var actor: CombatCharacter3D = null
 var current_state: State = State.IDLE
 var target: Node3D = null
@@ -716,7 +727,7 @@ func _target_cornered(t: CombatCharacter3D) -> bool:
 	if t.is_kicking and is_instance_valid(t.kick_component) and not t.kick_component.is_in_recovery():
 		return true
 	var dash: DashComponent = t.dash_component
-	if not is_instance_valid(dash):
+	if not is_instance_valid(dash) or not t.wading.dash_allowed():
 		return true
 	if dash.dash_cooldown_timer > LUNGE_ESCAPE_WINDOW:
 		return true
@@ -1001,7 +1012,7 @@ func _process_heal(dist: float, delta: float) -> bool:
 		_why("хочет пить (%s), цель близко %.1f < %.1f м — отступает (до %.1f с)" % [hp_text, dist, safe, heal_retreat_timeout])
 	_heal_retreat_elapsed += delta
 	# Цель идёт следом (за секунду дистанция почти не выросла) — оторваться не выйдет, ждать нечего.
-	var glued: bool = _heal_retreat_elapsed > HEAL_GLUED_CHECK and dist < _heal_retreat_start_dist + HEAL_GLUED_GAIN
+	var glued: bool = _heal_retreat_elapsed > HEAL_GLUED_CHECK and dist < _heal_retreat_start_dist + HEAL_GLUED_GAIN * actor.wading.speed_factor()
 	if _heal_retreat_elapsed > heal_retreat_timeout or glued:
 		# Оторваться не вышло: деремся дальше, повторим попытку позже (или выпьем в окно цели).
 		_why("оторваться для питья не вышло (%s) — дерётся, снова попробует через %.0f с или в окно цели" % [
@@ -1198,7 +1209,41 @@ func _process_chase(_delta: float) -> void:
 		return
 
 	var dir := to_target.normalized()
+	if _held_by_deep_water(dir, _delta):
+		actor.cmd_move(Vector3.ZERO, false)
+		actor.cmd_face_point(target.global_position, _delta)
+		return
 	actor.cmd_move(dir, true)
+
+
+## Идти к цели (dir) не даёт край глубокой воды: true — стоять. Скользить вдоль края не мешает.
+func _held_by_deep_water(dir: Vector3, delta: float) -> bool:
+	if _edge_dir != Vector3.ZERO:
+		if dir.dot(_edge_dir) > EDGE_TURN_DOT and actor.global_position.distance_to(_edge_pos) < EDGE_MOVED_M:
+			return true
+		_edge_dir = Vector3.ZERO
+		_edge_time = 0.0
+	var v: Vector3 = actor.get_real_velocity()
+	if Vector2(v.x, v.z).length() > EDGE_STUCK_SPEED or not _touches_deep_edge():
+		_edge_time = 0.0
+		return false
+	_edge_time += delta
+	if _edge_time < EDGE_STUCK_S:
+		return false
+	_edge_dir = dir
+	_edge_pos = actor.global_position
+	_why("глубокая вода между ним и целью — стоит у края и ждёт")
+	return true
+
+
+func _touches_deep_edge() -> bool:
+	for i: int in actor.get_slide_collision_count():
+		var c := actor.get_slide_collision(i)
+		for k: int in c.get_collision_count():
+			var body := c.get_collider(k) as CollisionObject3D
+			if body != null and (body.collision_layer & EDGE_LAYER) != 0:
+				return true
+	return false
 
 
 func _process_combat(delta: float) -> void:
@@ -1293,7 +1338,7 @@ func _process_combat(delta: float) -> void:
 	if dist < band_min:
 		actor.cmd_combat_move(0.0, -1.0)
 	elif dist > band_max:
-		actor.cmd_combat_move(0.0, 1.0)
+		actor.cmd_combat_move(0.0, 0.0 if _held_by_deep_water(to_target.normalized(), delta) else 1.0)
 	else:
 		combat_action_timer -= delta
 		if combat_action_timer <= 0.0:
@@ -1366,8 +1411,10 @@ func _process_attack_approach(delta: float) -> void:
 		combat_action_timer = randf_range(0.8, 1.8)
 		return
 
-	if approach_time_elapsed >= attack_approach_timeout:
-		_why("не дотянулся за %.1f с (цель отходит, дист %.1f) — отменил удар" % [attack_approach_timeout, dist])
+	var held: bool = _held_by_deep_water(to_target.normalized(), delta)
+	if held or approach_time_elapsed >= attack_approach_timeout:
+		_why("не дотянулся за %.1f с (%s, дист %.1f) — отменил удар" % [approach_time_elapsed,
+			"дальше глубокая вода" if held else "цель отходит", dist])
 		current_state = State.COMBAT
 		attack_cooldown_timer = randf_range(1.0, 2.0)
 		_plan_next_attack()
@@ -1984,7 +2031,9 @@ func _habit_action() -> int:
 	var can_dash_now: bool = is_instance_valid(actor.dash_component) and actor.dash_component.can_dash()
 	if wants_dodge and effective_cooldown <= 0.0 and can_dash_now:
 		return 1
-	if can_block and (randf() <= _p(AIParams.BLOCK_CHANCE, block_chance)):
+	# Вода не даёт рывка (7.5): кто хотел уклониться — закрывается блоком или парирует.
+	var no_dash_in_water: bool = wants_dodge and not actor.wading.dash_allowed()
+	if can_block and (no_dash_in_water or randf() <= _p(AIParams.BLOCK_CHANCE, block_chance)):
 		return 3 if randf() <= _p(AIParams.PARRY_CHANCE, parry_chance) and _can_parry_now() else 2
 	return 0
 
@@ -2055,7 +2104,12 @@ func _execute_pending_defense() -> void:
 			actor.cmd_block_release()
 			block_hold_timer = 0.0
 		if not _can_dash_now() or actor.is_blocking():
-			_why("уклон не вышел: дэш недоступен (откат/стамина/штраф парирования)")
+			if not actor.wading.dash_allowed() and not actor.is_blocking() and not _kick_evading \
+					and (can_block or _current_threat == Threat.UNBLOCKABLE):
+				pending_defense_action = 8 if _current_threat == Threat.UNBLOCKABLE else 2
+				_why("уклон не вышел: зашёл в воду глубже колена — вместо него %s" % ACTION_NAMES[pending_defense_action])
+			else:
+				_why("уклон не вышел: дэш недоступен (откат/стамина/штраф парирования/вода)")
 
 	match pending_defense_action:
 		1:
@@ -2305,6 +2359,15 @@ func _target_prep() -> Dictionary:
 	return {}
 
 
+## Скорость погони и потеря на разгон там, где стоит сам: в воде медленнее (7.5), на суше — DASH_PUNISH_SPEED.
+func _rush_speed() -> float:
+	return actor.wading.burst_speed(DASH_PUNISH_SPEED, actor.stat(StatKeys.MOVE_COMBAT_WALK))
+
+
+func _rush_lag() -> float:
+	return PREP_ACCEL_LAG / actor.wading.accel_factor()
+
+
 ## Чем бить в подготовку: варианты (лёгкая, тяжёлая, Колющий выпад, если готов) со временем до контакта
 ## (путь бегом до дальности + замах). Берёт самый сильный удар, что успевает до `deadline`, иначе — самый быстрый.
 func _prep_strike_plan(deadline: float) -> Dictionary:
@@ -2329,7 +2392,7 @@ func _prep_strike_plan(deadline: float) -> Dictionary:
 		var w: WeaponData = o["w"]
 		var reach: float = _prep_reach(w)
 		var travel: float = maxf(0.0, dist - reach)
-		var run_time: float = travel / DASH_PUNISH_SPEED + (PREP_ACCEL_LAG if travel > 0.0 else 0.0)
+		var run_time: float = travel / _rush_speed() + (_rush_lag() if travel > 0.0 else 0.0)
 		o["time"] = run_time + _impact_weapon_time_at(w, minf(dist, reach)) / speed
 		o["dmg"] = actor.attack_component.damage_for(w) if is_instance_valid(actor.attack_component) else w.damage
 		if fastest.is_empty() or (o["time"] as float) < (fastest["time"] as float):
@@ -2522,7 +2585,7 @@ func _on_target_broken(t: CombatCharacter3D) -> void:
 	var dist: float = _flat_dist_to_target()
 	var reach: float = actor.finisher_component.finisher_range if is_instance_valid(actor.finisher_component) else 2.0
 	var travel: float = maxf(0.0, dist - reach)
-	var eta: float = start + travel / DASH_PUNISH_SPEED + (PREP_ACCEL_LAG if travel > 0.0 else 0.0)
+	var eta: float = start + travel / _rush_speed() + (_rush_lag() if travel > 0.0 else 0.0)
 	var left: float = t.posture_component.broken_timer
 	if eta + PREP_MARGIN > left:
 		_why("цель СЛОМЛЕНА — не успеет добить: дист %.1f м, добежит через %.2f с, слом кончится через %.2f с (бросок %.2f < умение %.2f)" % [

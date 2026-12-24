@@ -167,6 +167,8 @@ func _ground_point(space: PhysicsDirectSpaceState3D, x: float, z: float,
 	var pos : Vector3 = hit["position"]
 	if pos.y < min_height or (hit["normal"] as Vector3).y < cos(deg_to_rad(max_slope)):
 		return null # вода/пляж или крутой склон
+	if world.has_method(&"water_level_at") and not is_nan(float(world.call(&"water_level_at", pos))):
+		return null # озеро или река
 	clearance_query.transform = Transform3D(Basis.IDENTITY, pos + Vector3.UP * SPAWN_CLEARANCE_HEIGHT)
 	if not space.intersect_shape(clearance_query, 1).is_empty():
 		return null # внутри ствола или вплотную к нему

@@ -237,6 +237,13 @@ func _finish() -> void:
 	_check(along > 0.0, "игрок дошёл до воды (не застрял на берегу)")
 	_check(depth > 0.9 and depth < 1.4, "встал у глубины ~1.2 м")
 	_check(max_depth < 1.4, "по пути тело не заходило глубже 1.4 м (макс %.2f)" % max_depth)
+	# Брод (7.5): глубина под ступнями, которую мир отдаёт персонажам, — та же
+	var feet := body.global_position
+	var lv := float(gen.call("water_level_at", feet))
+	_check(absf((lv - feet.y) - depth) < 0.15, "глубина для брода %.2f м" % (lv - feet.y))
+	_check(is_nan(float(gen.call("water_level_at", feet + Vector3.UP * 3.0))), "над гладью воды нет")
+	if case == 1:
+		_check_rivers()
 	# Лучи: по слою мира край не виден, по слою края — виден
 	var space := body.get_world_3d().direct_space_state
 	var a := body.global_position + Vector3.UP * 1.0
@@ -249,6 +256,32 @@ func _finish() -> void:
 	var hit8 := space.intersect_ray(q8)
 	_check(hit1.is_empty() or (hit1["collider"] as Node).name != "DeepWaterEdge", "луч по слою мира край не видит")
 	_check(not hit8.is_empty(), "луч по слою края упирается в край")
+
+
+## Брод в реках: на серединах кусков уровень для персонажа равен глади реки; время одного замера.
+func _check_rivers() -> void:
+	var rw := (gen.get("water") as WorldWaterScript).river_water
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var pts: Array[Vector3] = []
+	var want := PackedFloat32Array()
+	for i in 4000:
+		var o := rng.randi_range(0, rw.count - 1) * rw.F
+		var p := Vector2(rw.piece[o] + rw.piece[o + 2], rw.piece[o + 1] + rw.piece[o + 3]) * 0.5
+		var r := rw.water_at(p.x, p.y)
+		var g := _ground(p)
+		if r.is_empty() or r[1] < 1.0 or r[0] < g + 0.2 or int(r[5]) != 0 or r[8] > 0.0:
+			continue
+		pts.append(gen.to_global(Vector3(p.x, g, p.y)))
+		want.append(r[0])
+	var bad := 0
+	var us := Time.get_ticks_usec()
+	for i in pts.size():
+		var lv := float(gen.call("water_level_at", pts[i]))
+		if is_nan(lv) or absf(lv - want[i]) > 0.05:
+			bad += 1
+	var each := float(Time.get_ticks_usec() - us) / maxf(pts.size(), 1.0)
+	_check(pts.size() > 300 and bad == 0, "реки: %d мест, расхождений %d, замер %.0f мкс" % [pts.size(), bad, each])
 
 
 func _report() -> void:

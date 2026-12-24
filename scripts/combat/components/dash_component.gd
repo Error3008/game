@@ -85,6 +85,8 @@ func process_dash(delta: float) -> void:
 func can_dash() -> bool:
 	if is_dashing or dash_cooldown_timer > 0.0:
 		return false
+	if is_instance_valid(actor) and "wading" in actor and not actor.wading.dash_allowed():
+		return false   # в воде глубже колена рывка нет (7.5)
 	if is_instance_valid(actor) and "stamina_component" in actor and is_instance_valid(actor.stamina_component):
 		if not actor.stamina_component.can_afford(_stat(StatKeys.DASH_STAMINA_COST, stamina_cost)):
 			return false

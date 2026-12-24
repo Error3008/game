@@ -76,8 +76,32 @@ func _run_tests() -> void:
 	player.action_started.emit(&"attack_light", null)
 	await create_timer(1.0).timeout
 	assert(audio._next == before, "cancelled attack: no swing sound")
-	audio.enabled = false
 	print(">> TEST 4 PASSED")
+
+	print("\n[TEST 5] water step: quieter when shallow, duller when deep, louder on run, own pool, override")
+	var shallow: Dictionary = audio.water_step_layers(0.1, 1.6)
+	var knee: Dictionary = audio.water_step_layers(0.5, 1.6)
+	var deep: Dictionary = audio.water_step_layers(1.15, 1.0)
+	assert(shallow.size() == 1 and shallow.has(SoundBank.WATER_STEP), "shallow: splash only")
+	assert(knee.size() == 2 and float(knee[SoundBank.WATER_STEP]) > float(shallow[SoundBank.WATER_STEP]), "knee: both layers, louder")
+	assert(deep.size() == 1 and deep.has(SoundBank.WATER_STEP_DEEP), "deep: dull only")
+	assert(float(audio.water_step_layers(0.1, 4.0)[SoundBank.WATER_STEP]) > float(shallow[SoundBank.WATER_STEP]), "run is louder")
+	assert(SoundBank.get_stream(SoundBank.WATER_STEP, 1).data != SoundBank.get_stream(SoundBank.WATER_STEP).data, "variants differ")
+	before = audio._next
+	for actor: CombatCharacter3D in [player, dummy]:
+		var step_before: int = audio._next_step
+		actor.wading.depth_m = 0.1
+		actor.wading.stepped.emit(Vector3(1, 0, 2), 1.6)
+		assert(audio._next_step == (step_before + 1) % audio.step_pool_size, "step plays for %s" % actor.name)
+		assert(audio._step_players[step_before].global_position.is_equal_approx(Vector3(1, 0, 2)), "at the leg")
+	assert(audio._next == before, "steps do not take combat players")
+	audio.overrides[SoundBank.WATER_STEP] = custom
+	var slot: int = audio._next_step
+	player.wading.stepped.emit(Vector3.ZERO, 1.6)
+	assert(audio._step_players[slot].stream == custom, "step override wins")
+	audio.overrides.clear()
+	audio.enabled = false
+	print(">> TEST 5 PASSED")
 
 	print("\nALL AUDIO TESTS PASSED 100%!")
 	quit()

@@ -15,6 +15,25 @@ extends Resource
 @export var decel: float = 12.0
 @export var combat_accel: float = 8.0
 
+@export_group("Wading")
+## Брод (7.5): глубина от ступней, м, и доли обычной скорости. До wade_from_m — как на суше; у wade_knee_m бега уже нет,
+## глубже запрещён рывок; от wade_full_m — только брод; wade_deep_m — край глубокой воды (дальше не пускает).
+@export var wade_from_m: float = 0.3
+@export var wade_knee_m: float = 0.5
+@export var wade_full_m: float = 0.7
+@export var wade_deep_m: float = 1.2
+@export_range(0.1, 1.0) var wade_knee_speed: float = 0.7
+@export_range(0.1, 1.0) var wade_full_speed: float = 0.5
+@export_range(0.1, 1.0) var wade_deep_speed: float = 0.45
+## Доли обычного разгона и торможения в глубоком броде.
+@export_range(0.05, 1.0) var wade_accel: float = 0.3
+@export_range(0.05, 1.0) var wade_decel: float = 0.5
+## Анимация: скорость клипа Wade_Fwd, м/с; как быстро поза идёт за глубиной; пределы темпа ног в воде (на суше снизу 0,8).
+@export var wade_clip_speed: float = 0.75
+@export var wade_blend_speed: float = 5.0
+@export_range(0.05, 1.0) var wade_min_anim_scale: float = 0.25
+@export_range(1.0, 3.0) var wade_max_anim_scale: float = 1.4
+
 @export_group("Rotation & Blending")
 @export var rotation_speed: float = 10.0
 @export var lerp_angle_weight_scale: float = 10.0

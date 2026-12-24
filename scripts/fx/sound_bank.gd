@@ -16,24 +16,30 @@ const KILL: StringName = &"kill"
 const DASH: StringName = &"dash"
 const KICK: StringName = &"kick"
 const HEAL: StringName = &"heal"
+## Шаг по воде: звонкий плеск на мелком и глухой бульк на глубоком (CombatAudio смешивает их по глубине).
+const WATER_STEP: StringName = &"water_step"
+const WATER_STEP_DEEP: StringName = &"water_step_deep"
 
 const IDS: Array[StringName] = [
 	SWING_LIGHT, SWING_HEAVY, HIT, BLOCK, PARRY, GUARD_BREAK, KILL, DASH, KICK, HEAL,
+	WATER_STEP, WATER_STEP_DEEP,
 ]
 
 static var _cache: Dictionary = {}
 
 
-static func get_stream(id: StringName) -> AudioStreamWAV:
-	if not _cache.has(id):
-		_cache[id] = _to_wav(_normalize(_build(id), 0.9))
-	return _cache[id] as AudioStreamWAV
+## variant — другой случайный рисунок того же звука (для частых звуков, чтобы повтор не резал слух).
+static func get_stream(id: StringName, variant: int = 0) -> AudioStreamWAV:
+	var key: String = "%s/%d" % [id, variant]
+	if not _cache.has(key):
+		_cache[key] = _to_wav(_normalize(_build(id, variant), 0.9))
+	return _cache[key] as AudioStreamWAV
 
 
 ## Сырые отсчёты звука (для тестов и склейки).
-static func _build(id: StringName) -> PackedFloat32Array:
+static func _build(id: StringName, variant: int = 0) -> PackedFloat32Array:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(String(id))
+	rng.seed = hash(String(id)) + variant
 	match id:
 		SWING_LIGHT:
 			return _whoosh(0.24, 350.0, 1500.0, 0.8, rng)
@@ -72,6 +78,14 @@ static func _build(id: StringName) -> PackedFloat32Array:
 			var hl: PackedFloat32Array = _thump(0.12, 330.0, 270.0, 0.5, 18.0)
 			_mix(hl, _thump(0.14, 300.0, 230.0, 0.5, 16.0), int(0.14 * RATE))
 			return hl
+		WATER_STEP:
+			var ws: PackedFloat32Array = _splash(0.34, 0.012, 600.0, 4200.0, 13.0, 1.0, rng)
+			_bubbles(ws, 7, 0.03, 0.24, 700.0, 1700.0, 0.22, rng)
+			return ws
+		WATER_STEP_DEEP:
+			var wd: PackedFloat32Array = _splash(0.6, 0.07, 90.0, 650.0, 7.0, 1.0, rng)
+			_bubbles(wd, 6, 0.08, 0.42, 170.0, 420.0, 0.3, rng)
+			return wd
 	return PackedFloat32Array([0.0])
 
 
@@ -137,6 +151,39 @@ static func _noise_burst(dur: float, cutoff: float, gain: float, decay: float, r
 		lp += (rng.randf_range(-1.0, 1.0) - lp) * a
 		out[i] = lp * exp(-decay * float(i) / float(RATE)) * gain
 	return out
+
+
+## Плеск: шум в полосе f_lo..f_hi, нарастает за attack секунд и гаснет; верх гаснет раньше низа.
+static func _splash(dur: float, attack: float, f_lo: float, f_hi: float, decay: float, gain: float, rng: RandomNumberGenerator) -> PackedFloat32Array:
+	var n: int = int(dur * RATE)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var l1: float = 0.0
+	var l2: float = 0.0
+	var low: float = 0.0
+	var a_low: float = 1.0 - exp(-TAU * f_lo / RATE)
+	for i in n:
+		var t: float = float(i) / float(RATE)
+		var a: float = 1.0 - exp(-TAU * lerpf(f_hi, f_hi * 0.35, t / dur) / RATE)
+		l1 += (rng.randf_range(-1.0, 1.0) - l1) * a
+		l2 += (l1 - l2) * a
+		low += (l2 - low) * a_low
+		out[i] = (l2 - low) * minf(t / attack, 1.0) * exp(-decay * maxf(t - attack, 0.0)) * gain
+	return out
+
+
+## Пузырьки: count коротких «бульков» с растущей частотой, начала — от t0 до t1 секунд.
+## gain — доля от пика уже готового звука dst.
+static func _bubbles(dst: PackedFloat32Array, count: int, t0: float, t1: float, f_lo: float, f_hi: float, gain: float, rng: RandomNumberGenerator) -> void:
+	var peak: float = 0.0
+	for v: float in dst:
+		peak = maxf(peak, absf(v))
+	for k in count:
+		var f: float = rng.randf_range(f_lo, f_hi)
+		var amp: float = peak * gain * rng.randf_range(0.4, 1.0)
+		# чем ниже тон, тем дольше звучит пузырёк
+		var dur: float = 18.0 / f + 0.02
+		_mix(dst, _thump(dur, f, f * 1.5, amp, 5.0 / dur), int(rng.randf_range(t0, t1) * RATE))
 
 
 ## Добавляет src в dst со сдвигом offset (dst при необходимости растёт).

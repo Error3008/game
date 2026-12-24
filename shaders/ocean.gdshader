@@ -69,6 +69,7 @@ uniform float swash_period_s = 6.5;   // период набега, с
 uniform float swash_rise = 0.3;       // доля периода на накат (остальное — откат)
 uniform float swash_zone_m = 2.0;     // глубже этого набега нет (гаснет с половины)
 uniform float slope_r_m = 3.0;        // уклон дна для ширины пены — по разнице высот на таком плече, м
+uniform float foam_body_m = 0.15;      // точка за водой выше дна на столько — это тело, а не мель: пена по настоящему дну
 uniform float waterline_noise_m = 0.06; // шум уровня у кромки, м (извилистость линии воды)
 uniform float lift_m = 0.3;           // у берега сетка над землёй на столько, м
 uniform float lift_sea_m = 0.8;       // поднимать, где дно мельче этого, м
@@ -231,6 +232,19 @@ void fragment() {
 	// Шум уровня у кромки: на ровном песке линия воды иначе выходит прямой.
 	float wn = vnoise(wp * 0.3 + 5.0) * 0.7 + vnoise(wp * 1.1 - TIME * 0.05) * 0.3;
 	float depth_c = max(NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m - floor_w.y, 0.0);
+	// Глубина для пены: в буфере глубины может быть тело (ноги, меч), а не дно, — тогда берём дно по карте
+	// высот там, куда луч взгляда пришёл бы без тела (как у соседних точек), иначе тело сошло бы за мель с прибоем.
+	float depth_f = depth_c;
+	float body = 0.0;
+	if (tex_size > 0) {
+		body = smoothstep(foam_body_m, foam_body_m * 2.0, floor_w.y - ground_h(floor_w.xz - world_offset.xz));
+		if (body > 0.0) {
+			vec2 run = ray_c.xz / max(-ray_c.y, 0.05);   // м вбок на метр вниз
+			float g = ground_h(wp);
+			for (int i = 0; i < 4; i++) g = ground_h(wp + run * clamp(NODE_POSITION_WORLD.y - g, 0.0, 3.0));
+			depth_f = mix(depth_c, max(NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m - g, 0.0), body);
+		}
+	}
 	// Уклон дна (для ширины пены в метрах по горизонтали) — по сглаженной карте высот в точке дна:
 	// по соседним точкам экрана он скачет на рёбрах треугольников рельефа.
 	float slope = 0.05;
@@ -263,7 +277,7 @@ void fragment() {
 	float back_e = back * (1.0 - wrap);
 	float edge_w = min(foam_depth_m, foam_width_m * slope);   // на пологом берегу — не шире foam_width_m
 	float front = surf_depth_m * (1.0 - u);                     // глубина, где сейчас вал
-	float rel = depth_c - front + (nz - 0.5) * 0.06;            // > 0 — позади вала (мористее)
+	float rel = depth_f - front + (nz - 0.5) * 0.06;            // > 0 — позади вала (мористее)
 	float rel_m = rel / slope;                                  // то же в метрах по горизонтали
 	float tail = min(bore_tail_m * (0.5 + nz), 0.12 / slope);
 	float show = smoothstep(0.0, 0.3, 1.0 - front / surf_depth_m);   // вал проявляется по мере выхода на мель
@@ -271,13 +285,13 @@ void fragment() {
 	float m_px = max(length(fwidth(wp)), 1e-4);
 	show *= smoothstep(2.0, 6.0, max(tail, 0.3) / m_px);
 	// мягкая пена
-	float edge_soft = 1.0 - smoothstep(edge_w * 0.4, edge_w * (0.7 + 0.6 * nz) * (1.0 + 0.6 * rush_e), depth_c);
+	float edge_soft = 1.0 - smoothstep(edge_w * 0.4, edge_w * (0.7 + 0.6 * nz) * (1.0 + 0.6 * rush_e), depth_f);
 	edge_soft *= mix(1.0, smoothstep(0.35, 0.55, vnoise(wp * 1.7 + 3.3) * 0.6 + n2 * 0.4), back_e);
 	float bore_soft = smoothstep(-0.3, 0.0, rel_m) * (1.0 - smoothstep(0.0, tail, rel_m));
 	bore_soft *= smoothstep(0.3, 0.6, vnoise(wp / bore_gap_m + 11.0) * 0.7 + n1 * 0.3) * show * (1.0 - wrap);
 	float foam_soft = max(edge_soft, bore_soft);
 	// плоские пятна: те же поля, но порогом с краем в пиксель
-	float e_in = edge_w * (0.3 + 0.4 * nz) * (1.0 + 0.6 * rush_e) - depth_c;            // м глубины, > 0 — пена
+	float e_in = edge_w * (0.3 + 0.4 * nz) * (1.0 + 0.6 * rush_e) - depth_f;            // м глубины, > 0 — пена
 	// Пена исчезает не прозрачностью, а дырами: порог шума растёт, пятна рвутся и тают.
 	// Шум делится на его наклон (~2 на метр) — край дыр той же ширины, что и у остальной пены.
 	float off_h = foam_holes - 0.35;
@@ -323,7 +337,7 @@ void fragment() {
 		lace = clamp(r_in / aa_r + 0.5, 0.0, 1.0);
 	}
 	float k_hard = foam_hard * (1.0 - smoothstep(foam_hard_far_m * 0.5, foam_hard_far_m, length(VERTEX)));
-	lace *= k_hard * (1.0 - smoothstep(foam_far_m * 0.6, foam_far_m, length(VERTEX)));
+	lace *= (1.0 - body) * k_hard * (1.0 - smoothstep(foam_far_m * 0.6, foam_far_m, length(VERTEX)));
 	float foam = mix(foam_soft, max(foam_hard_v, lace), k_hard);
 	// Глубина по карте высот в точке спокойного уровня: издали дно из буфера глубины местами ложное
 	// (мелко посреди моря) — без этой проверки там вспыхивал пунктир пены.

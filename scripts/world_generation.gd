@@ -265,6 +265,7 @@ func _ready() -> void:
 	_configure_spawner()
 	_configure_streamer()
 	if not Engine.is_editor_hint():
+		add_to_group(WATER_GROUP)
 		var overlay := DebugStatsOverlay.new()
 		overlay.world = self
 		get_parent().add_child.call_deferred(overlay)
@@ -983,6 +984,26 @@ func surface_m(point: Vector2) -> float:
 			if not is_nan(lv):
 				h = maxf(h, lv)
 	return maxf(h, water_level)
+
+## Группа узла, у которого персонажи спрашивают уровень воды (scripts/combat/wading.gd).
+const WATER_GROUP := &"water_surface"
+
+## Уровень глади реки, озера или моря (м, мировые координаты сцены) в точке pos у ступней; NAN — воды нет
+## или гладь ниже pos. Та же логика, что у рисуемой глади (fresh_water_mesh.gd point_level, маска моря).
+func water_level_at(pos: Vector3) -> float:
+	if water == null or not water.ready or chunk_builder == null:
+		return NAN
+	var l := to_local(pos)
+	var p := Vector2(l.x, l.z)
+	var fw := chunk_builder.fresh_water
+	var lv := NAN
+	if fw.enabled():
+		lv = fw.point_level(p, l.y)[0]
+		if lv <= l.y:
+			lv = NAN
+	if fw.sea_mask != null and water_level > l.y and (is_nan(lv) or lv < water_level) and fw._is_sea(p):
+		lv = water_level
+	return NAN if is_nan(lv) else to_global(Vector3(l.x, lv, l.z)).y
 
 ## Случайная точка на суше (выше уровня воды) не ближе min_dist_m от старта; до 50 попыток,
 ## иначе последняя проверенная. Локальные координаты мира, м.
