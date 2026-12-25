@@ -7,6 +7,7 @@ extends CanvasLayer
 ## [ и ] (держать) — мотать время суток назад и вперёд, \ — остановить или пустить время.
 ## ; и ' — включить предыдущую или следующую погоду (по кругу с «по карте»), N — ускорить ход погоды.
 ## M — карта мира (world_map_view.gd).
+## B — следующий способ сглаживания (SMOOTH_MODES), Shift+B — предыдущий: для выбора глазами.
 ## (Не F7/F8: в игре, запущенной из редактора, F8 — «остановить проект», F7 — «пауза».)
 
 const TOGGLE_KEY := KEY_F3
@@ -20,6 +21,17 @@ const WEATHER_PREV_KEY := KEY_SEMICOLON
 const WEATHER_NEXT_KEY := KEY_APOSTROPHE
 const WEATHER_SPEED_KEY := KEY_N
 const MAP_KEY := KEY_M
+const SMOOTH_KEY := KEY_B
+# Способы сглаживания: имя, по готовой картинке, накопление прошлых кадров, кратность, способ увеличения.
+const SMOOTH_MODES : Array[Array] = [
+	["нет", Viewport.SCREEN_SPACE_AA_DISABLED, false, Viewport.MSAA_DISABLED, Viewport.SCALING_3D_MODE_BILINEAR],
+	["быстрое", Viewport.SCREEN_SPACE_AA_FXAA, false, Viewport.MSAA_DISABLED, Viewport.SCALING_3D_MODE_BILINEAR],
+	["точное", Viewport.SCREEN_SPACE_AA_SMAA, false, Viewport.MSAA_DISABLED, Viewport.SCALING_3D_MODE_BILINEAR],
+	["двойное", Viewport.SCREEN_SPACE_AA_DISABLED, false, Viewport.MSAA_2X, Viewport.SCALING_3D_MODE_BILINEAR],
+	["двойное + быстрое", Viewport.SCREEN_SPACE_AA_FXAA, false, Viewport.MSAA_2X, Viewport.SCALING_3D_MODE_BILINEAR],
+	["накопление простое", Viewport.SCREEN_SPACE_AA_DISABLED, true, Viewport.MSAA_DISABLED, Viewport.SCALING_3D_MODE_BILINEAR],
+	["накопление умное", Viewport.SCREEN_SPACE_AA_DISABLED, false, Viewport.MSAA_DISABLED, Viewport.SCALING_3D_MODE_FSR2],
+]
 const WEATHER_SPEEDS: Array[float] = [1.0, 20.0, 100.0]
 const WeatherMap := preload("res://scripts/world/weather_map.gd")
 const WorldMapView := preload("res://scripts/ui/world_map_view.gd")
@@ -32,6 +44,7 @@ var world : Node = null   # world_generation.gd: читаем очереди и 
 
 var _label := Label.new()
 var _map_view : WorldMapView = null
+var _smooth := 0   # номер в SMOOTH_MODES
 var _acc := 0.0
 var _frames := 0
 var _frame_sum_ms := 0.0
@@ -58,6 +71,7 @@ func _ready() -> void:
 	_label.add_theme_constant_override("outline_size", 4)
 	add_child(_label)
 	_label.text = "замер: F3"
+	_smooth = _find_smooth()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -85,6 +99,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			day.set("running", not bool(day.get("running")))
 	elif key != null and key.pressed and not key.echo and key.physical_keycode == MAP_KEY:
 		_toggle_map()
+	elif key != null and key.pressed and not key.echo and key.physical_keycode == SMOOTH_KEY:
+		_set_smooth(_smooth + (-1 if key.shift_pressed else 1))
 	elif key != null and key.pressed and not key.echo:
 		_weather_key(key.physical_keycode)
 
@@ -101,6 +117,27 @@ func _toggle_map() -> void:
 		_map_view.close()
 	else:
 		_map_view.open()
+
+
+func _set_smooth(index: int) -> void:
+	_smooth = wrapi(index, 0, SMOOTH_MODES.size())
+	var mode := SMOOTH_MODES[_smooth]
+	var view := get_tree().root
+	view.screen_space_aa = mode[1]
+	view.use_taa = mode[2]
+	view.msaa_3d = mode[3]
+	view.scaling_3d_mode = mode[4]
+	_acc = UPDATE_INTERVAL   # строка на панели — сразу
+
+
+# Какой способ включён на самом деле (при запуске — из настроек проекта).
+func _find_smooth() -> int:
+	var view := get_tree().root
+	for i in SMOOTH_MODES.size():
+		var mode := SMOOTH_MODES[i]
+		if view.screen_space_aa == mode[1] and view.use_taa == mode[2] and view.msaa_3d == mode[3] and view.scaling_3d_mode == mode[4]:
+			return i
+	return 0
 
 
 func _weather() -> Node:
@@ -177,6 +214,7 @@ func _process(delta: float) -> void:
 			Performance.get_monitor(Performance.OBJECT_NODE_COUNT),
 			Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
 			Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+	lines.append("сглаживание: %s (%d из %d)   (B — следующее, Shift+B — предыдущее)" % [SMOOTH_MODES[_smooth][0], _smooth + 1, SMOOTH_MODES.size()])
 	var day := _day()
 	if day != null:
 		var h := float(day.get("hour"))
