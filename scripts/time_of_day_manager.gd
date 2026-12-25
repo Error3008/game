@@ -59,6 +59,7 @@ var _pending_h: float = 0.0  ## время, накопленное с после
 
 var _since_apply: float = 0.0
 var _clouds: Clouds = null
+var _shade_given: Texture2D = null   # картинка тени туч, уже отданная шейдерам
 var _rain_base: float = 0.0        ## густота тумана из настроек сцены: в сильный дождь — она же × rain_fog
 var _clear_scatter: float = 0.0
 var _night_quad: MeshInstance3D
@@ -233,7 +234,11 @@ func _apply_shade() -> void:
 	light.light_energy = full * here
 	var color: Color = light.light_color.srgb_to_linear() * full
 	var corner: Vector2 = _clouds.shade_corner()
-	RenderingServer.global_shader_parameter_set(&"cloud_shade_tex", _clouds.shade_texture)
+	# Картинка обновляется на месте, поэтому отдаётся один раз: каждая передача заставляет движок обновить
+	# все материалы, где она есть (отрисовка на процессоре в лесу 5 мс вместо 1,4).
+	if _shade_given != _clouds.shade_texture:
+		_shade_given = _clouds.shade_texture
+		RenderingServer.global_shader_parameter_set(&"cloud_shade_tex", _shade_given)
 	RenderingServer.global_shader_parameter_set(&"cloud_shade_frame", Vector4(corner.x, corner.y,
 			1.0 / (Clouds.SkyVeil.SHADE * Clouds.SkyVeil.SHADE_M), _clouds.blend()))
 	RenderingServer.global_shader_parameter_set(&"cloud_shade_ray", Vector4(ray.x, ray.y, _clouds.base_height(), here))

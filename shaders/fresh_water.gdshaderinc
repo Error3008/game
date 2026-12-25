@@ -163,18 +163,18 @@ vec2 fw_facet_grad(vec2 p, vec2 off0, vec2 off1, float w0, float w1, float time)
 	vec2 q = p / facet_m;
 	vec2 i = floor(q);
 	vec2 f = q - i;
-	float h00 = fw_node_h(i, off0, off1, w0, w1, time);
-	float h10 = fw_node_h(i + vec2(1.0, 0.0), off0, off1, w0, w1, time);
-	float h01 = fw_node_h(i + vec2(0.0, 1.0), off0, off1, w0, w1, time);
-	float h11 = fw_node_h(i + vec2(1.0, 1.0), off0, off1, w0, w1, time);
-	vec2 g;
+	// o — угол треугольника, где прямой угол; нужны он и два соседа по сторонам клетки (четвёртый узел не считаем).
+	vec2 o;
 	if (fw_hash2(i + vec2(13.0, -71.0)) < 0.5) {
-		// диагональ 00–11
-		g = f.x > f.y ? vec2(h10 - h00, h11 - h10) : vec2(h11 - h01, h01 - h00);
+		o = f.x > f.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);   // диагональ 00–11
 	} else {
-		// диагональ 10–01
-		g = f.x + f.y < 1.0 ? vec2(h10 - h00, h01 - h00) : vec2(h11 - h01, h11 - h10);
+		o = f.x + f.y < 1.0 ? vec2(0.0) : vec2(1.0);       // диагональ 10–01
 	}
+	vec2 s = 1.0 - 2.0 * o;
+	float h = fw_node_h(i + o, off0, off1, w0, w1, time);
+	float hx = fw_node_h(i + vec2(1.0 - o.x, o.y), off0, off1, w0, w1, time);
+	float hz = fw_node_h(i + vec2(o.x, 1.0 - o.y), off0, off1, w0, w1, time);
+	vec2 g = (vec2(hx, hz) - h) * s;
 	return g / facet_m;
 }
 

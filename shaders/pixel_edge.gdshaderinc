@@ -95,13 +95,30 @@ float pe_grad_h(float slope) {
 	return tan(radians(clamp(slope, 0.5, 80.0)));
 }
 
+// Окно по одной величине, если шум сдвигает её не больше чем на s: 0 или 1 — ответ известен без шума, 0.5 — нет.
+float pe_sure(float v, vec3 r, float g, float aa, float s) {
+	float half_w = max(g * edge_half_m, aa);
+	if (v + s <= r.x - half_w || v - s >= r.y + half_w) return 0.0;
+	return v - s >= r.x + half_w && v + s <= r.y - half_w ? 1.0 : 0.5;
+}
+
+// Слой с шумом края (этап 12, шаг 5.3): kn, kb — размах мелкого и крупного шума. Шум считается, только если он
+// может изменить ответ, то есть у самой границы слоя; на остальной земле слой — ровно 0 или 1.
+float pe_layer_at(vec3 rh, vec3 rs, vec3 rt, vec3 v, vec3 g, vec3 aa, float kn, float kb, vec2 xz, float seed) {
+	vec3 s = (g * kn + vec3(rh.z, rs.z, rt.z) * kb) * 1.001;
+	float sure = min(min(pe_sure(v.x, rh, g.x, aa.x, s.x), pe_sure(v.y, rs, g.y, aa.y, s.y)), pe_sure(v.z, rt, g.z, aa.z, s.z));
+	if (sure != 0.5) return sure;
+	return pe_layer(rh, rs, rt, v, g, aa, kn > 0.0 ? pe_noise(xz, seed) * kn : 0.0, kb > 0.0 ? pe_big(xz, seed) * kb : 0.0);
+}
+
 const float PE_SLOPE_PER_M = 4.0;   // условное изменение крутизны на метр (°) — для шума и ширины края по крутизне
 
 // Слои с границей в пикселе. gen — координаты генерации точки (x, высота земли, z), м (для шума и высоты);
 // near — та же точка в малых числах (мировые или локальные координаты: из них — метров в пикселе, у gen
 // до 64 км точности на это не хватает); slope — крутизна, °; temp_base — температура без высоты. Ответ: rgb — сумма цветов слоёв (sRGB) по их долям, a — сколько
-// осталось нижним слоям (цвет из вершин × a).
-vec4 pixel_edge_layers(vec3 gen, vec3 near, float slope, float temp_base) {
+// осталось нижним слоям (цвет из вершин × a). noise_k — доля шума края: 0 — ровный край, шум не считается
+// (дно под глубоким морем в far_ring.gdshader).
+vec4 pixel_edge_layers_k(vec3 gen, vec3 near, float slope, float temp_base, float noise_k) {
 	if (!px0_on && !px1_on && !px2_on) return vec4(0.0, 0.0, 0.0, 1.0);
 	float above = gen.y - px_water;
 	float temp = temp_base - max(above, 0.0) * px_lapse;
@@ -112,26 +129,30 @@ vec4 pixel_edge_layers(vec3 gen, vec3 near, float slope, float temp_base) {
 	vec3 g = vec3(gh, PE_SLOPE_PER_M, gh * px_lapse + 1e-6);   // изменение на метр (плавное)
 	vec3 aa = (abs(dx) + abs(dy)) * 0.75;         // пиксель
 	float m_px = length(fwidth(near));            // метров в пикселе
-	float kn = pe_noise_k(edge_noise_size_m, m_px) * edge_noise_m;
-	float kb = pe_noise_k(edge_big_size_m, m_px);
+	float kn = pe_noise_k(edge_noise_size_m, m_px) * edge_noise_m * noise_k;
+	float kb = pe_noise_k(edge_big_size_m, m_px) * noise_k;
 	vec3 top = vec3(0.0);
 	float rest = 1.0;
 	if (px0_on) {
-		float w = pe_layer(px0_h, px0_s, px0_t, v, g, aa, pe_noise(gen.xz, 0.0) * kn, pe_big(gen.xz, 0.0) * kb);
+		float w = pe_layer_at(px0_h, px0_s, px0_t, v, g, aa, kn, kb, gen.xz, 0.0);
 		top += px0_color * w;
 		rest -= w;
 	}
 	if (px1_on) {
-		float w = rest * pe_layer(px1_h, px1_s, px1_t, v, g, aa, pe_noise(gen.xz, 1.0) * kn, pe_big(gen.xz, 1.0) * kb);
+		float w = rest * pe_layer_at(px1_h, px1_s, px1_t, v, g, aa, kn, kb, gen.xz, 1.0);
 		top += px1_color * w;
 		rest -= w;
 	}
 	if (px2_on) {
-		float w = rest * pe_layer(px2_h, px2_s, px2_t, v, g, aa, pe_noise(gen.xz, 2.0) * kn, pe_big(gen.xz, 2.0) * kb);
+		float w = rest * pe_layer_at(px2_h, px2_s, px2_t, v, g, aa, kn, kb, gen.xz, 2.0);
 		top += px2_color * w;
 		rest -= w;
 	}
 	return vec4(top, rest);
+}
+
+vec4 pixel_edge_layers(vec3 gen, vec3 near, float slope, float temp_base) {
+	return pixel_edge_layers_k(gen, near, slope, temp_base, 1.0);
 }
 
 // Скала у водопадов (7.3Е, шаг 6): темнее и холоднее обычного камня гор, с плоскими гранями по треугольникам рельефа.
@@ -140,9 +161,11 @@ uniform float rock_edge_noise = 0.45;     // насколько шум рвёт 
 
 // Доля скалы 0…1 по rock из вершин (0,5 — край, river_cascade.gd rock).
 float pe_rock(float rock, vec3 gen, vec3 near) {
-	float n = pe_noise(gen.xz, 4.0) * pe_noise_k(edge_noise_size_m, length(fwidth(near))) * rock_edge_noise;
+	float k = pe_noise_k(edge_noise_size_m, length(fwidth(near))) * rock_edge_noise;
 	float aa = max(fwidth(rock), 0.02);
-	return rock <= 0.0 ? 0.0 : smoothstep(0.5 - aa, 0.5 + aa, rock + n);
+	if (rock <= 0.0 || rock + k <= 0.5 - aa) return 0.0;   // шум до края не дотянется
+	float n = k > 0.0 ? pe_noise(gen.xz, 4.0) * k : 0.0;
+	return smoothstep(0.5 - aa, 0.5 + aa, rock + n);
 }
 
 // Производные экрана — вне условий: внутри ветки у края они неверны (тёмный пунктир).
@@ -159,6 +182,9 @@ float pe_wet(vec3 gen, vec3 near, float slope) {
 	float g = pe_grad_h(slope);
 	float aa = abs(dFdx(above)) + abs(dFdy(above));
 	float kn = pe_noise_k(edge_noise_size_m, length(fwidth(near))) * edge_noise_m;
-	float k = 1.0 - pe_step(above, wet_m, g, aa, pe_noise(gen.xz, 3.0) * kn);
+	float reach = max(g * edge_half_m, aa) + kn * g * 1.001;
+	if (above >= wet_m + reach) return 1.0;                // выше полосы, куда шум сдвигает край
+	if (above <= wet_m - reach) return wet_dark;
+	float k = 1.0 - pe_step(above, wet_m, g, aa, kn > 0.0 ? pe_noise(gen.xz, 3.0) * kn : 0.0);
 	return mix(1.0, wet_dark, k);
 }

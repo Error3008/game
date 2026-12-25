@@ -32,6 +32,9 @@ var lakes : LakeMap = null
 ## Маска моря для глади океана (шаг 7.1 В), n×n по STEP_M: 255 — гладь рисуется, 0 — нет (низины ниже
 ## уровня моря, не ставшие морем, с запасом в клетку вокруг). Считается в фоне вместе с проходом.
 var sea_mask : Image = null
+## Где может быть гладь рек и озёр: (n + 1)² сумм «мокрых» клеток STEP_M от угла мира (far_ring.gd _is_wet). С запасом:
+## клетка мокрая, если до неё достаёт озеро с кольцом или маской разлива либо край реки + RiverWater.MARGIN_M.
+var fresh_sum := PackedInt32Array()
 ## Готово ли (выставляет poll() в основном потоке).
 var ready : bool = false
 ## Время шагов, с: "высоты", "сборка шейдера", "проход", "реки", "всего"; и откуда высоты и проход.
@@ -153,6 +156,9 @@ func _run() -> void:
 		lm.finish()
 		times["озёра"] += lm.ext_time
 		_river_water_result = rw
+		t0 = Time.get_ticks_usec()
+		fresh_sum = _fresh_sum(lm, rw)
+		times["где вода"] = (Time.get_ticks_usec() - t0) / 1e6
 	_free_gpu()
 	times["всего"] = (Time.get_ticks_usec() - t_all) / 1e6
 	_result = hm
@@ -243,6 +249,40 @@ func _row(y: int) -> void:
 	for x in n:
 		row[x] = sampler.height_m(Vector2((x + 0.5) * STEP_M, (y + 0.5) * STEP_M))
 	_rows[y] = row
+
+
+func _fresh_sum(lm: LakeMap, rw: RiverWater) -> PackedInt32Array:
+	var wet := PackedByteArray()
+	wet.resize(n * n)
+	for i in n * n:
+		if lm.map[i] > LakeMap.NO_LAKE:
+			wet[i] = 1
+	for q in lm.ext_key:   # квадрат между центрами четырёх клеток
+		@warning_ignore("integer_division")
+		var qy := q / n
+		var qx := q - qy * n
+		for y in range(qy, mini(qy + 2, n)):
+			for x in range(qx, mini(qx + 2, n)):
+				wet[y * n + x] = 1
+	for p in rw.count:
+		var o := p * RiverWater.F
+		var r := maxf(rw.piece[o + 6], rw.piece[o + 7]) + RiverWater.MARGIN_M
+		var x0 := clampi(floori((minf(rw.piece[o], rw.piece[o + 2]) - r) / STEP_M), 0, n - 1)
+		var x1 := clampi(floori((maxf(rw.piece[o], rw.piece[o + 2]) + r) / STEP_M), 0, n - 1)
+		var y0 := clampi(floori((minf(rw.piece[o + 1], rw.piece[o + 3]) - r) / STEP_M), 0, n - 1)
+		var y1 := clampi(floori((maxf(rw.piece[o + 1], rw.piece[o + 3]) + r) / STEP_M), 0, n - 1)
+		for y in range(y0, y1 + 1):
+			for x in range(x0, x1 + 1):
+				wet[y * n + x] = 1
+	var w := n + 1
+	var out := PackedInt32Array()
+	out.resize(w * w)
+	for y in n:
+		var row := 0
+		for x in n:
+			row += wet[y * n + x]
+			out[(y + 1) * w + x + 1] = out[y * w + x + 1] + row
+	return out
 
 
 func _sea_mask(hh: PackedFloat64Array, seeds: PackedByteArray, sea: float) -> Image:

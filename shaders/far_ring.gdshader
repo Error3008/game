@@ -61,6 +61,13 @@ uniform float tone_m = 160.0;           // размер пятен пород (�
 #include "res://shaders/cloud_shade.gdshaderinc"
 #include "res://shaders/earth.gdshaderinc"
 
+// Дно под глубоким морем (этап 12, шаг 5.2): сквозь воду его почти не видно, поэтому шум границ слоёв там гаснет
+// от plain_from_m до plain_to_m глубины и дальше не считается. Только где море есть (sea_mask, как в ocean.gdshader).
+uniform sampler2D sea_mask : hint_default_black, filter_linear, repeat_disable;
+uniform float sea_mask_span_m = 64000.0;
+uniform float plain_from_m = 8.0;
+uniform float plain_to_m = 12.0;
+
 varying vec3 world_pos;
 varying vec3 v_gen;    // координаты генерации: x, высота земли (без полога), z
 varying vec2 v_edge;   // температура без высоты, крутизна °
@@ -218,8 +225,22 @@ void fragment() {
 	if (all(greaterThanEqual(world_pos.xz, hole_rect.xy)) && all(lessThan(world_pos.xz, hole_rect.zw))) {
 		discard;
 	}
-	vec4 px = pixel_edge_layers(v_gen, world_pos, v_edge.y, v_edge.x);
-	vec3 gr = mix(px.rgb + ground * px.a, rock_color, pe_rock(v_rock, v_gen, world_pos)) * pe_wet(v_gen, world_pos, v_edge.y);
+	float noise_k = 1.0;
+	float under = px_water - v_gen.y;   // глубина дна под уровнем моря, м
+	if (under > plain_from_m) {
+		noise_k = 1.0 - smoothstep(plain_from_m, plain_to_m, under) * smoothstep(0.5, 0.75, textureLod(sea_mask, v_gen.xz / sea_mask_span_m, 0.0).r);
+	}
+	vec4 px = pixel_edge_layers_k(v_gen, world_pos, v_edge.y, v_edge.x, noise_k);
+	vec3 gr = px.rgb + ground * px.a;
+	// Производные внутри pe_* считаются в условии, поэтому условие — по всему квадрату точек (fwidth).
+	float full = noise_k > 0.0 || v_rock > 0.0 ? 1.0 : 0.0;
+	full += fwidthFine(full);
+	full += fwidthFine(full);
+	if (full > 0.0) {
+		gr = mix(gr, rock_color, pe_rock(v_rock, v_gen, world_pos)) * pe_wet(v_gen, world_pos, v_edge.y);
+	} else {
+		gr *= wet_dark;   // так глубоко pe_wet — ровно это число
+	}
 	float a = canopy.a * px.a;
 	if (tint_full > 0.0) {
 		a *= smoothstep(tint_from, tint_full, distance(world_pos.xz, hole_center.xz));
@@ -231,23 +252,29 @@ void fragment() {
 		float px = max(fw.x, fw.y);   // метров в пикселе
 
 		// Пятна пород.
-		float t = mix(0.5, vnoise(p / tone_m + vec2(3.7, 11.2)), keep(px, tone_m));
+		float k_tone = keep(px, tone_m);
+		float t = k_tone > 0.0 ? mix(0.5, vnoise(p / tone_m + vec2(3.7, 11.2)), k_tone) : 0.5;
 		vec3 can = canopy.rgb * mix(vec3(0.8, 0.85, 0.9), vec3(1.2, 1.15, 1.1), t);
 
 		// Рощи и поляны: доля рощ = a.
 		float k_grove = keep(px, grove_m);
 		float thr = 1.0 - a;
-		float m = grove(p);
-		float forest = mix(a, smoothstep(thr - 0.06, thr + 0.06, m), k_grove);
-		// Поляна у края рощи — в тени.
-		vec3 gap = gr * mix(1.0, 0.65, smoothstep(thr - 0.25, thr, m) * k_grove);
+		float forest = a;   // рощи мельче точки экрана — ровная доля, рисунок не считается
+		vec3 gap = gr;
 		vec3 can_lit = can * 0.9;
 		if (k_grove > 0.0) {
+			float m = grove(p);
+			float wood = smoothstep(thr - 0.06, thr + 0.06, m);
+			forest = mix(a, wood, k_grove);
+			// Поляна у края рощи — в тени.
+			gap *= mix(1.0, 0.65, smoothstep(thr - 0.25, thr, m) * k_grove);
 			// Рельеф рощ: высота = доля леса × рисунок; нормаль — разностями по 1/6 рощи.
 			float e = grove_m / 6.0;
-			float h0 = smoothstep(thr - 0.06, thr + 0.06, m) * (0.5 + m);
-			float h1 = smoothstep(thr - 0.06, thr + 0.06, grove(p + vec2(e, 0.0))) * (0.5 + grove(p + vec2(e, 0.0)));
-			float h2 = smoothstep(thr - 0.06, thr + 0.06, grove(p + vec2(0.0, e))) * (0.5 + grove(p + vec2(0.0, e)));
+			float m1 = grove(p + vec2(e, 0.0));
+			float m2 = grove(p + vec2(0.0, e));
+			float h0 = wood * (0.5 + m);
+			float h1 = smoothstep(thr - 0.06, thr + 0.06, m1) * (0.5 + m1);
+			float h2 = smoothstep(thr - 0.06, thr + 0.06, m2) * (0.5 + m2);
 			vec2 grad = vec2(h1 - h0, h2 - h0) / e * grove_relief_m;
 			vec3 n_world = normalize(vec3(-grad.x, 1.0, -grad.y));
 			vec3 n_view = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);

@@ -13,8 +13,9 @@ extends RefCounted
 ## Уровень покрупнее внутри квадрата помельче не рисуется (вершины стянуты, пиксели отброшены), кроме
 ## полосы в полклетки у края — она закрывает щели в пиксель на стыке.
 ## Уровень 0 под ближними чанками: дырка-круг hole_radius (шейдер) и опускание на sink_m в полосе перекрытия.
-## Гладь рек и озёр вдали (этап 7.3 В2): на каждый кусок сетки — второй с тем же мешем и материалом
-## shaders/far_water.gdshader (вершина — на уровне воды из пятой текстуры), вырезки — те же.
+## Гладь рек и озёр вдали (этап 7.3 В2): та же сетка с материалом shaders/far_water.gdshader (вершина — на уровне
+## воды из пятой текстуры), вырезки — те же. Рисуется не вся: кусок разбит на WATER_SUB² частей (MultiMesh на кусок),
+## в нём только части, где вода может быть (set_fresh, этап 12, шаг 5).
 ## Пластинки деревьев (far_ring_trees.gd) ставит видеокарта по тем же текстурам; их материал, меш
 ## и атлас картинок пород (tree_impostor_baker.gd) — здесь.
 ## Большой расчёт (старт, телепорт) — порциями по budget узлов за кадр; пока хоть один уровень
@@ -31,6 +32,7 @@ const TreeBaker := preload("res://scripts/world/tree_impostor_baker.gd")
 const CELLS : Array[float] = [2.0, 8.0, 32.0, 128.0]
 const SIDE : Array[int] = [512, 512, 640, 512]   # клеток по стороне
 const BLOCKS : Array[int] = [8, 8, 10, 8]        # кусков по стороне
+const WATER_SUB : Array[int] = [2, 4, 4, 4]      # частей глади по стороне куска
 const SNAP_M : Array[float] = [8.0, 32.0, 128.0, 128.0]  # центр — по этой сетке, м
 const MORPH : Array[int] = [16, 16, 16, 0]       # полоса перехода к уровню покрупнее, клеток
 ## Уровней, на которых стоят пластинки деревьев (far_ring_trees.gd): дальше trees_far_m их нет.
@@ -58,9 +60,9 @@ var budget : int = 16384                         # узлов на расчёт 
 ## уменьшаются от trees_far_m − trees_fade_m до trees_far_m (м от камеры). Прореживание: дальше trees_thin_m
 ## каждое второе дерево (шахматкой) уходит за trees_thin_fade_m, оставшиеся раздаются (шейдер).
 var trees_enabled : bool = true
-var trees_near_m : float = 500.0
+var trees_near_m : float = 380.0
 ## Насколько ближе trees_near_m пластинки уже видны (заходят под гаснущий средний пояс, без пустой полосы).
-var trees_overlap_m : float = 150.0
+var trees_overlap_m : float = 30.0
 var trees_far_m : float = 3000.0
 var trees_fade_m : float = 300.0
 var trees_thin_m : float = 2000.0
@@ -80,7 +82,10 @@ class Level:
 	var water_material : ShaderMaterial   # гладь рек и озёр (far_water.gdshader, этап 7.3 В2)
 	var node : Node3D
 	var parts : Array[MeshInstance3D] = []
-	var water_parts : Array[MeshInstance3D] = []
+	var water_parts : Array[MultiMeshInstance3D] = []
+	var water_bits := PackedInt32Array()   # по куску: какие части глади показаны
+	var wet_bits := PackedInt32Array()     # по куску: в каких вода может быть (при углу сетки wet_origin)
+	var wet_origin := Vector2i(1 << 30, 0)
 	var tex_rids : Array[RID] = []
 	var textures : Array[Texture2DRD] = []
 	var has_center : bool = false
@@ -129,6 +134,9 @@ var _carve_bytes := PackedByteArray()   # прорез русел для вид�
 var _water_bytes := PackedByteArray()   # вода рек (river_water.gd gpu_bytes)
 var _lake_bytes := PackedByteArray()    # озёра (lake_map.gd gpu_bytes)
 var _sea_tex : ImageTexture = null      # маска моря для глади (там воду рисует океан)
+var _fresh := PackedInt32Array()        # где может быть река или озеро: world_water.gd fresh_sum
+var _fresh_n : int = 0                  # клеток по стороне мира и клетка, м
+var _fresh_m : float = 64.0
 var _near_img : Image = null            # ближние чанки в сцене (там гладь своя): по байту на чанк
 var _near_tex : ImageTexture = null
 var _near_version : int = -1
@@ -192,6 +200,13 @@ func setup() -> void:
 		plane.subdivide_depth = bc - 1
 		plane.center_offset = Vector3(side * 0.5, 0.0, side * 0.5)   # вершины от 0 до side
 		plane.custom_aabb = AABB(Vector3(0.0, BOX_FROM_M, 0.0), Vector3(side, BOX_TO_M - BOX_FROM_M, side))
+		var sub := side / WATER_SUB[i]
+		var water_plane := PlaneMesh.new()
+		water_plane.size = Vector2(sub, sub)
+		@warning_ignore("integer_division")
+		water_plane.subdivide_width = bc / WATER_SUB[i] - 1
+		water_plane.subdivide_depth = water_plane.subdivide_width
+		water_plane.center_offset = Vector3(sub * 0.5, 0.0, sub * 0.5)
 		lv.node = Node3D.new()
 		lv.node.name = "FarRing%d" % i
 		lv.node.visible = false
@@ -204,13 +219,22 @@ func setup() -> void:
 				b.position = Vector3(bx * side, 0.0, bz * side)
 				lv.node.add_child(b)
 				lv.parts.append(b)
-				var w := MeshInstance3D.new()
-				w.mesh = plane
+				var mm := MultiMesh.new()
+				mm.transform_format = MultiMesh.TRANSFORM_3D
+				mm.mesh = water_plane
+				mm.custom_aabb = plane.custom_aabb
+				mm.instance_count = WATER_SUB[i] * WATER_SUB[i]
+				mm.visible_instance_count = 0
+				var w := MultiMeshInstance3D.new()
+				w.multimesh = mm
+				w.visible = false
 				w.material_override = wm
 				w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				w.position = b.position
 				lv.node.add_child(w)
 				lv.water_parts.append(w)
+				lv.water_bits.append(0)
+				lv.wet_bits.append(0)
 		_root.add_child(lv.node)
 		_levels.append(lv)
 	if trees_enabled:
@@ -298,6 +322,19 @@ func set_sea(mask: Image, step: float, sea_level: float) -> void:
 		wm.set_shader_parameter("sea_mask", _sea_tex)
 		wm.set_shader_parameter("sea_mask_span_m", step * mask.get_width() if mask != null else 64000.0)
 		wm.set_shader_parameter("sea_level", sea_level)
+		lv.material.set_shader_parameter("sea_mask", _sea_tex)
+		lv.material.set_shader_parameter("sea_mask_span_m", step * mask.get_width() if mask != null else 64000.0)
+
+
+## Где может быть гладь рек и озёр (world_water.gd fresh_sum, n × n клеток по step м): остальные части глади не рисуются.
+func set_fresh(sum: PackedInt32Array, n: int, step: float) -> void:
+	_fresh = sum
+	_fresh_n = n
+	_fresh_m = step
+	for lv in _levels:
+		lv.wet_origin = Vector2i(1 << 30, 0)
+		if lv.has_center:
+			_update_parts(lv)
 
 
 ## Ближние чанки в сцене (номера чанков; chunk_m — сторона чанка, м; version — меняется при каждом изменении
@@ -435,18 +472,94 @@ func _retarget(lv: Level, want: Rect2i) -> void:
 	lv.row = 0
 
 
-## Куски, все вершины которых строго внутри collapse (стянуты, не видны), — не рисовать.
+## Куски, все вершины которых строго внутри collapse (стянуты, не видны), — не рисовать; гладь — и там, где воды нет.
 func _update_parts(lv: Level) -> void:
 	@warning_ignore("integer_division")
 	var bc := lv.cells / lv.blocks
+	if lv.wet_origin != lv.origin:
+		lv.wet_origin = lv.origin
+		for i in lv.parts.size():
+			@warning_ignore("integer_division")
+			lv.wet_bits[i] = _wet_bits(lv, lv.origin + Vector2i(i % lv.blocks, i / lv.blocks) * bc, bc)
 	for i in lv.parts.size():
 		@warning_ignore("integer_division")
 		var lo := lv.origin + Vector2i(i % lv.blocks, i / lv.blocks) * bc
-		var hi := lo + Vector2i(bc, bc)
-		var inside := lo.x > lv.collapse.position.x and lo.y > lv.collapse.position.y \
-				and hi.x < lv.collapse.end.x and hi.y < lv.collapse.end.y
+		var inside := _collapsed(lv, lo, bc)
 		lv.parts[i].visible = not inside
-		lv.water_parts[i].visible = not inside
+		var bits := 0 if inside else lv.wet_bits[i]
+		if bits != 0 and lv.collapse.intersects(Rect2i(lo, Vector2i(bc, bc))):
+			var k := WATER_SUB[lv.index]
+			@warning_ignore("integer_division")
+			var sc := bc / k
+			for s in k * k:
+				@warning_ignore("integer_division")
+				if (bits >> s) & 1 == 1 and _collapsed(lv, lo + Vector2i(s % k, s / k) * sc, sc):
+					bits &= ~(1 << s)
+		_update_water(lv, i, bits)
+
+
+func _collapsed(lv: Level, lo: Vector2i, size: int) -> bool:
+	var c := lv.collapse
+	return lo.x > c.position.x and lo.y > c.position.y and lo.x + size < c.end.x and lo.y + size < c.end.y
+
+
+## Части глади куска (угол — клетка lo, сторона bc клеток), где вода может быть, — по биту на часть. Сперва четверти.
+func _wet_bits(lv: Level, lo: Vector2i, bc: int) -> int:
+	if not _is_wet(lv, lo, bc):
+		return 0
+	var k := WATER_SUB[lv.index]
+	@warning_ignore("integer_division")
+	var sc := bc / k
+	@warning_ignore("integer_division")
+	var half := k / 2
+	var bits := 0
+	for q in 4:
+		@warning_ignore("integer_division")
+		var from := Vector2i(q % 2, q / 2) * half
+		if not _is_wet(lv, lo + from * sc, half * sc):
+			continue
+		for s in half * half:
+			@warning_ignore("integer_division")
+			var at := from + Vector2i(s % half, s / half)
+			if half == 1 or _is_wet(lv, lo + at * sc, sc):
+				bits |= 1 << (at.y * k + at.x)
+	return bits
+
+
+## Есть ли «мокрые» клетки в квадрате (разность сумм по углам). Запас в клетку — сухой узел берёт уровень соседа
+## (flat_shore в far_water.gdshader). Зовётся сотни раз на сдвиг кольца — поэтому без лишних вызовов.
+func _is_wet(lv: Level, lo: Vector2i, size: int) -> bool:
+	if _fresh.is_empty():
+		return false
+	var k := lv.cell / _fresh_m
+	var x0 := maxi(floori((lo.x - 1) * k), 0)
+	var y0 := maxi(floori((lo.y - 1) * k), 0)
+	var x1 := mini(floori((lo.x + size + 1) * k) + 1, _fresh_n)
+	var y1 := mini(floori((lo.y + size + 1) * k) + 1, _fresh_n)
+	if x0 >= x1 or y0 >= y1:
+		return false
+	var w := _fresh_n + 1
+	return _fresh[y1 * w + x1] - _fresh[y0 * w + x1] - _fresh[y1 * w + x0] + _fresh[y0 * w + x0] > 0
+
+
+func _update_water(lv: Level, i: int, bits: int) -> void:
+	if bits == lv.water_bits[i]:
+		return
+	lv.water_bits[i] = bits
+	var part := lv.water_parts[i]
+	part.visible = bits != 0
+	if bits == 0:
+		return
+	var k := WATER_SUB[lv.index]
+	@warning_ignore("integer_division")
+	var sub := lv.cells / lv.blocks * lv.cell / k
+	var at := 0
+	for s in k * k:
+		if (bits >> s) & 1 == 1:
+			@warning_ignore("integer_division")
+			part.multimesh.set_instance_transform(at, Transform3D(Basis.IDENTITY, Vector3(s % k, 0.0, s / k) * sub))
+			at += 1
+	part.multimesh.visible_instance_count = at
 
 
 ## Каждый кадр: отдать текстуры материалам (один раз), посчитать до budget узлов, показать или спрятать.

@@ -23,6 +23,10 @@ var fade_in_end : float = 156.0
 ## Дальше outer_m копий нет; от outer_m - fade_out_m растворяются.
 var outer_m : float = 500.0
 var fade_out_m : float = 30.0
+## Породы, которые дальше рисуют пластинки (far_ring.gd), кончаются ближе — у tree_outer_m; остальные (валуны)
+## — у outer_m. SpawnableItem -> true; пусто — все до outer_m.
+var card_items : Dictionary = {}
+var tree_outer_m : float = 500.0
 
 var _materials : Dictionary = {}      # SpawnableItem -> ShaderMaterial
 var _meshes : Dictionary = {}         # SpawnableItem -> Mesh (упрощённая копия или полная)
@@ -72,11 +76,25 @@ func setup() -> void:
 
 
 func _apply_fade() -> void:
-	for m: ShaderMaterial in _materials.values():
+	for it: SpawnableItem in _materials:
+		var m : ShaderMaterial = _materials[it]
+		var end_m := _end_m(it)
 		m.set_shader_parameter("fade_in_start", fade_in_start)
 		m.set_shader_parameter("fade_in_end", fade_in_end)
-		m.set_shader_parameter("fade_out_start", outer_m - fade_out_m)
-		m.set_shader_parameter("fade_out_end", outer_m)
+		m.set_shader_parameter("fade_out_start", end_m - fade_out_m)
+		m.set_shader_parameter("fade_out_end", end_m)
+
+
+func _end_m(it: SpawnableItem) -> float:
+	return minf(tree_outer_m, outer_m) if card_items.has(it) else outer_m
+
+
+## Плитки дальше tree_outer_m: деревья в них свёрнуты шейдером — не рисовать их совсем.
+func _update_tile_trees(key: Vector2i, tile: Node3D) -> void:
+	var near := _tile_dist(key, (Vector2(_center) + Vector2(0.5, 0.5)) * 32.0) < tree_outer_m + 23.0
+	for c: Node in tile.get_children():
+		if c.has_meta("cards"):
+			(c as MultiMeshInstance3D).visible = near
 
 
 ## Позиция игрока в локальных координатах мира, м. Набор плиток пересобирается при переходе
@@ -129,6 +147,8 @@ func _rebuild_target() -> void:
 			_instances -= int((_tiles[key] as Node).get_meta("instances", 0))
 			(_tiles[key] as Node).queue_free()
 			_tiles.erase(key)
+		else:
+			_update_tile_trees(key, _tiles[key])
 
 
 ## Каждый кадр из _process мира: снять готовые задачи, запустить новые, добавить плитки в сцену.
@@ -180,9 +200,12 @@ func _add_tile(key: Vector2i, r: Array) -> void:
 		mmi.multimesh = pair[1]
 		mmi.material_override = _materials.get(pair[0])
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if card_items.has(pair[0]):
+			mmi.set_meta("cards", true)
 		tile.add_child(mmi)
 	tile.set_meta("instances", int(r[3]))
 	_instances += int(r[3])
+	_update_tile_trees(key, tile)
 	_root.add_child(tile)
 	_tiles[key] = tile
 

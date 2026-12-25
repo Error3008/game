@@ -238,34 +238,31 @@ void fragment() {
 		wp += dw * min(1.0, 2.0 / max(length(dw), 1e-4));
 	}
 	wp -= world_offset.xz;
-	float sph = swash_phase(wp, TIME);
-	float u = fract(sph);
-	float lvl = mix(-swash_back_m, swash_m, swash_shape(u));
-	// Шум уровня у кромки: на ровном песке линия воды иначе выходит прямой.
-	float wn = vnoise(wp * 0.3 + 5.0) * 0.7 + vnoise(wp * 1.1 - TIME * 0.05) * 0.3;
-	float depth_c = max(NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m - floor_w.y, 0.0);
-	// Глубина для пены: в буфере глубины может быть тело (ноги, меч), а не дно, — тогда берём дно по карте
-	// высот там, куда луч взгляда пришёл бы без тела (как у соседних точек), иначе тело сошло бы за мель с прибоем.
-	float depth_f = depth_c;
-	float body = 0.0;
-	if (tex_size > 0) {
-		body = smoothstep(foam_body_m, foam_body_m * 2.0, floor_w.y - ground_h(floor_w.xz - world_offset.xz));
-		if (body > 0.0) {
-			vec2 run = ray_c.xz / max(-ray_c.y, 0.05);   // м вбок на метр вниз
-			float g = ground_h(wp);
-			for (int i = 0; i < 4; i++) g = ground_h(wp + run * clamp(NODE_POSITION_WORLD.y - g, 0.0, 3.0));
-			depth_f = mix(depth_c, max(NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m - g, 0.0), body);
-		}
+	// Что считать (этап 12, шаг 5.2): пена бывает только ближе foam_far_m и на мели — по буферу глубины или по карте дна;
+	// набег и шум уровня нужны ещё у берега (до полной гранёности). Дальше всё это умножалось на ноль.
+	// Внутри есть производные экрана, поэтому решает весь квадрат 2×2 точки: соседи по строке, потом по столбцу.
+	float m_px = max(length(fwidth(wp)), 1e-4);
+	bool shore = NODE_POSITION_WORLD.y - floor_w.y < calm_to_m + swash_back_m + waterline_noise_m;
+	float map_depth = 0.0;
+	float need = 0.0;
+	if (length(VERTEX) < foam_far_m) {
+		if (tex_size > 0) map_depth = NODE_POSITION_WORLD.y - ground_h(wp);
+		need = shore || map_depth < surf_depth_m + 1.5 ? 1.0 : 0.0;
 	}
-	// Уклон дна (для ширины пены в метрах по горизонтали) — по сглаженной карте высот в точке дна:
-	// по соседним точкам экрана он скачет на рёбрах треугольников рельефа.
-	float slope = 0.05;
-	if (tex_size > 0) {
-		float r = slope_r_m;
-		vec2 fp = floor_w.xz - world_offset.xz;
-		vec2 gr = vec2(ground_h(fp + vec2(r, 0.0)) - ground_h(fp - vec2(r, 0.0)),
-				ground_h(fp + vec2(0.0, r)) - ground_h(fp - vec2(0.0, r))) / (2.0 * r);
-		slope = clamp(length(gr), 0.01, 1.0);
+	need += fwidthFine(need);
+	need += fwidthFine(need);
+	bool foamy = need > 0.0;
+	float u = 0.0;
+	float lvl = 0.0;
+	float wn = 0.5;
+	float depth_c = max(NODE_POSITION_WORLD.y - floor_w.y, 0.0);
+	if (shore || foamy) {
+		float sph = swash_phase(wp, TIME);
+		u = fract(sph);
+		lvl = mix(-swash_back_m, swash_m, swash_shape(u));
+		// Шум уровня у кромки: на ровном песке линия воды иначе выходит прямой.
+		wn = vnoise(wp * 0.3 + 5.0) * 0.7 + vnoise(wp * 1.1 - TIME * 0.05) * 0.3;
+		depth_c = max(NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m - floor_w.y, 0.0);
 	}
 
 	// Гранёная нормаль на глубине; на мели плавно выпрямляется вверх — без пятен бликов у берега.
@@ -274,87 +271,113 @@ void fragment() {
 	float facet = smoothstep(calm_from_m, calm_to_m, depth_c);
 	NORMAL = normalize(mix(n_up, n_flat, facet));
 
-	// Пена: у кромки (при накате гуще, при откате рвётся пятнами) и один вал за период набега —
-	// бежит по мели к берегу и доходит до кромки, когда начинается накат; вал рвёт крупный шум вдоль берега.
-	float n1 = vnoise(wp * 0.9 + TIME * 0.15);
-	float n2 = vnoise(wp * 2.7 - TIME * 0.1);
-	float nz = n1 * 0.65 + n2 * 0.35;
-	float rush = 1.0 - smoothstep(0.0, swash_rise * 1.5, u);   // 1 в начале наката, дальше гаснет
-	float back = smoothstep(swash_rise, 1.0, u);                // откат: 0 → 1
-	// На стыке периодов (u 1 → 0) фаза скачет, а стык ползёт вдоль берега: всё, что зависит от фазы,
-	// там должно сходиться, иначе по пене бежит прямая линия. Перед стыком полоса у кромки уже
-	// снова сплошная (как в начале наката), вал дотаивает дырами.
-	float wrap = smoothstep(0.88, 1.0, u);
-	float rush_e = max(rush, wrap);
-	float back_e = back * (1.0 - wrap);
-	float edge_w = min(foam_depth_m, foam_width_m * slope);   // на пологом берегу — не шире foam_width_m
-	float front = surf_depth_m * (1.0 - u);                     // глубина, где сейчас вал
-	float rel = depth_f - front + (nz - 0.5) * 0.06;            // > 0 — позади вала (мористее)
-	float rel_m = rel / slope;                                  // то же в метрах по горизонтали
-	float tail = min(bore_tail_m * (0.5 + nz), 0.12 / slope);
-	float show = smoothstep(0.0, 0.3, 1.0 - front / surf_depth_m);   // вал проявляется по мере выхода на мель
-	// Издали полоса вала уже пикселя — гасим, иначе мерцающий пунктир на воде.
-	float m_px = max(length(fwidth(wp)), 1e-4);
-	show *= smoothstep(2.0, 6.0, max(tail, 0.3) / m_px);
-	// мягкая пена
-	float edge_soft = 1.0 - smoothstep(edge_w * 0.4, edge_w * (0.7 + 0.6 * nz) * (1.0 + 0.6 * rush_e), depth_f);
-	edge_soft *= mix(1.0, smoothstep(0.35, 0.55, vnoise(wp * 1.7 + 3.3) * 0.6 + n2 * 0.4), back_e);
-	float bore_soft = smoothstep(-0.3, 0.0, rel_m) * (1.0 - smoothstep(0.0, tail, rel_m));
-	bore_soft *= smoothstep(0.3, 0.6, vnoise(wp / bore_gap_m + 11.0) * 0.7 + n1 * 0.3) * show * (1.0 - wrap);
-	float foam_soft = max(edge_soft, bore_soft);
-	// плоские пятна: те же поля, но порогом с краем в пиксель
-	float e_in = edge_w * (0.3 + 0.4 * nz) * (1.0 + 0.6 * rush_e) - depth_f;            // м глубины, > 0 — пена
-	// Пена исчезает не прозрачностью, а дырами: порог шума растёт, пятна рвутся и тают.
-	// Шум делится на его наклон (~2 на метр) — край дыр той же ширины, что и у остальной пены.
-	float off_h = foam_holes - 0.35;
-	// у кромки: при накате почти сплошная, при откате рвётся всё сильнее
-	float e_n = vnoise(wp * 1.7 + 3.3) * 0.6 + n2 * 0.4;
-	e_in = min(e_in / max(slope, 0.01), (e_n - mix(0.1, 0.8, back_e) - off_h) / 2.0);    // в метрах по горизонтали
-	// полоса вала, м; пока вал не показан (глубоко или тоньше пикселя) — целиком в минусе,
-	// иначе запас перед фронтом давал пунктир на глубине при взгляде у самой воды
-	float b_in = min(rel_m + 0.15, tail * 1.4 * show - rel_m) - (1.0 - show) * 0.5;
-	b_in = min(b_in, (vnoise(wp / bore_gap_m + 11.0) * 0.7 + n1 * 0.3 - 0.45) * bore_gap_m * 0.5);   // разрывы
-	// хвост вала «стареет»: у фронта сплошь, к концу хвоста весь в дырах
-	float b_age = clamp(rel_m / max(tail, 0.05), 0.0, 1.0);
-	float b_n = vnoise(wp * 1.3 + vec2(3.1, -TIME * 0.2)) * 0.6 + n2 * 0.4;
-	b_in = min(b_in, (b_n - mix(-0.25, 1.05, b_age) - off_h) / 1.9);
-	b_in -= wrap * 0.8;
-	float f_in = max(e_in, b_in);
-	// Ширина края — не уже foam_edge_soft_m и не шире пары пикселей на воде: на скачках между соседними
-	// пикселями (грань закрыла дно) производная огромная, и без потолка любой пиксель давал полпены — пунктир.
-	float aa_w = clamp(fwidth(f_in), foam_edge_soft_m, foam_edge_soft_m + 2.0 * m_px);
-	float foam_hard_v = clamp(f_in / aa_w + 0.5, 0.0, 1.0);
-	// Откат: кружево пены на полосе, которую вода покрыла на пике наката. Лежит на песке (точка дна),
-	// появляется после пика и рвётся до нуля, пока вода уходит; гуще у верхней линии наката.
-	float r_s = max(slope, 0.01);
-	vec2 lp = floor_w.xz - world_offset.xz;
-	float d_top = (NODE_POSITION_WORLD.y + swash_m + (wn - 0.5) * waterline_noise_m - floor_w.y) / r_s;
-	float r_in = min(d_top, (swash_m + swash_back_m) / r_s - d_top);
+	float foam = 0.0;
 	float lace = 0.0;
-	if (rollback_foam > 0.5 && r_in > -0.5) {
-		// толщина нитей сетки, м. Кружево проступает следом за уходящей водой (точка за точкой, когда
-		// вода опустилась ниже неё), а не сразу по всей полосе; тает к 0.9 отката — к стыку периодов
-		// (там фаза скачком начинается заново) нитей уже нет, иначе по пляжу бежала линия исчезновения.
-		float dry_h = floor_w.y - (NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m);
-		float l_on = smoothstep(-0.02, 0.05, dry_h) * smoothstep(swash_rise, swash_rise + 0.05, u);
-		// «возраст» кружева — насколько вода уже ушла ниже точки; к концу отката тает везде
-		float l_age = max(smoothstep(0.03, 0.16, dry_h), smoothstep(0.6, 0.9, back));
-		float l_w = mix(-0.15, mix(0.1, -0.25, l_age), l_on);
-		l_w += 0.08 * smoothstep(0.8, 0.0, d_top) + (vnoise(lp * 0.7 + 7.7) - 0.5) * 0.14 - off_h * 0.3;
-		// ячейки изогнуты шумом — без прямых граней многоугольников
-		vec2 lq = lp / lace_cell_m;
-		lq += vec2(vnoise(lq * 0.6 + 1.3), vnoise(lq * 0.6 + 8.1)) * 1.2;
-		r_in = min(r_in, l_w - cell_edge(lq) * lace_cell_m);
-		float aa_r = clamp(fwidth(r_in), foam_edge_soft_m * 0.3, foam_edge_soft_m + 2.0 * m_px);
-		lace = clamp(r_in / aa_r + 0.5, 0.0, 1.0);
+	if (foamy) {
+		// Глубина для пены: в буфере глубины может быть тело (ноги, меч), а не дно, — тогда берём дно по карте
+		// высот там, куда луч взгляда пришёл бы без тела (как у соседних точек), иначе тело сошло бы за мель с прибоем.
+		float depth_f = depth_c;
+		float body = 0.0;
+		if (tex_size > 0) {
+			body = smoothstep(foam_body_m, foam_body_m * 2.0, floor_w.y - ground_h(floor_w.xz - world_offset.xz));
+			if (body > 0.0) {
+				vec2 run = ray_c.xz / max(-ray_c.y, 0.05);   // м вбок на метр вниз
+				float g = ground_h(wp);
+				for (int i = 0; i < 4; i++) g = ground_h(wp + run * clamp(NODE_POSITION_WORLD.y - g, 0.0, 3.0));
+				depth_f = mix(depth_c, max(NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m - g, 0.0), body);
+			}
+		}
+		// Уклон дна (для ширины пены в метрах по горизонтали) — по сглаженной карте высот в точке дна:
+		// по соседним точкам экрана он скачет на рёбрах треугольников рельефа.
+		float slope = 0.05;
+		if (tex_size > 0) {
+			float r = slope_r_m;
+			vec2 fp = floor_w.xz - world_offset.xz;
+			vec2 gr = vec2(ground_h(fp + vec2(r, 0.0)) - ground_h(fp - vec2(r, 0.0)),
+					ground_h(fp + vec2(0.0, r)) - ground_h(fp - vec2(0.0, r))) / (2.0 * r);
+			slope = clamp(length(gr), 0.01, 1.0);
+		}
+
+		// Пена: у кромки (при накате гуще, при откате рвётся пятнами) и один вал за период набега —
+		// бежит по мели к берегу и доходит до кромки, когда начинается накат; вал рвёт крупный шум вдоль берега.
+		float n1 = vnoise(wp * 0.9 + TIME * 0.15);
+		float n2 = vnoise(wp * 2.7 - TIME * 0.1);
+		float nz = n1 * 0.65 + n2 * 0.35;
+		float rush = 1.0 - smoothstep(0.0, swash_rise * 1.5, u);   // 1 в начале наката, дальше гаснет
+		float back = smoothstep(swash_rise, 1.0, u);                // откат: 0 → 1
+		// На стыке периодов (u 1 → 0) фаза скачет, а стык ползёт вдоль берега: всё, что зависит от фазы,
+		// там должно сходиться, иначе по пене бежит прямая линия. Перед стыком полоса у кромки уже
+		// снова сплошная (как в начале наката), вал дотаивает дырами.
+		float wrap = smoothstep(0.88, 1.0, u);
+		float rush_e = max(rush, wrap);
+		float back_e = back * (1.0 - wrap);
+		float edge_w = min(foam_depth_m, foam_width_m * slope);   // на пологом берегу — не шире foam_width_m
+		float front = surf_depth_m * (1.0 - u);                     // глубина, где сейчас вал
+		float rel = depth_f - front + (nz - 0.5) * 0.06;            // > 0 — позади вала (мористее)
+		float rel_m = rel / slope;                                  // то же в метрах по горизонтали
+		float tail = min(bore_tail_m * (0.5 + nz), 0.12 / slope);
+		float show = smoothstep(0.0, 0.3, 1.0 - front / surf_depth_m);   // вал проявляется по мере выхода на мель
+		// Издали полоса вала уже пикселя — гасим, иначе мерцающий пунктир на воде.
+		show *= smoothstep(2.0, 6.0, max(tail, 0.3) / m_px);
+		// мягкая пена
+		float edge_soft = 1.0 - smoothstep(edge_w * 0.4, edge_w * (0.7 + 0.6 * nz) * (1.0 + 0.6 * rush_e), depth_f);
+		edge_soft *= mix(1.0, smoothstep(0.35, 0.55, vnoise(wp * 1.7 + 3.3) * 0.6 + n2 * 0.4), back_e);
+		float bore_soft = smoothstep(-0.3, 0.0, rel_m) * (1.0 - smoothstep(0.0, tail, rel_m));
+		bore_soft *= smoothstep(0.3, 0.6, vnoise(wp / bore_gap_m + 11.0) * 0.7 + n1 * 0.3) * show * (1.0 - wrap);
+		float foam_soft = max(edge_soft, bore_soft);
+		// плоские пятна: те же поля, но порогом с краем в пиксель
+		float e_in = edge_w * (0.3 + 0.4 * nz) * (1.0 + 0.6 * rush_e) - depth_f;            // м глубины, > 0 — пена
+		// Пена исчезает не прозрачностью, а дырами: порог шума растёт, пятна рвутся и тают.
+		// Шум делится на его наклон (~2 на метр) — край дыр той же ширины, что и у остальной пены.
+		float off_h = foam_holes - 0.35;
+		// у кромки: при накате почти сплошная, при откате рвётся всё сильнее
+		float e_n = vnoise(wp * 1.7 + 3.3) * 0.6 + n2 * 0.4;
+		e_in = min(e_in / max(slope, 0.01), (e_n - mix(0.1, 0.8, back_e) - off_h) / 2.0);    // в метрах по горизонтали
+		// полоса вала, м; пока вал не показан (глубоко или тоньше пикселя) — целиком в минусе,
+		// иначе запас перед фронтом давал пунктир на глубине при взгляде у самой воды
+		float b_in = min(rel_m + 0.15, tail * 1.4 * show - rel_m) - (1.0 - show) * 0.5;
+		b_in = min(b_in, (vnoise(wp / bore_gap_m + 11.0) * 0.7 + n1 * 0.3 - 0.45) * bore_gap_m * 0.5);   // разрывы
+		// хвост вала «стареет»: у фронта сплошь, к концу хвоста весь в дырах
+		float b_age = clamp(rel_m / max(tail, 0.05), 0.0, 1.0);
+		float b_n = vnoise(wp * 1.3 + vec2(3.1, -TIME * 0.2)) * 0.6 + n2 * 0.4;
+		b_in = min(b_in, (b_n - mix(-0.25, 1.05, b_age) - off_h) / 1.9);
+		b_in -= wrap * 0.8;
+		float f_in = max(e_in, b_in);
+		// Ширина края — не уже foam_edge_soft_m и не шире пары пикселей на воде: на скачках между соседними
+		// пикселями (грань закрыла дно) производная огромная, и без потолка любой пиксель давал полпены — пунктир.
+		float aa_w = clamp(fwidth(f_in), foam_edge_soft_m, foam_edge_soft_m + 2.0 * m_px);
+		float foam_hard_v = clamp(f_in / aa_w + 0.5, 0.0, 1.0);
+		// Откат: кружево пены на полосе, которую вода покрыла на пике наката. Лежит на песке (точка дна),
+		// появляется после пика и рвётся до нуля, пока вода уходит; гуще у верхней линии наката.
+		float r_s = max(slope, 0.01);
+		vec2 lp = floor_w.xz - world_offset.xz;
+		float d_top = (NODE_POSITION_WORLD.y + swash_m + (wn - 0.5) * waterline_noise_m - floor_w.y) / r_s;
+		float r_in = min(d_top, (swash_m + swash_back_m) / r_s - d_top);
+		if (rollback_foam > 0.5 && r_in > -0.5) {
+			// толщина нитей сетки, м. Кружево проступает следом за уходящей водой (точка за точкой, когда
+			// вода опустилась ниже неё), а не сразу по всей полосе; тает к 0.9 отката — к стыку периодов
+			// (там фаза скачком начинается заново) нитей уже нет, иначе по пляжу бежала линия исчезновения.
+			float dry_h = floor_w.y - (NODE_POSITION_WORLD.y + lvl + (wn - 0.5) * waterline_noise_m);
+			float l_on = smoothstep(-0.02, 0.05, dry_h) * smoothstep(swash_rise, swash_rise + 0.05, u);
+			// «возраст» кружева — насколько вода уже ушла ниже точки; к концу отката тает везде
+			float l_age = max(smoothstep(0.03, 0.16, dry_h), smoothstep(0.6, 0.9, back));
+			float l_w = mix(-0.15, mix(0.1, -0.25, l_age), l_on);
+			l_w += 0.08 * smoothstep(0.8, 0.0, d_top) + (vnoise(lp * 0.7 + 7.7) - 0.5) * 0.14 - off_h * 0.3;
+			// ячейки изогнуты шумом — без прямых граней многоугольников
+			vec2 lq = lp / lace_cell_m;
+			lq += vec2(vnoise(lq * 0.6 + 1.3), vnoise(lq * 0.6 + 8.1)) * 1.2;
+			r_in = min(r_in, l_w - cell_edge(lq) * lace_cell_m);
+			float aa_r = clamp(fwidth(r_in), foam_edge_soft_m * 0.3, foam_edge_soft_m + 2.0 * m_px);
+			lace = clamp(r_in / aa_r + 0.5, 0.0, 1.0);
+		}
+		float k_hard = foam_hard * (1.0 - smoothstep(foam_hard_far_m * 0.5, foam_hard_far_m, length(VERTEX)));
+		lace *= (1.0 - body) * k_hard * (1.0 - smoothstep(foam_far_m * 0.6, foam_far_m, length(VERTEX)));
+		foam = mix(foam_soft, max(foam_hard_v, lace), k_hard);
+		// Глубина по карте высот в точке спокойного уровня: издали дно из буфера глубины местами ложное
+		// (мелко посреди моря) — без этой проверки там вспыхивал пунктир пены.
+		if (tex_size > 0) foam *= 1.0 - smoothstep(surf_depth_m + 0.5, surf_depth_m + 1.5, map_depth);
+		foam *= 1.0 - smoothstep(foam_far_m * 0.6, foam_far_m, length(VERTEX));
 	}
-	float k_hard = foam_hard * (1.0 - smoothstep(foam_hard_far_m * 0.5, foam_hard_far_m, length(VERTEX)));
-	lace *= (1.0 - body) * k_hard * (1.0 - smoothstep(foam_far_m * 0.6, foam_far_m, length(VERTEX)));
-	float foam = mix(foam_soft, max(foam_hard_v, lace), k_hard);
-	// Глубина по карте высот в точке спокойного уровня: издали дно из буфера глубины местами ложное
-	// (мелко посреди моря) — без этой проверки там вспыхивал пунктир пены.
-	if (tex_size > 0) foam *= 1.0 - smoothstep(surf_depth_m + 0.5, surf_depth_m + 1.5, NODE_POSITION_WORLD.y - ground_h(wp));
-	foam *= 1.0 - smoothstep(foam_far_m * 0.6, foam_far_m, length(VERTEX));
 
 	float deep = 1.0 - exp(-mix(depth_c, depth_v, facet) / color_depth_m);
 	ALBEDO = mix(mix(shallow_color, color, deep), foam_color, foam);

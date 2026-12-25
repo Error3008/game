@@ -213,6 +213,10 @@ const MidObjects := preload("res://scripts/world/mid_objects.gd")
 @export var enable_mid_objects : bool = true
 ## До какого расстояния рисуются дальние копии деревьев, м; дальше — полог в дальнем рельефе.
 @export_range(200.0, 1000.0, 10.0, "suffix:m") var mid_objects_radius : float = 500.0
+## То же только для деревьев тех пород, что дальше рисуются пластинками (этап 12, шаг 5.4); валуны — до
+## mid_objects_radius. 380 экономит в лесу 0,2–0,3 мс, но с высоты видно лысое кольцо: пластинок меньше, чем
+## деревьев, а вне лесных биомов их нет.
+@export_range(200.0, 1000.0, 10.0, "suffix:m") var mid_trees_radius : float = 500.0
 ## Без деревьев-пластинок: полог леса в дальнем рельефе проявляется от mid_objects_radius минус это расстояние до
 ## mid_objects_radius, м. С пластинками — там, где они кончаются (far_ring.gd, trees_far_m, trees_fade_m).
 @export_range(0.0, 500.0, 10.0, "suffix:m") var canopy_fade_m : float = 200.0
@@ -842,6 +846,12 @@ func _do_start_generation() -> void:
 		mid_objects.fade_in_start = (generate_radius - 1.5) * chunk_size * cell_size
 		mid_objects.fade_in_end = mid_objects.fade_in_start + 20.0
 		mid_objects.outer_m = mid_objects_radius
+		mid_objects.tree_outer_m = mid_objects_radius
+		mid_objects.card_items.clear()
+		if far and far_ring.trees_enabled:
+			mid_objects.tree_outer_m = minf(mid_trees_radius, mid_objects_radius)
+			for it: SpawnableItem in FarRing.FarTrees.make_tree_set(_sampler.biomes).items:
+				mid_objects.card_items[it] = true
 		mid_objects.setup()
 		if streamer != null:
 			# Ближние копии «видных издалека» гаснут там же, где проявляются дальние, — без наложения.
@@ -853,7 +863,7 @@ func _do_start_generation() -> void:
 			var fade_m := far_ring.trees_fade_m if far_ring.trees_enabled else canopy_fade_m
 			far_ring.canopy_fade_start = maxf(0.0, trees_end - fade_m)
 			far_ring.canopy_fade_end = trees_end
-			far_ring.trees_near_m = mid_objects_radius   # пластинки вырастают, где гаснут копии
+			far_ring.trees_near_m = minf(380.0, mid_objects.tree_outer_m)   # пластинки вырастают, где гаснут копии
 	if enable_ocean and _render_enabled and not Engine.is_editor_hint() and ocean == null:
 		ocean = OceanSurface.new()
 		ocean.world = self
@@ -941,6 +951,7 @@ func _on_water_ready() -> void:
 	if far_ring != null:
 		far_ring.set_carve(water.carve, water.river_water, water.lakes)
 		far_ring.set_sea(water.sea_mask, WorldWater.STEP_M, water_level)
+		far_ring.set_fresh(water.fresh_sum, water.n, WorldWater.STEP_M)
 	if _ring_waits_water:
 		_ring_waits_water = false
 		_start_ring(_ring_wait_point, false)
