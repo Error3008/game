@@ -47,6 +47,9 @@ var unload_chunks_per_frame : int = 2
 ## Сколько чанков одновременно считается в потоках; остальные ждут в очереди по расстоянию,
 ## поэтому при движении ближние всегда идут первыми, а ненужные отменяются до запуска.
 var max_tasks : int = maxi(2, OS.get_processor_count())
+## Сколько из них можно запускать сейчас: при загрузке — max_tasks, на ходу меньше. Задаёт мир (_share_tasks)
+## каждый кадр: когда фоновых задач больше двух, оконная система поздно отдаёт кадр — рывки (этап 12, шаг 6.2).
+var task_limit : int = max_tasks
 
 ## Стартовый круг (для спавна врагов-заглушки и сводки замера).
 var coords : Array[Vector2] = []
@@ -72,6 +75,8 @@ var _chunk_spawn_queue : Array[Dictionary] = []
 var _grass_upload_queue : Array[Dictionary] = []
 # Остановка: ждём старые задачи без блокировки, потом вызываем _after_stop.
 var _stopping : bool = false
+# Первый полный круг после start() ещё не собран (загрузка).
+var _filling : bool = false
 var _after_stop : Callable = Callable()
 # Общие CylinderShape3D для стволов: ключ = Vector2i(радиус в 0.1 м, высота в 0.5 м). Только основной поток.
 var _trunk_shape_cache : Dictionary = {}
@@ -103,13 +108,14 @@ var _grass_live : Array[MultiMeshInstance3D] = []
 ## Начать загрузку круга вокруг чанка center (сборщики и настройки уже заданы).
 func start(center: Vector2i) -> void:
 	_started = true
+	_filling = true
 	_cancel = false
 	_epoch += 1
 	_center = center
 	coords.clear()
 	for c: Vector2i in _circle(center, radius):
 		coords.append(Vector2(c))
-	_prune_scatter_tiles()
+	_prune_scatter_tiles(true)
 	_refresh()
 
 ## Центр загрузки (чанк игрока). Список запросов пересобирается, только когда чанк сменился.
@@ -121,13 +127,14 @@ func set_center(center: Vector2i) -> void:
 	_refresh()
 
 ## Выбросить из общего запаса проверенных мест (ObjectScatter) плитки, которые не понадобятся ни одному
-## чанку круга: дальше радиуса загрузки с запасом в чанк и самой большой каймы.
-func _prune_scatter_tiles() -> void:
+## чанку круга: дальше радиуса загрузки с запасом в чанк и самой большой каймы. На ходу — понемногу
+## за кадр (process_queues), now — сразу всё.
+func _prune_scatter_tiles(now: bool = false) -> void:
 	if object_scatter == null:
 		return
 	var chunk_world := chunk_size * cell_size
 	object_scatter.prune_tiles((Vector2(_center) + Vector2(0.5, 0.5)) * chunk_world,
-			(radius + 2) * chunk_world + object_scatter._max_reach)
+			(radius + 2) * chunk_world + object_scatter._max_reach, now)
 
 ## Чанк в сцене (с коллизией).
 func is_loaded(c: Vector2i) -> bool:
@@ -148,6 +155,7 @@ func stop(then: Callable) -> void:
 	_epoch += 1
 	_grass_upload_queue.clear()
 	_grass_live.clear()
+	_grass_growing.clear()
 	_chunk_spawn_queue.clear()
 	_to_request.clear()
 	_pending.clear()
@@ -196,7 +204,9 @@ func poll_stop() -> bool:
 ## и выгрузка дальних — всё по N за кадр, чтобы не было пиков.
 func process_queues() -> void:
 	_poll_tasks()
-	while _tasks.size() < max_tasks and not _to_request.is_empty():
+	if object_scatter != null:
+		object_scatter.prune_step(PRUNE_USEC)
+	while _tasks.size() < mini(task_limit, max_tasks) and not _to_request.is_empty():
 		var c : Vector2i = _to_request.pop_back()
 		_pending[c] = true
 		var id := WorkerThreadPool.add_task(_generate_chunk.bind(_epoch, c))
@@ -265,6 +275,21 @@ func process_queues() -> void:
 		gen_stats.add_time("выгрузка чанка", Time.get_ticks_usec() - t_un)
 		unloads_done += 1
 
+## Сколько мкс за кадр тратить на чистку запаса мест (_prune_scatter_tiles).
+const PRUNE_USEC := 200
+## Идёт загрузка: первый полный круг после start() ещё не собран.
+func filling() -> bool:
+	if _filling and chunks_in_scene():
+		_filling = false
+	return _filling
+
+func tasks_running() -> int:
+	return _tasks.size()
+
+## Расстояние до ближайшего ещё не запрошенного чанка, в чанках; INF — запрашивать нечего.
+func nearest_request() -> float:
+	return Vector2(_to_request[-1] - _center).length() if not _to_request.is_empty() else INF
+
 ## Все задачи закончили расчёт (новых запросов нет).
 func threads_done() -> bool:
 	return _started and _to_request.is_empty() and _tasks.is_empty()
@@ -314,15 +339,25 @@ func _in_radius(c: Vector2i, r: int) -> bool:
 	var d := c - _center
 	return d.x * d.x + d.y * d.y <= r * r
 
+# Круг вокруг нуля для _circle_r — порядок не зависит от центра, сортировать каждый раз незачем.
+var _circle_offsets : Array[Vector2i] = []
+var _circle_r : int = -1
+
 ## Чанки круга радиуса r вокруг center, от ближних к дальним.
-static func _circle(center: Vector2i, r: int) -> Array[Vector2i]:
+func _circle(center: Vector2i, r: int) -> Array[Vector2i]:
+	if _circle_r != r:
+		_circle_r = r
+		_circle_offsets.clear()
+		for x in range(-r, r + 1):
+			for y in range(-r, r + 1):
+				if x * x + y * y <= r * r:
+					_circle_offsets.append(Vector2i(x, y))
+		_circle_offsets.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+			return a.length_squared() < b.length_squared())
 	var out : Array[Vector2i] = []
-	for x in range(-r, r + 1):
-		for y in range(-r, r + 1):
-			if x * x + y * y <= r * r:
-				out.append(center + Vector2i(x, y))
-	out.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
-		return (a - center).length_squared() < (b - center).length_squared())
+	out.resize(_circle_offsets.size())
+	for i in _circle_offsets.size():
+		out[i] = center + _circle_offsets[i]
 	return out
 
 ## Расчёт одного чанка в рабочем потоке: высоты, сетка и коллизия, объекты, трава.
@@ -441,7 +476,8 @@ func _get_lying_shape(cap_radius: float, length: float) -> CapsuleShape3D:
 func water_material() -> ShaderMaterial:
 	return _water_mat
 
-func _water_instance(mesh: ArrayMesh, origin: Vector2) -> MeshInstance3D:
+## Создать материал глади заранее: мир зовёт, когда вода посчитана, — иначе рывок у первой воды на ходу.
+func prepare_water_material() -> void:
 	if _water_mat == null:
 		_water_mat = ShaderMaterial.new()
 		_water_mat.shader = FRESH_WATER_SHADER
@@ -452,6 +488,9 @@ func _water_instance(mesh: ArrayMesh, origin: Vector2) -> MeshInstance3D:
 			_water_mat.set_shader_parameter("sea_mask_span_m", fw.sea_step * fw.sea_mask.get_width())
 		if water_material_ready.is_valid():
 			water_material_ready.call(_water_mat)
+
+func _water_instance(mesh: ArrayMesh, origin: Vector2) -> MeshInstance3D:
+	prepare_water_material()
 	var mi := MeshInstance3D.new()
 	mi.name = "FreshWater"
 	mi.mesh = mesh
@@ -638,43 +677,79 @@ func grass_keep(d: float) -> float:
 	k = lerpf(k, GRASS_STEP2.y, smoothstep(GRASS_STEP2.x - GRASS_STEP_BAND, GRASS_STEP2.x + GRASS_STEP_BAND, d))
 	return k * (1.0 - smoothstep(grass_lod_distance - GRASS_EDGE_FADE, grass_lod_distance, d))
 
-## Каждый кадр: у каждого чанка травы рисуем только начало буфера — столько травинок, сколько шейдер
-## покажет в ближайшей к камере точке чанка (дальше доля только меньше, так что картинка та же);
-## новые чанки плавно вырастают.
+## За сколько кадров обходятся все чанки травы (_update_grass).
+const GRASS_TURNS := 4
+## Камера сдвинулась за кадр дальше этого, м (телепорт, смена камеры), — обойти все сразу.
+const GRASS_JUMP_M := 4.0
+## Наименьший запас по расстоянию между обходами, м.
+const GRASS_MARGIN_M := 1.0
+var _grass_cursor : int = 0
+var _grass_growing : Array[MultiMeshInstance3D] = []
+var _grass_eye := Vector3.INF         # точка дальности в прошлом кадре
+var _grass_margin : float = GRASS_MARGIN_M
+
+## Чанк травы ещё в сцене (мог быть выгружен): проверять до присваивания в типизированную переменную.
+static func _grass_alive(raw: Variant) -> bool:
+	return is_instance_valid(raw) and not (raw as Node).is_queued_for_deletion()
+
+## У каждого чанка травы рисуем только начало буфера — столько травинок, сколько шейдер покажет в ближайшей
+## к камере точке чанка (дальше доля только меньше, так что картинка та же). Обход — по очереди, весь круг за
+## GRASS_TURNS кадров; расстояние берётся с запасом на путь камеры за это время. Новые чанки растут каждый кадр.
 func _update_grass() -> void:
 	if _grass_live.is_empty():
 		return
-	var cam := world.get_viewport().get_camera_3d()
 	var now := Time.get_ticks_msec()
-	var i := 0
-	while i < _grass_live.size():
-		# Чанк мог быть выгружен: проверяем до присваивания в типизированную переменную.
-		var raw : Variant = _grass_live[i]
-		if not is_instance_valid(raw) or (raw as Node).is_queued_for_deletion():
-			_grass_live.remove_at(i)
+	var g_i := 0
+	while g_i < _grass_growing.size():
+		var raw : Variant = _grass_growing[g_i]
+		if not _grass_alive(raw):
+			_grass_growing.remove_at(g_i)
 			continue
 		var inst : MultiMeshInstance3D = raw
-		i += 1
-		var mm := inst.multimesh
+		var g := clampf((now - int(inst.get_meta("grass_born"))) / GRASS_GROW_MS, 0.0, 1.0)
 		var mat := inst.material_override as ShaderMaterial
-		if inst.has_meta("grass_born"):
-			var g := clampf((now - int(inst.get_meta("grass_born"))) / GRASS_GROW_MS, 0.0, 1.0)
-			if mat != null:
-				mat.set_shader_parameter("grow", g)
-			if g >= 1.0:
-				inst.remove_meta("grass_born")
-		if cam == null:
+		if mat != null:
+			mat.set_shader_parameter("grow", g)
+		if g >= 1.0:
+			inst.remove_meta("grass_born")
+			_grass_growing.remove_at(g_i)
+		else:
+			g_i += 1
+	var cam := world.get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var eye : Vector3 = world.call("lod_point", cam.global_position)
+	var step := eye.distance_to(_grass_eye)
+	_grass_eye = eye
+	@warning_ignore("integer_division")
+	var left := (_grass_live.size() + GRASS_TURNS - 1) / GRASS_TURNS
+	if not step < GRASS_JUMP_M:
+		left = _grass_live.size()
+		step = 0.0
+	# Запас растёт сразу, спадает плавно: кадры бывают разной длины.
+	_grass_margin = maxf(maxf(GRASS_MARGIN_M, step * GRASS_TURNS * 2.0), _grass_margin * 0.9)
+	while left > 0 and not _grass_live.is_empty():
+		left -= 1
+		if _grass_cursor >= _grass_live.size():
+			_grass_cursor = 0
+		var raw : Variant = _grass_live[_grass_cursor]
+		if not _grass_alive(raw):
+			_grass_live.remove_at(_grass_cursor)
 			continue
-		var box := inst.global_transform * inst.custom_aabb
-		var p : Vector3 = world.call("lod_point", cam.global_position)
-		var nearest := p.clamp(box.position, box.end)
-		var keep := grass_keep(p.distance_to(nearest))
-		var n := mm.instance_count
-		var shown := mini(n, ceili(clampf(keep / (1.0 - GRASS_SHRINK_BAND), 0.0, 1.0) * n))
-		if mm.visible_instance_count != shown:
-			mm.visible_instance_count = shown
-		# Пустой чанк скрываем совсем: MultiMesh с нулём видимых травинок всё равно даёт вызов отрисовки.
-		inst.visible = shown > 0
+		_grass_cursor += 1
+		_show_grass(raw as MultiMeshInstance3D, eye)
+
+## Сколько травинок рисовать чанку, если смотреть из eye (с запасом _grass_margin).
+func _show_grass(inst: MultiMeshInstance3D, eye: Vector3) -> void:
+	var mm := inst.multimesh
+	var box := inst.global_transform * inst.custom_aabb
+	var keep := grass_keep(maxf(0.0, eye.distance_to(eye.clamp(box.position, box.end)) - _grass_margin))
+	var n := mm.instance_count
+	var shown := mini(n, ceili(clampf(keep / (1.0 - GRASS_SHRINK_BAND), 0.0, 1.0) * n))
+	if mm.visible_instance_count != shown:
+		mm.visible_instance_count = shown
+	# Пустой чанк скрываем совсем: MultiMesh с нулём видимых травинок всё равно даёт вызов отрисовки.
+	inst.visible = shown > 0
 
 func _upload_grass_chunk(entry: Dictionary) -> void:
 	# Нода могла быть удалена (очистка, телепорт, выгрузка при быстром движении), пока трава ждала
@@ -715,6 +790,7 @@ func _upload_grass_chunk(entry: Dictionary) -> void:
 	# Отсечение по расстоянию — не целым чанком, а по травинкам: шейдер + _update_grass.
 	grass_mm_inst.set_meta("grass_born", Time.get_ticks_msec())
 	_grass_live.append(grass_mm_inst)
+	_grass_growing.append(grass_mm_inst)
 
 	if base_mat != null:
 		var mat_inst := base_mat.duplicate() as ShaderMaterial
@@ -738,3 +814,5 @@ func _upload_grass_chunk(entry: Dictionary) -> void:
 		grass_mm_inst.material_override = mat_inst
 
 	chunk_node.add_child(grass_mm_inst)
+	if _grass_eye.is_finite():
+		_show_grass(grass_mm_inst, _grass_eye)

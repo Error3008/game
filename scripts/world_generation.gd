@@ -320,6 +320,7 @@ func _process(_delta: float) -> void:
 	_update_gen_measure()
 
 	_follow_player()
+	_share_tasks()
 	streamer.process_queues()
 	if far_ring != null:
 		far_ring.process()
@@ -336,6 +337,28 @@ func _process(_delta: float) -> void:
 	if _enemies_pending and _gen_player_placed and streamer.chunks_in_scene():
 		_enemies_pending = false
 		_spawn_enemies_deferred()
+
+## Сколько фоновых задач на ходу у чанков и среднего пояса вместе (этап 12, шаг 6.3): больше двух — оконная
+## система поздно отдаёт кадр, рывки. Если круг отстаёт (ближайший незапрошенный чанк ближе края на
+## BEHIND_CHUNKS) — на одну больше; если дошло до круга посадки — все, как при загрузке.
+const MOVE_TASKS := 2
+const BEHIND_CHUNKS := 2
+
+func _share_tasks() -> void:
+	streamer.task_limit = streamer.max_tasks
+	if mid_objects != null:
+		mid_objects.task_limit = mid_objects.max_tasks
+	if not _gen_player_placed or streamer.filling() or (mid_objects != null and mid_objects.filling()):
+		return
+	var near := streamer.nearest_request()
+	if near <= player_ring_radius:
+		return
+	var total := MOVE_TASKS + (1 if near < generate_radius - BEHIND_CHUNKS else 0)
+	if mid_objects != null:
+		mid_objects.task_limit = 1
+		if mid_objects.busy():
+			total -= maxi(1, mid_objects.tasks_running())
+	streamer.task_limit = total
 
 ## Посадка через физический шаг: только что добавленные коллайдеры чанков могут стать видны лучам не сразу.
 func _place_player_deferred() -> void:
@@ -952,6 +975,8 @@ func _on_water_ready() -> void:
 		far_ring.set_carve(water.carve, water.river_water, water.lakes)
 		far_ring.set_sea(water.sea_mask, WorldWater.STEP_M, water_level)
 		far_ring.set_fresh(water.fresh_sum, water.n, WorldWater.STEP_M)
+	if streamer != null and _render_enabled:
+		streamer.prepare_water_material()
 	if _ring_waits_water:
 		_ring_waits_water = false
 		_start_ring(_ring_wait_point, false)

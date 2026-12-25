@@ -807,14 +807,48 @@ func _build_tile(ti: int, tx: int, tz: int, tc: int) -> Array:
 
 
 ## Выбросить из запаса плитки дальше keep_m (м) от точки center (мировые координаты, м).
-## Зовёт основной поток при смене центра загрузки.
-func prune_tiles(center: Vector2, keep_m: float) -> void:
-	_tiles_mutex.lock()
-	for key: Vector3i in _tiles.keys():
-		var side := _tile_cells(key.x) * items[key.x].spacing_radius * 2.0
-		if _far_from(center, Vector2i(key.y, key.z), side, keep_m):
-			_tiles.erase(key)
-	_tiles_mutex.unlock()
+## Зовёт основной поток при смене центра загрузки. now — сразу всё; иначе только запоминается,
+## а чистит prune_step() понемногу за кадр (лишняя плитка в запасе ничему не мешает).
+func prune_tiles(center: Vector2, keep_m: float, now: bool = true) -> void:
+	_prune_center = center
+	_prune_keep_m = keep_m
+	_prune_wanted = true
+	if now:
+		_prune_keys.clear()
+		while _prune_wanted or not _prune_keys.is_empty():
+			prune_step(1000000)
+
+
+var _prune_center := Vector2.ZERO
+var _prune_keep_m := 0.0
+var _prune_wanted := false            # центр сменился — после текущего обхода нужен новый
+var _prune_keys : Array = []          # ещё не проверенные ключи обхода
+const PRUNE_PART := 32
+
+## Часть чистки запаса: не дольше max_usec мкс (хотя бы PRUNE_PART плиток). Основной поток, каждый кадр.
+func prune_step(max_usec: int) -> void:
+	if _prune_keys.is_empty():
+		if not _prune_wanted:
+			return
+		_prune_wanted = false
+		_tiles_mutex.lock()
+		_prune_keys = _tiles.keys()
+		_tiles_mutex.unlock()
+	var t0 := Time.get_ticks_usec()
+	while not _prune_keys.is_empty():
+		var far : Array[Vector3i] = []
+		for i in mini(PRUNE_PART, _prune_keys.size()):
+			var key : Vector3i = _prune_keys.pop_back()
+			var side := _tile_cells(key.x) * items[key.x].spacing_radius * 2.0
+			if _far_from(_prune_center, Vector2i(key.y, key.z), side, _prune_keep_m):
+				far.append(key)
+		if not far.is_empty():
+			_tiles_mutex.lock()
+			for key in far:
+				_tiles.erase(key)
+			_tiles_mutex.unlock()
+		if Time.get_ticks_usec() - t0 >= max_usec:
+			return
 
 
 ## Квадрат key со стороной side (м) дальше keep_m от точки center.

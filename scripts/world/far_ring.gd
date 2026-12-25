@@ -34,6 +34,7 @@ const SIDE : Array[int] = [512, 512, 640, 512]   # клеток по сторо�
 const BLOCKS : Array[int] = [8, 8, 10, 8]        # кусков по стороне
 const WATER_SUB : Array[int] = [2, 4, 4, 4]      # частей глади по стороне куска
 const SNAP_M : Array[float] = [8.0, 32.0, 128.0, 128.0]  # центр — по этой сетке, м
+const JUMP_STEPS := 2.0   # игрок дальше стольких шагов от центра уровня — телепорт: сдвигаются все сразу
 const MORPH : Array[int] = [16, 16, 16, 0]       # полоса перехода к уровню покрупнее, клеток
 ## Уровней, на которых стоят пластинки деревьев (far_ring_trees.gd): дальше trees_far_m их нет.
 const TREE_LEVELS := 3
@@ -92,6 +93,8 @@ class Level:
 	var center := Vector2.INF
 	var origin := Vector2i.ZERO        # глобальный номер клетки угла сетки
 	var collapse := Rect2i()
+	var parts_origin := Vector2i(1 << 30, 0)   # при каких угле и вырезке обновлены куски
+	var parts_collapse := Rect2i()
 	# Расчёт: нужный прямоугольник узлов (с каймой 1); посчитано — known и строки target до row.
 	var target := Rect2i()
 	var known := Rect2i()
@@ -415,8 +418,29 @@ func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 		tm.set_shader_parameter("thin_start", trees_thin_m)
 		tm.set_shader_parameter("thin_end", trees_thin_m + trees_thin_fade_m)
 		tm.set_shader_parameter("use_images", trees_images and _atlas_set)
-	var moved := false
+	# На ходу сдвигается не больше одного уровня за кадр — самый отставший (в долях своего шага): уровни и так
+	# стоят не ровно друг под другом, лишние кадры на старом месте не видны. Старт и телепорт — все сразу.
+	var all := false
+	var worst := -1
+	var worst_k := 0.0
 	for i in _levels.size():
+		var lv := _levels[i]
+		if not lv.has_center:
+			all = true
+			break
+		if (local_xz / SNAP_M[i]).round() * SNAP_M[i] == lv.center:
+			continue
+		var d := (local_xz - lv.center).abs()
+		var k := maxf(d.x, d.y) / SNAP_M[i]
+		if k > JUMP_STEPS:
+			all = true
+			break
+		if k > worst_k:
+			worst_k = k
+			worst = i
+	for i in _levels.size():
+		if not all and i != worst:
+			continue
 		var lv := _levels[i]
 		var c := (local_xz / SNAP_M[i]).round() * SNAP_M[i]
 		if lv.has_center and c == lv.center:
@@ -430,13 +454,12 @@ func set_center(local_xz: Vector2, player_global: Vector3) -> void:
 		lv.material.set_shader_parameter("ring_cells", Vector4i(r.position.x, r.position.y, r.end.x, r.end.y))
 		lv.water_material.set_shader_parameter("ring_cells", Vector4i(r.position.x, r.position.y, r.end.x, r.end.y))
 		_retarget(lv, Rect2i(lv.origin - Vector2i.ONE, Vector2i.ONE * lv.tex_size))
-		moved = true
-	_update_holes(wo, moved)
+	_update_holes(wo)
 
 
 ## Квадрат помельче → вырезка в уровне покрупнее (номера его клеток и мировые xz — каждый кадр:
 ## при переносе нуля сцены мировые меняются без сдвига колец).
-func _update_holes(wo: Vector3, moved: bool) -> void:
+func _update_holes(wo: Vector3) -> void:
 	for i in range(1, _levels.size()):
 		var lv := _levels[i]
 		var inner := _levels[i - 1]
@@ -459,8 +482,9 @@ func _update_holes(wo: Vector3, moved: bool) -> void:
 		var hr := Vector4(a.x + wo.x, a.y + wo.z, b.x + wo.x, b.y + wo.z)
 		lv.material.set_shader_parameter("hole_rect", hr)
 		lv.water_material.set_shader_parameter("hole_rect", hr)
-	if moved:
-		for lv in _levels:
+	# Куски зависят только от места уровня и его вырезки — остальные уровни не трогаем.
+	for lv in _levels:
+		if lv.parts_origin != lv.origin or lv.parts_collapse != lv.collapse:
 			_update_parts(lv)
 
 
@@ -474,6 +498,8 @@ func _retarget(lv: Level, want: Rect2i) -> void:
 
 ## Куски, все вершины которых строго внутри collapse (стянуты, не видны), — не рисовать; гладь — и там, где воды нет.
 func _update_parts(lv: Level) -> void:
+	lv.parts_origin = lv.origin
+	lv.parts_collapse = lv.collapse
 	@warning_ignore("integer_division")
 	var bc := lv.cells / lv.blocks
 	if lv.wet_origin != lv.origin:

@@ -16,6 +16,8 @@ const SHADER := preload("res://shaders/tree_far.gdshader")
 var world : Node3D
 var scatter : ObjectScatter
 var max_tasks : int = 2
+## Сколько из них можно запускать сейчас (на ходу меньше): задаёт мир каждый кадр, _share_tasks.
+var task_limit : int = 64
 var tiles_per_frame : int = 2
 ## Дальние копии появляются от fade_in_start до fade_in_end (м от камеры).
 var fade_in_start : float = 136.0
@@ -151,6 +153,20 @@ func _rebuild_target() -> void:
 			_update_tile_trees(key, _tiles[key])
 
 
+## Идёт первая загрузка: полный набор плиток ещё ни разу не собран.
+func filling() -> bool:
+	return _has_center and not _first_done
+
+
+## Есть что считать или уже считается.
+func busy() -> bool:
+	return not _queue.is_empty() or not _tasks.is_empty()
+
+
+func tasks_running() -> int:
+	return _tasks.size()
+
+
 ## Каждый кадр из _process мира: снять готовые задачи, запустить новые, добавить плитки в сцену.
 func process() -> void:
 	for id: int in _tasks.keys():
@@ -168,7 +184,7 @@ func process() -> void:
 		_count += 1
 		if _keep.has(key) and not _tiles.has(key):
 			_ready[key] = r
-	while _tasks.size() < max_tasks and not _queue.is_empty():
+	while _tasks.size() < mini(task_limit, max_tasks) and not _queue.is_empty():
 		var key : Vector2i = _queue.pop_back()
 		if not _keep.has(key) or _tiles.has(key) or _ready.has(key):
 			continue
