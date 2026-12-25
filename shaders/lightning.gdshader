@@ -3,6 +3,8 @@ shader_type spatial;
 // Туман сцены в ливень скрыл бы её за километр, поэтому дымка своя. Форму строит scripts/world/lightning.gd.
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled, shadows_disabled;
 
+#include "res://shaders/earth.gdshaderinc"
+
 uniform float power = 0.0;       // яркость сейчас
 uniform float grown = 1.0;       // докуда молния дошла: 0 — туча, 1 — земля
 uniform vec3 core_color : source_color = vec3(1.0, 0.98, 1.0);
@@ -19,6 +21,7 @@ varying float v_seen;
 // NORMAL — направление ленты, UV.x — сторона, UV.y — путь от тучи 0…1, UV2.x — доля ширины.
 void vertex() {
 	vec3 at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	at.y -= earth_drop(MODEL_MATRIX[3].xyz, CAMERA_POSITION_WORLD);
 	vec3 ray = at - CAMERA_POSITION_WORLD;
 	float dist = length(ray);
 	vec3 side = normalize(cross(NORMAL, ray / dist) + vec3(1e-5, 0.0, 0.0));

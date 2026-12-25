@@ -15,6 +15,8 @@
 // Пена (шаг Г2): на порогах и водопадах — быстрые белые полосы вдоль течения, на пятне у подножия — «кипящие»
 // пятна с рваным краем; где пены много — вода светлая и непрозрачная. Вдали узора нет — просто светлее вода.
 
+#include "res://shaders/earth.gdshaderinc"
+
 // --- реки ---
 uniform vec3 river_shallow : source_color = vec3(0.26, 0.46, 0.42);   // 7.3Е: было (0.32, 0.46, 0.36)
 uniform vec3 river_deep : source_color = vec3(0.08, 0.24, 0.22);
@@ -226,6 +228,8 @@ void fw_shade(vec2 gen_xz, vec3 flow, vec2 look, float foam, vec3 vertex, vec2 s
 	v.xyz /= v.w;
 	vec3 floor_w = (inv_view * vec4(v.xyz, 1.0)).xyz;
 	vec3 surf_w = (inv_view * vec4(vertex, 1.0)).xyz;
+	floor_w.y += earth_drop(floor_w, inv_view[3].xyz);   // глубина — без изгиба земли
+	surf_w.y += earth_drop(surf_w, inv_view[3].xyz);
 	float depth_raw = max(surf_w.y - floor_w.y, 0.0);
 	float thick = max(length(v.xyz - vertex), 0.0);       // толща по лучу взгляда — для прозрачности
 	float lower = -surf_sink_m;                            // дно в буфере ниже настоящего относительно глади, м

@@ -18,6 +18,7 @@ shader_type spatial;
 render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx, shadows_disabled;
 
 #include "res://shaders/fresh_water.gdshaderinc"
+#include "res://shaders/earth.gdshaderinc"
 #include "res://shaders/cloud_shade.gdshaderinc"
 #include "res://shaders/mist.gdshaderinc"
 
@@ -112,6 +113,7 @@ void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	gen_xz = world_pos.xz - world_offset.xz;
 	v_cloud_sun = cloud_sun_diff(world_pos, CAMERA_POSITION_WORLD);
+	VERTEX.y -= earth_drop(world_pos, CAMERA_POSITION_WORLD);   // world_pos — без изгиба
 	water_y = lev;
 	land_y = k > 0.0 ? -1e5 : hg + hv.b * micro_k;
 	has = ok ? 1.0 : 0.0;
@@ -146,11 +148,12 @@ void fragment() {
 	SPECULAR = mix(specular, foam_specular, fk);
 	ALPHA = a;
 	EMISSION = cloud_sun_fix(col, n, VIEW_MATRIX);
-	float mist = mist_cover(CAMERA_POSITION_WORLD, world_pos, FRAGCOORD.xy);
+	vec3 seen_pos = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;   // с изгибом земли
+	float mist = mist_cover(CAMERA_POSITION_WORLD, seen_pos, FRAGCOORD.xy);
 	if (mist > 0.0) {
 		ALBEDO *= 1.0 - mist;
 		SPECULAR *= 1.0 - mist;
-		EMISSION = EMISSION * (1.0 - mist) + mist_tone(CAMERA_POSITION_WORLD, world_pos) * mist;
+		EMISSION = EMISSION * (1.0 - mist) + mist_tone(CAMERA_POSITION_WORLD, seen_pos) * mist;
 		ALPHA = mix(ALPHA, 1.0, mist);
 	}
 }

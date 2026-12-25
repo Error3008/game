@@ -53,6 +53,14 @@ extends Node3D
 ## Размер пятна каждого шума в метрах (частота = 1 / размер; частота в самом шуме не используется).
 @export_range(1.0, 1000000.0, 0.0001, "exp", "suffix:m") var micro_noise_size : float = 66.66667
 
+## Радиус земли для картинки, км: далёкое рисуется ниже, за горизонтом (shaders/earth.gdshaderinc).
+## Бой, столкновения и координаты плоские. 0 — плоская земля.
+@export_range(0.0, 10000.0, 1.0, "suffix:km") var earth_radius_km : float = 300.0:
+	set(value):
+		earth_radius_km = value
+		if is_inside_tree():
+			_apply_earth()
+
 @export_group("Материк")
 ## Шум материка (пусто — гладкий симплекс, 5 октав). Сид и частота задаются кодом.
 @export var continent_noise : FastNoiseLite
@@ -261,7 +269,15 @@ var _map_thread : Thread = null
 ## Точка старта (считается в _apply_config).
 var _start : Vector2 = Vector2.ZERO
 
+## Изгиб земли: на сколько метров ниже точка на расстоянии 1 м, дальше — по квадрату; 0 — земля плоская.
+func earth_curve() -> float:
+	return 0.5 / (earth_radius_km * 1000.0) if earth_radius_km > 0.0 else 0.0
+
+func _apply_earth() -> void:
+	RenderingServer.global_shader_parameter_set(&"earth_curve", earth_curve())
+
 func _ready() -> void:
+	_apply_earth()
 	_configure_spawner()
 	_configure_streamer()
 	if not Engine.is_editor_hint():
@@ -280,6 +296,7 @@ func _ready() -> void:
 ## иначе они обращаются к уже удалённому узлу и игра падает. Незапущенные чанки сразу выходят
 ## по флагу отмены, так что ждём только те, что уже считаются (десятки мс).
 func _exit_tree() -> void:
+	RenderingServer.global_shader_parameter_set(&"earth_curve", 0.0)   # другие сцены — плоские
 	if _map_thread != null:
 		_map_thread.wait_to_finish()
 		_map_thread = null

@@ -1,4 +1,6 @@
 // Утренний туман: слой над дном низин, густота падает с высотой. Значения выставляет scripts/world/mist.gd.
+#include "res://shaders/earth.gdshaderinc"
+
 global uniform sampler2D mist_tex : filter_linear, repeat_disable;       // r — дно низины, м; g — сколько тумана (mist_map.gd)
 global uniform sampler2D mist_noise_tex : filter_linear, repeat_enable;  // клочья
 global uniform vec4 mist_frame;   // xy — нуль мира в сцене, z — 1 / размер мира, w — высота нуля
@@ -26,7 +28,8 @@ float mist_sum(float a, float h) {
 	return h * (MIST_HIGH * (1.0 - exp(-a / h)) + MIST_LOW * MIST_LOW_K * (1.0 - exp(-a / (h * MIST_LOW_K))));
 }
 
-// Доля света, которую туман закрывает между глазом и точкой, 0…1.
+// Доля света, которую туман закрывает между глазом и точкой, 0…1. pos — место точки на экране, то есть с изгибом
+// земли; слой тумана гнётся вместе с землёй: высота на луче — над опущенной землёй.
 float mist_cover(vec3 eye, vec3 pos, vec2 pixel) {
 	if (mist_shape.x <= 0.0) return 0.0;
 	vec3 ray = pos - eye;
@@ -37,21 +40,25 @@ float mist_cover(vec3 eye, vec3 pos, vec2 pixel) {
 	float jitter = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 	float sum = 0.0;
 	float t0 = 0.0;
+	float y0 = eye.y + earth_drop(eye, eye);
 	for (int i = 0; i < MIST_STEPS; i++) {
 		float k = float(i + 1) / float(MIST_STEPS);
 		float t1 = len * k * k * mix(k, 1.0, 0.1);
 		float dt = t1 - t0;
+		vec3 p1 = eye + ray * t1;
+		float y1 = p1.y + earth_drop(p1, eye);
 		vec2 at = eye.xz + ray.xz * (t0 + dt * jitter) - mist_frame.xy;
 		vec2 m = textureLod(mist_tex, at * mist_frame.z, 0.0).rg;
 		if (m.g > 0.004) {
-			float a0 = eye.y + ray.y * t0 - mist_frame.w - m.r;
-			float a1 = a0 + ray.y * dt;
+			float a0 = y0 - mist_frame.w - m.r;
+			float a1 = y1 - mist_frame.w - m.r;
 			// средняя густота на отрезке — точно, даже если он пробивает слой насквозь
 			float d = abs(a1 - a0) > 0.05 ? (mist_sum(a1, h) - mist_sum(a0, h)) / (a1 - a0) : mist_at(a0, h);
 			d *= m.g;
 			if (d > 0.004) sum += dt * d * mix(0.35, 1.65, smoothstep(0.25, 0.75, textureLod(mist_noise_tex, (at - mist_shape.zw) / MIST_WISP_M, 0.0).r));
 		}
 		t0 = t1;
+		y0 = y1;
 	}
 	return 1.0 - exp(-sum * mist_shape.x);
 }

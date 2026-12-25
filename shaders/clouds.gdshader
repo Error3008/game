@@ -5,6 +5,7 @@ shader_type spatial;
 render_mode world_vertex_coords, fog_disabled, shadows_disabled, specular_disabled;
 
 #include "res://shaders/sky_color.gdshaderinc"
+#include "res://shaders/earth.gdshaderinc"
 
 uniform float blend : hint_range(0.0, 1.0) = 1.0;  // переход от прошлого расчёта облаков к новому
 uniform vec3 light_color : source_color = vec3(1.0, 1.0, 1.0);
@@ -36,6 +37,7 @@ void vertex() {
 	VERTEX *= vec3(grow, grow * tall, grow);
 	NORMAL = normalize(NORMAL / vec3(1.0, tall, 1.0));
 	origin.y += mix(INSTANCE_CUSTOM.z, INSTANCE_CUSTOM.w, blend);
+	origin.y -= earth_drop(origin, CAMERA_POSITION_WORLD);
 	VERTEX += origin;
 	v_world = VERTEX;
 }

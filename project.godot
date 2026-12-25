@@ -472,6 +472,10 @@ lod_override={
 "type": "bool",
 "value": false
 }
+earth_curve={
+"type": "float",
+"value": 0.0
+}
 lod_center={
 "type": "vec3",
 "value": Vector3(0, 0, 0)

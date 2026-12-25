@@ -141,6 +141,7 @@ func update(on: bool, levels: Array) -> void:
 	b.encode_float(208, near_start)
 	b.encode_float(212, far_end)
 	b.encode_float(216, thin_end)
+	b.encode_float(220, float(world.call("earth_curve")))
 	var cell := FarTrees.CROWN_CELL_M
 	var from := Vector2i(((Vector2(eye.x, eye.z) - Vector2.ONE * far_end) / cell).floor())
 	var size := ceili(2.0 * far_end / cell) + 2
@@ -204,6 +205,7 @@ const SOURCE := """#version 450
 layout(local_size_x = 8, local_size_y = 8) in;
 #define CAP %d
 #define STRIDE %d
+const float EARTH_FLAT_M = 200.0;   // = EARTH_FLAT_M в shaders/earth.gdshaderinc
 const float CROWN = %.1f;
 const float GROVE_M = %.1f;
 const float TONE_M = %.1f;
@@ -216,7 +218,7 @@ layout(set = 0, binding = 0, std430) readonly buffer Info {
 	Lv lv[3];
 	vec4 eye;          // xyz — точка дальности (локальные координаты мира), w — отсекать по взгляду
 	vec4 planes[6];    // плоскости взгляда камеры (наружу), локальные
-	vec4 dist;         // near_start, far_end, thin_end
+	vec4 dist;         // near_start, far_end, thin_end, изгиб земли (earth.gdshaderinc, earth_curve)
 	ivec4 grid;        // начало и размер квадрата клеток крон
 	vec4 sp[16];       // x — высота породы, м; y — хвойное
 };
@@ -331,7 +333,8 @@ void main() {
 	float hh = sp[spc].x * sc;
 	y -= hh * SINK;
 	if (eye.w > 0.5) {
-		vec3 c = vec3(p.x, y + hh * 0.5, p.y);
+		float bend = max(d - EARTH_FLAT_M, 0.0);   // рисуется ниже (earth_drop)
+		vec3 c = vec3(p.x, y + hh * 0.5 - bend * bend * dist.w, p.y);
 		float r = hh * 1.2;
 		for (int i = 0; i < 6; i++) {
 			if (dot(planes[i].xyz, c) - planes[i].w > r) return;

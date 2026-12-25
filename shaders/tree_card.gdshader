@@ -13,11 +13,7 @@ shader_type spatial;
 // (thin_grow_w, thin_grow_h), чтобы лес не редел на вид.
 render_mode world_vertex_coords, cull_disabled, depth_draw_opaque;
 
-// Точка дальности (отладка, свободная камера F2): если lod_override — расстояния для дальности считаются
-// от lod_center (игрок), а не от камеры. В обычной игре lod_override = false — всё от камеры, как было.
-global uniform bool lod_override;
-global uniform vec3 lod_center;
-vec3 lod_eye(vec3 cam) { return lod_override ? lod_center : cam; }
+#include "res://shaders/earth.gdshaderinc"
 
 #include "res://shaders/cloud_shade.gdshaderinc"
 
@@ -74,6 +70,7 @@ void vertex() {
 	float d = length((lod_eye(CAMERA_POSITION_WORLD) - o).xz);   // дальность — от точки дальности
 	float s = smoothstep(near_start, near_end, d) * (1.0 - smoothstep(far_start, far_end, d));
 	vec3 anchor = o + vec3(0.0, h * sink, 0.0);   // точка на поверхности полога — до раздачи
+	anchor.y -= earth_drop(o, CAMERA_POSITION_WORLD);
 	float t = smoothstep(thin_start, thin_end, d);
 	float grow_t = thin ? 0.0 : t;
 	if (thin) {

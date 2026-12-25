@@ -20,6 +20,7 @@ shader_type spatial;
 render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx, shadows_disabled;
 
 #include "res://shaders/mist.gdshaderinc"
+#include "res://shaders/earth.gdshaderinc"
 #include "res://shaders/cloud_shade.gdshaderinc"
 #include "res://shaders/rain_rings.gdshaderinc"
 
@@ -180,8 +181,10 @@ void vertex() {
 	vec3 g = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec2 p = g.xz - world_offset.xz;
 	float dist = length(g.xz - MODEL_MATRIX[3].xz);   // центр сетки — у игрока (ближняя и дальняя — один центр)
+	// Карта дна — только вокруг игрока; дальше чтение по кругу дало бы чужое дно и ложный подъём глади.
+	bool near_map = tex_size > 0 && max(abs(g.x - MODEL_MATRIX[3].x), abs(g.z - MODEL_MATRIX[3].z)) < float(tex_size) * cell_m * 0.5 - 16.0;
 	float fade = 1.0 - smoothstep(wave_fade_start, wave_fade_end, dist);
-	if (tex_size > 0) {
+	if (near_map) {
 		ivec2 gc = ivec2(round(p / cell_m));
 		vec4 hv = texelFetch(h_tex, ((gc % tex_size) + tex_size) % tex_size, 0);
 		float depth = g.y - (hv.r + hv.b);
@@ -190,7 +193,7 @@ void vertex() {
 		fade *= smoothstep(0.0, 2.0 * a + 0.001, depth);
 	}
 	vec3 o = wave_offset(p, TIME * wave_speed) * fade;
-	if (tex_size > 0) {
+	if (near_map) {
 		ivec2 gc = ivec2(round(p / cell_m));
 		vec4 hv = texelFetch(h_tex, ((gc % tex_size) + tex_size) % tex_size, 0);
 		float depth = g.y - (hv.r + hv.b);   // над сушей < 0 — там набег целиком
@@ -202,8 +205,8 @@ void vertex() {
 		float ground = -depth;   // высота земли над уровнем моря, м
 		if (ground > -lift_sea_m && ground < lift_land_m) o.y = max(o.y, ground + lift_m);
 	}
-	VERTEX += o;   // узел без поворота и масштаба — сдвиг в мировых осях
-	world_pos = g + o;
+	VERTEX += o - vec3(0.0, earth_drop(g, CAMERA_POSITION_WORLD), 0.0);   // узел без поворота и масштаба — сдвиг в мировых осях
+	world_pos = g + o;   // без изгиба земли
 	v_cloud_sun = cloud_sun_diff(world_pos, CAMERA_POSITION_WORLD);
 }
 
@@ -214,6 +217,7 @@ void fragment() {
 	vec4 v = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, d, 1.0);
 	v.xyz /= v.w;
 	vec3 floor_w = (INV_VIEW_MATRIX * vec4(v.xyz, 1.0)).xyz;
+	floor_w.y += earth_drop(floor_w, CAMERA_POSITION_WORLD);   // высоты дна — без изгиба земли
 	float depth_v = max(world_pos.y - floor_w.y, 0.0);      // глубина по вертикали — для цвета
 	float thick = max(length(v.xyz - VERTEX), 0.0);          // толща по лучу взгляда — для прозрачности
 
@@ -223,8 +227,9 @@ void fragment() {
 	vec3 ray_c = normalize((INV_VIEW_MATRIX * vec4(VERTEX, 0.0)).xyz);
 	vec3 cam_w = INV_VIEW_MATRIX[3].xyz;
 	vec2 wp = world_pos.xz;
-	if (ray_c.y < -0.001 && cam_w.y > NODE_POSITION_WORLD.y) {
-		vec2 wp_plane = cam_w.xz + ray_c.xz * ((NODE_POSITION_WORLD.y - cam_w.y) / ray_c.y);
+	float level_y = NODE_POSITION_WORLD.y - earth_drop(world_pos, cam_w);
+	if (ray_c.y < -0.001 && cam_w.y > level_y) {
+		vec2 wp_plane = cam_w.xz + ray_c.xz * ((level_y - cam_w.y) / ray_c.y);
 		// При камере у воды луч почти горизонтален и пересечение улетает на сотни метров (на чужую
 		// мель — пунктир пены над глубиной). Сдвиг от настоящей точки ограничен двумя метрами.
 		vec2 dw = wp_plane - wp;
@@ -363,12 +368,13 @@ void fragment() {
 	float a = mix(shallow_alpha, alpha, 1.0 - exp(-thick / clarity_m));
 	a = mix(a, 0.95, foam);
 	ALPHA = max(a * smoothstep(0.0, edge_soft_m, thick), lace * 0.95);   // кружево отката лежит и на сухом песке
-	float mist = mist_cover(CAMERA_POSITION_WORLD, world_pos, FRAGCOORD.xy);
+	vec3 seen_pos = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;   // с изгибом земли
+	float mist = mist_cover(CAMERA_POSITION_WORLD, seen_pos, FRAGCOORD.xy);
 	if (mist > 0.0) {
 		ALBEDO *= 1.0 - mist;
 		SPECULAR *= 1.0 - mist;
 		METALLIC *= 1.0 - mist;
-		EMISSION = EMISSION * (1.0 - mist) + mist_tone(CAMERA_POSITION_WORLD, world_pos) * mist;
+		EMISSION = EMISSION * (1.0 - mist) + mist_tone(CAMERA_POSITION_WORLD, seen_pos) * mist;
 		ALPHA = mix(ALPHA, 1.0, mist);
 	}
 }

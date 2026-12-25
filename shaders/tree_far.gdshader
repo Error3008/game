@@ -6,11 +6,7 @@ shader_type spatial;
 // fade_in_end не используется (оставлен для настройки).
 render_mode cull_disabled, depth_draw_opaque;
 
-// Точка дальности (отладка, свободная камера F2): если lod_override — расстояния для дальности считаются
-// от lod_center (игрок), а не от камеры. В обычной игре lod_override = false — всё от камеры, как было.
-global uniform bool lod_override;
-global uniform vec3 lod_center;
-vec3 lod_eye(vec3 cam) { return lod_override ? lod_center : cam; }
+#include "res://shaders/earth.gdshaderinc"
 
 #include "res://shaders/cloud_shade.gdshaderinc"
 
@@ -30,6 +26,7 @@ void vertex() {
 	} else {
 		VERTEX *= 1.0 - smoothstep(fade_out_start, fade_out_end, d);
 	}
+	MODELVIEW_MATRIX[3].xyz -= VIEW_MATRIX[1].xyz * earth_drop(MODEL_MATRIX[3].xyz, CAMERA_POSITION_WORLD);   // вниз по миру
 }
 
 void fragment() {

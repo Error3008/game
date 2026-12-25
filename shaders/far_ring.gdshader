@@ -58,6 +58,7 @@ uniform float tone_m = 160.0;           // размер пятен пород (�
 // тем же кодом, что у ближних чанков. Параметры слоёв задаёт far_ring.gd.
 #include "res://shaders/pixel_edge.gdshaderinc"
 #include "res://shaders/cloud_shade.gdshaderinc"
+#include "res://shaders/earth.gdshaderinc"
 
 varying vec3 world_pos;
 varying vec3 v_gen;    // координаты генерации: x, высота земли (без полога), z
@@ -179,6 +180,7 @@ void vertex() {
 	v_gen = vec3(world_pos.x - world_offset.x, hg, world_pos.z - world_offset.z);
 	v_edge = ev.rg;
 	v_cloud_sun = cloud_sun_diff(world_pos, CAMERA_POSITION_WORLD);
+	VERTEX.y -= earth_drop(world_pos, CAMERA_POSITION_WORLD);   // world_pos — без изгиба
 }
 
 float hashf(ivec2 c) {

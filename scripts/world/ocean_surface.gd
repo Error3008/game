@@ -17,6 +17,9 @@ var cell_m : float = 2.0
 var far_m : float = 10240.0 - 48.0
 var water_level : float = 0.0
 
+## Отрезок дальней глади, м: прогиб между его концами при радиусе земли 300 км — 0,1 м.
+const FAR_STEP_M := 512.0
+
 var world : Node3D = null
 var material : ShaderMaterial = null
 var _root : Node3D = null   # свой узел: очистка чанков удаляет сетки прямо в узле мира
@@ -98,7 +101,12 @@ func _near_mesh() -> ArrayMesh:
 ## к краю всей воды. Каждая полоса — сшивка двух замкнутых краёв разной густоты.
 func _far_mesh() -> ArrayMesh:
 	var n0 := int(round(size_m / cell_m))
-	var rings : Array = [[size_m * 0.5, n0], [1024.0, 32], [far_m, 4]]
+	var rings : Array = [[size_m * 0.5, n0], [512.0, 32], [1024.0, 32]]
+	# Дальше отрезки не длиннее FAR_STEP_M: край треугольника прямой, а земля и берег гнутся (earth.gdshaderinc).
+	var steps := ceili((far_m - 1024.0) / FAR_STEP_M)
+	for i in range(1, steps + 1):
+		var h := lerpf(1024.0, far_m, float(i) / float(steps))
+		rings.append([h, ceili(2.0 * h / FAR_STEP_M)])
 	var verts := PackedVector3Array()
 	var idx := PackedInt32Array()
 	for r in rings.size() - 1:
