@@ -5,6 +5,7 @@
 #include <godot_cpp/godot.hpp>
 
 #include "hydro_map_native.h"
+#include "lake_native.h"
 
 using namespace godot;
 
@@ -13,6 +14,8 @@ static void initialize_hydro(ModuleInitializationLevel p_level) {
 		return;
 	}
 	GDREGISTER_CLASS(HydroMapNative);
+	GDREGISTER_CLASS(LakeFieldNative);
+	GDREGISTER_CLASS(LakeSpreadNative);
 }
 
 static void uninitialize_hydro(ModuleInitializationLevel p_level) {

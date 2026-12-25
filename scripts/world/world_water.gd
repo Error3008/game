@@ -122,12 +122,17 @@ func _run() -> void:
 	hm.call("build", hh, n, STEP_M)
 	pass_source = "C++" if _native else "скрипт"
 	times["проход"] = (Time.get_ticks_usec() - t0) / 1e6
-	sea_mask = _sea_mask(hh, hm.get("seed_mask"), sampler.water_level)
+	var seeds : PackedByteArray = hm.get("seed_mask")
+	var sea := WorkerThreadPool.add_task(func() -> void: sea_mask = _sea_mask(hh, seeds, sampler.water_level), true, "вода мира: море")
 	var lm := LakeMap.new()
 	lm.build(hm)
+	WorkerThreadPool.wait_for_task_completion(sea)
 	times["озёра"] = lm.build_time
 	_lakes_result = lm
 	if not _cancel:
+		t0 = Time.get_ticks_usec()
+		lm.prepare(sampler.micro_noise)
+		times["озёра"] += (Time.get_ticks_usec() - t0) / 1e6
 		t0 = Time.get_ticks_usec()
 		var rn := RiverNet.new()
 		rn.build(hm, _section_heights)
@@ -153,12 +158,13 @@ func _run() -> void:
 			rw = RiverWater.new()
 			rw.build(rn, rc, sampler.world_size, sampler.water_level, hm.get("seed_mask"), lm)
 			times["вода рек"] += rw.build_time
+		rc.finish()
+		# «где вода» — рядом с расстоянием до воды озёр: друг другу не нужны
+		var fresh := WorkerThreadPool.add_task(func() -> void: fresh_sum = _fresh_sum(lm, rw), true, "вода мира: где вода")
 		lm.finish()
 		times["озёра"] += lm.ext_time
 		_river_water_result = rw
-		t0 = Time.get_ticks_usec()
-		fresh_sum = _fresh_sum(lm, rw)
-		times["где вода"] = (Time.get_ticks_usec() - t0) / 1e6
+		WorkerThreadPool.wait_for_task_completion(fresh)
 	_free_gpu()
 	times["всего"] = (Time.get_ticks_usec() - t_all) / 1e6
 	_result = hm

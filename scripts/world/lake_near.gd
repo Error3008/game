@@ -2,7 +2,7 @@ extends RefCounted
 ## Расстояние до воды одного озера (LakeMap.finish) — по углам плиток 4 м в квадратах у берега, до REACH плиток.
 ## Отдельный объект на озеро, а не функции LakeMap: на общем объекте потоки ждали бы друг друга (как LakeSpread).
 ## Строка плиток — биты целого числа: сдвиг строки на k разом даёт все углы, у которых вода в k плитках.
-
+## То же на C++ — addons/hydro/src/lake_native.cpp near_quads (обычно считает он): правила менять в обоих местах.
 const TILES := 16
 const TILE_M := 4.0
 ## Углов в стороне квадрата; байт на запись (17 · 17 и добивка до целых uint).
@@ -20,18 +20,25 @@ var wet := {}
 var full := {}
 ## Из LakeMap по квадрату: 2 — залит целиком, расстояние там не нужно.
 var flag : PackedByteArray
+## Какие квадраты считать (часть around): большое озеро делится между потоками.
+var todo := PackedInt32Array()
 ## Ответ: квадраты и по BYTES байт на каждый.
 var key := PackedInt32Array()
 var dist := PackedByteArray()
 
 
-func run() -> void:
-	var around := {}
+## Квадраты, где расстояние может понадобиться: сами краевые и соседние.
+func around() -> PackedInt32Array:
+	var out := {}
 	for src : Dictionary in [wet, full]:
 		for q : int in src:
 			for dy in range(-1, 2):
 				for dx in range(-1, 2):
-					around[q + dy * n + dx] = true
+					out[q + dy * n + dx] = true
+	return PackedInt32Array(out.keys())
+
+
+func run() -> void:
 	# сдвиги (по строкам и столбцам, плиток) по возрастанию расстояния
 	var order : Array[Vector2i] = []
 	for a in REACH:
@@ -49,17 +56,36 @@ func run() -> void:
 	shifted.resize(REACH * ROWS)
 	var out := PackedByteArray()
 	out.resize(BYTES)
-	for q : int in around:
+	# по сдвигу строк: сколько сдвигов вбок ещё ближе REACH
+	var wide := PackedInt32Array()
+	wide.resize(REACH)
+	for o in order:
+		wide[o.y] = maxi(wide[o.y], o.x + 1)
+	var upto := PackedInt64Array()   # [сдвиг строк · ROWS + строка]: углы, у которых вода в строке ближе REACH при таком сдвиге
+	upto.resize(REACH * ROWS)
+	for q in todo:
 		if flag[q] == 2 or not _rows(q, rows):
 			continue
-		for k in REACH:
-			for r in ROWS:
+		for r in ROWS:
+			var row := rows[r]
+			var sum := 0
+			for k in REACH:
 				# угол i: плитка i + k справа (бит i + k + REACH) и i − 1 − k слева
-				shifted[k * ROWS + r] = ((rows[r] >> (REACH + k)) | (rows[r] >> (REACH - 1 - k))) & all
+				var s := ((row >> (REACH + k)) | (row >> (REACH - 1 - k))) & all
+				shifted[k * ROWS + r] = s
+				sum |= s
+				upto[k * ROWS + r] = sum
 		out.fill(FAR)
 		var any := false
 		for y in SIDE:
 			var done := 0
+			# углы, до которых вода вообще достаёт: дальше них искать нечего
+			var goal := 0
+			for b in REACH:
+				var at := (wide[b] - 1) * ROWS + y + REACH
+				goal |= upto[at + b] | upto[at - 1 - b]
+			if goal == 0:
+				continue
 			for j in order.size():
 				var o := order[j]
 				var at := o.y * ROWS + y + REACH
@@ -70,7 +96,7 @@ func run() -> void:
 				for x in SIDE:
 					if (fresh >> x) & 1 == 1:
 						out[y * SIDE + x] = code[j]
-				if done == all:
+				if done == goal:
 					break
 			any = any or done != 0
 		if any:

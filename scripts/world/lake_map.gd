@@ -19,6 +19,10 @@ const TILE_M := LakeSpread.TILE_M
 const TILES := LakeSpread.TILES
 ## На сколько пробовать опустить озеро, которое переливается через край, м.
 const DROPS : Array[float] = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0]
+## Сколько опусканий пробовать сразу; квадратов в одной задаче расстояния до воды; потоков на мелкий шум (_micro_task).
+const DROPS_AT_ONCE := 5
+const NEAR_PART := 256
+const MICRO_THREADS := 3
 ## Река в озере ниже его глади больше чем на столько — она прорезала его край (sink), м; шаг проверки вдоль реки, м.
 const CUT_M := 0.25
 const CUT_STEP_M := 2.0
@@ -28,6 +32,11 @@ const CUT_BANK_M := 1.5
 const DRAIN_CELLS := 4
 ## Озеро не больше стольких клеток, через которое не идёт река, не наполняется (решение владельца 2026-12-24).
 const TINY_CELLS := 4
+
+## Разлив, расстояние до воды и мелкий шум — модулем C++ (addons/hydro, lake_native.cpp); без него — скриптами, в разы дольше.
+## Ответ одинаков бит в бит: правила менять в обоих местах.
+const NATIVE_CLASS := &"LakeSpreadNative"
+static var use_native : bool = true
 
 var n : int = 0
 var step_m : float = 64.0
@@ -87,6 +96,13 @@ var _quads : Array[PackedInt32Array] = []
 var _masks := []
 var _wet := []   # по озеру: квадрат -> плитки воды (LakeSpread.wet_mask)
 var _dry := PackedByteArray()
+## Клетки озёр по возрастанию (для _fill_map).
+var _cells := PackedInt32Array()
+## Мелкий шум краевых квадратов, который считается заранее (prepare): квадраты, части ответа, номер группы задач.
+var _field : RefCounted = null   # LakeFieldNative — общее поле модуля C++; null — считают скрипты
+var _early := PackedInt32Array()
+var _early_parts : Array[PackedFloat32Array] = []
+var _early_task : int = -1
 var build_time : float = 0.0
 
 
@@ -108,6 +124,7 @@ func build(hm: RefCounted) -> void:
 	cells.clear()
 	spread.clear()
 	box.clear()
+	_cells.clear()
 	var stack := PackedInt32Array()
 	var cell_km2 := step_m * step_m / 1e6
 	for i0 in nn:
@@ -163,6 +180,8 @@ func build(hm: RefCounted) -> void:
 	for i in nn:
 		if id[i] == -2:
 			id[i] = -1
+		elif id[i] >= 0:
+			_cells.append(i)
 	count = level.size()
 	drained = 0
 	ext_key.clear()
@@ -186,26 +205,49 @@ func build(hm: RefCounted) -> void:
 ## heights(sections, k, t0, step) — высоты рельефа по отрезкам (WorldWater._section_heights); carve — RiverCarve или null;
 ## micro — мелкий шум земли (TerrainSampler.micro_noise): чанк и даль прибавляют его к высоте, без него берег был бы не там.
 func extend(heights: Callable, carve: RiverCarve, micro: FastNoiseLite = null) -> void:
+	if _own.is_empty():
+		prepare(micro)
 	var t0 := Time.get_ticks_usec()
 	_heights = heights
 	_carve = carve
-	_noise = micro
+	if _field != null:
+		_field.call("setup", n, _own, _full, _cut_at if carve != null else Callable())
 	lowered = 0
 	lower_max = 0.0
 	open_left = 0
-	_prepare()
+	var need := {}
+	for q in _early:
+		need[q] = true
+	_fetch(need)
 	var all := PackedInt32Array()
 	for li in count:
 		if _quads[li].size() > 0:
 			all.append(li)
 	var leaking := _spread_all(all, level)
 	var lv := level.duplicate()
-	for d : float in DROPS:
-		if leaking.is_empty():
-			break
-		for li in leaking:
-			lv[li] = level[li] - d
-		leaking = _spread_all(leaking, lv)
+	# опускания пробуются пачками сразу: перелив большого озера считает один поток, а уровней несколько
+	for from in range(0, DROPS.size(), DROPS_AT_ONCE):
+		var tries : Array[Array] = []
+		var runs : Array[RefCounted] = []
+		_field_lakes()
+		for d : float in DROPS.slice(from, from + DROPS_AT_ONCE):
+			var row := {}
+			for li in leaking:
+				lv[li] = level[li] - d
+				var s := _job(li, lv[li])
+				s.set("mask_later", true)
+				row[li] = s
+				runs.append(s)
+			tries.append([d, row])
+		_run_all(runs)
+		for t in tries:
+			if leaking.is_empty():
+				break
+			var jobs : Array[RefCounted] = []
+			for li in leaking:
+				lv[li] = level[li] - float(t[0])
+				jobs.append(t[1][li])
+			leaking = _settle(jobs)
 	# ни одно опускание не помогло — уровень прежний
 	open_left = leaking.size()
 	for li in leaking:
@@ -222,6 +264,8 @@ func extend(heights: Callable, carve: RiverCarve, micro: FastNoiseLite = null) -
 ## воду рек надо строить заново.
 func sink(rw: RefCounted) -> bool:
 	var t0 := Time.get_ticks_usec()
+	if _field != null:
+		_field.call("forget_cuts")   # русла с прошлого раза перестроены
 	var rivers := _rivers_in(rw)   # озеро -> [x, y, уровень реки, …]
 	var act := PackedInt32Array(rivers.keys())
 	act.sort()
@@ -276,6 +320,17 @@ func finish() -> void:
 	_masks.clear()
 	_wet.clear()
 	_dry.clear()
+	_early.clear()
+	_field = null
+
+
+## До extend, сразу после build: краевые квадраты и мелкий шум в них — фоном, пока строятся реки. После неё — обязательно
+## extend (он дождётся).
+func prepare(micro: FastNoiseLite) -> void:
+	_noise = micro
+	_field = ClassDB.instantiate(&"LakeFieldNative") if use_native and ClassDB.class_exists(NATIVE_CLASS) else null
+	_prepare()
+	_early_start()
 
 
 ## Квадраты между центрами клеток: чьи они (номер озера; −1 — озёр нет; −2 — два озера) и залиты ли целиком; по озеру — его
@@ -300,22 +355,32 @@ func _prepare() -> void:
 	_dry.fill(0)
 	for li in count:
 		_quads.append(PackedInt32Array())
-	var need := {}
-	for y in range(1, n - 2):
-		for x in range(1, n - 2):
-			var q := y * n + x
+	# квадраты, у которых есть клетка озера: сама клетка — любой из четырёх углов
+	var near := PackedByteArray()
+	near.resize(nn)
+	for i in _cells:
+		near[i] = 1
+		near[i - 1] = 1
+		near[i - n] = 1
+		near[i - n - 1] = 1
+	_early.clear()
+	var q := near.find(1)
+	while q >= 0:
+		@warning_ignore("integer_division")
+		var y := q / n
+		var x := q - y * n
+		if x >= 1 and y >= 1 and x < n - 2 and y < n - 2:
 			var a := id[q]
 			var b := id[q + 1]
 			var c := id[q + n]
 			var d := id[q + n + 1]
 			var li := maxi(maxi(a, b), maxi(c, d))
-			if li < 0:
-				continue
 			if a == li and b == li and c == li and d == li:
 				_own[q] = li
 				_full[q] = 1
+				q = near.find(1, q + 1)
 				continue
-			need[q] = true
+			_early.append(q)
 			_own[q] = li
 			for o : int in [a, b, c, d]:
 				if o >= 0 and o != li:
@@ -325,7 +390,7 @@ func _prepare() -> void:
 				for o : int in {a: 0, b: 0, c: 0, d: 0}:
 					if o >= 0 and o != li:
 						_quads[o].append(q)
-	_fetch(need)
+		q = near.find(1, q + 1)
 
 
 ## Новые уровни озёр — в список и карту (с кольцом).
@@ -344,37 +409,76 @@ func _set_levels(lv: PackedFloat32Array) -> void:
 ## Разлив озёр lakes при уровнях lv — каждое своей задачей; маски — в _masks. Высоты заливов за краем досчитываются пачками,
 ## пока каждому хватит. Возвращает озёра, чья вода уходит за край.
 func _spread_all(lakes: PackedInt32Array, lv: PackedFloat32Array) -> PackedInt32Array:
-	var jobs : Array[LakeSpread] = []
+	var jobs : Array[RefCounted] = []
+	_field_lakes()
 	for li in lakes:
 		var s := _job(li, lv[li])
 		jobs.append(s)
+	_run_all(jobs)
+	return _settle(jobs)
+
+
+static func _run_all(jobs: Array[RefCounted]) -> void:
+	if jobs.is_empty():
+		return
+	var g := WorkerThreadPool.add_group_task(func(k: int) -> void: jobs[k].call("run"), jobs.size(), -1, true, "озёра: разлив")
+	WorkerThreadPool.wait_for_group_task_completion(g)
+
+
+## Довести разливы, прошедшие первый круг: досчитать высоты, которых не хватило, и записать маски.
+func _settle(jobs: Array[RefCounted]) -> PackedInt32Array:
 	var act := jobs
 	while not act.is_empty():
 		var now := act
-		var g := WorkerThreadPool.add_group_task(func(k: int) -> void: now[k].run(), now.size(), -1, true, "озёра: разлив")
-		WorkerThreadPool.wait_for_group_task_completion(g)
 		var need := {}
-		var later : Array[LakeSpread] = []
-		for s in now:
+		var later : Array[RefCounted] = []
+		for s : Variant in now:
 			if not s.wait.is_empty() and not s.leak:
 				need.merge(s.wait)
 				s.wait = {}
 				later.append(s)
 		if not need.is_empty() and not _fetch(need):
 			break
+		_run_all(later)
 		act = later
 	var out := PackedInt32Array()
-	for s in jobs:
+	var left : Array[RefCounted] = []
+	for s : Variant in jobs:
+		if s.mask_later and not s.leak and s.wait.is_empty():
+			left.append(s)
+	if not left.is_empty():
+		var g := WorkerThreadPool.add_group_task(func(k: int) -> void: left[k].call("make_mask"), left.size(), -1, true, "озёра: маски")
+		WorkerThreadPool.wait_for_group_task_completion(g)
+	for s : Variant in jobs:
 		if s.leak:
 			out.append(s.li)
 		_masks[s.li] = s.mask
 		_wet[s.li] = s.wet_mask
-		_dry[s.li] = 1 if s.water.is_empty() else 0
+		_dry[s.li] = 1 if s.is_dry() else 0
 	return out
 
 
-## Задача разлива озера li при уровне lv.
-func _job(li: int, lv: float) -> LakeSpread:
+## Врез русла в точке для модуля C++ (LakeFieldNative.cut_at).
+func _cut_at(x: float, y: float, h: float) -> Vector2:
+	return _carve.cut_at(x, y, h)
+
+
+## Модулю C++ — нынешние номера и уровни озёр.
+func _field_lakes() -> void:
+	if _field != null:
+		_field.call("set_lakes", id, level)
+
+
+## Задача разлива озера li при уровне lv: LakeSpreadNative или скрипт LakeSpread.
+func _job(li: int, lv: float) -> RefCounted:
+	if _field == null:
+		return _script_job(li, lv)
+	var s : RefCounted = ClassDB.instantiate(NATIVE_CLASS)
+	s.call("setup", _field, li, lv, box.slice(li * 4, li * 4 + 4), _quads[li])
+	return s
+
+
+func _script_job(li: int, lv: float) -> LakeSpread:
 	var s := LakeSpread.new()
 	s.n = n
 	s.li = li
@@ -402,20 +506,28 @@ func _fetch(need: Dictionary) -> bool:
 	if qs.is_empty():
 		return true
 	var sec := PackedFloat32Array()
+	sec.resize(qs.size() * TILES * 4)
+	var o := 0
 	for q in qs:
 		@warning_ignore("integer_division")
 		var y := q / n
-		var x := q % n
+		var x := (q % n * TILES + 8.5) * TILE_M
 		for r in TILES:
-			sec.append_array([(x * TILES + 8.5) * TILE_M, (y * TILES + 8.5 + r) * TILE_M, 1.0, 0.0])
+			sec[o] = x
+			sec[o + 1] = (y * TILES + 8.5 + r) * TILE_M
+			sec[o + 2] = 1.0
+			o += 4
 	var h : PackedFloat32Array = _heights.call(sec, TILES, 0.0, TILE_M)
 	if h.size() < qs.size() * 256:
 		return false
 	@warning_ignore("integer_division")
 	var at := _ground.size() / 256
 	var mc := _micro_at(qs)
-	for i in mc.size():
-		h[i] += mc[i]
+	if _field != null:
+		h = _field.call("sum", h, mc)
+	else:
+		for i in mc.size():
+			h[i] += mc[i]
 	_ground.append_array(h)
 	_micro.append_array(mc)
 	for k in qs.size():
@@ -434,6 +546,8 @@ func _fetch(need: Dictionary) -> bool:
 			p = PackedByteArray()
 			p.resize(256)
 		_near.append_array(p)
+	if _field != null:
+		_field.call("add", qs, h, mc, _near.slice(at * 256))
 	return true
 
 
@@ -443,10 +557,33 @@ func _micro_at(qs: PackedInt32Array) -> PackedFloat32Array:
 	if _noise == null:
 		out.resize(qs.size() * 256)
 		return out
-	var parts : Array[PackedFloat32Array] = []
+	var parts := _early_parts
+	if _early_task >= 0 and qs == _early:
+		WorkerThreadPool.wait_for_group_task_completion(_early_task)
+		_early_task = -1
+	else:
+		parts = []
+		WorkerThreadPool.wait_for_group_task_completion(_micro_task(qs, parts))
+	for a in parts:
+		out.append_array(a)
+	_early_parts = []
+	return out
+
+
+func _early_start() -> void:
+	if _noise != null and not _early.is_empty():
+		_early_task = _micro_task(_early, _early_parts)
+
+
+## Группа задач мелкого шума. Не больше MICRO_THREADS сразу: обращение к объекту шума проходит через общий замок движка,
+## и двенадцать потоков считают медленнее одного.
+func _micro_task(qs: PackedInt32Array, parts: Array[PackedFloat32Array]) -> int:
 	var c := ceili(qs.size() / 64.0)
 	parts.resize(c)
-	var g := WorkerThreadPool.add_group_task(func(p: int) -> void:
+	if _field != null:   # модуль зовёт шум напрямую, без замка
+		return WorkerThreadPool.add_group_task(func(p: int) -> void:
+			parts[p] = _field.call("noise_grid", _noise, qs.slice(p * 64, p * 64 + 64), n), c, -1, true, "озёра: мелкий шум")
+	return WorkerThreadPool.add_group_task(func(p: int) -> void:
 		var noise := _noise.duplicate() as FastNoiseLite
 		var a := PackedFloat32Array()
 		for k in range(p * 64, mini(p * 64 + 64, qs.size())):
@@ -456,11 +593,7 @@ func _micro_at(qs: PackedInt32Array) -> PackedFloat32Array:
 			for r in TILES:
 				for i in TILES:
 					a.append(noise.get_noise_2d(x + i * TILE_M, y + r * TILE_M))
-		parts[p] = a, c, -1, true, "озёра: мелкий шум")
-	WorkerThreadPool.wait_for_group_task_completion(g)
-	for a in parts:
-		out.append_array(a)
-	return out
+		parts[p] = a, c, MICRO_THREADS, true, "озёра: мелкий шум")
 
 
 ## Реки в озёрах ниже их глади: озеро -> точки поперёк русла через CUT_STEP_M [x, y, уровень реки, …]. Истоки (река там на уровне
@@ -479,6 +612,8 @@ func _rivers_in(rw: RefCounted) -> Dictionary:
 		if kinds[p] in skip:
 			return
 		var o := p * f
+		if not _lake_near(pc, o):
+			return
 		var a := Vector2(pc[o], pc[o + 1])
 		var b := Vector2(pc[o + 2], pc[o + 3])
 		var side := (b - a).normalized().orthogonal()
@@ -512,6 +647,18 @@ func _rivers_in(rw: RefCounted) -> Dictionary:
 	return all
 
 
+## Может ли level_at найти озеро у куска реки с места o (быстрый отбор).
+func _lake_near(pc: PackedFloat32Array, o: int) -> bool:
+	var r := maxf(pc[o + 6], pc[o + 7]) + CUT_BANK_M
+	for y in range(clampi(floori((minf(pc[o + 1], pc[o + 3]) - r) / step_m - 0.5), 0, n - 1),
+			clampi(floori((maxf(pc[o + 1], pc[o + 3]) + r) / step_m), 0, n - 1) + 1):
+		for x in range(clampi(floori((minf(pc[o], pc[o + 2]) - r) / step_m - 0.5), 0, n - 1),
+				clampi(floori((maxf(pc[o], pc[o + 2]) + r) / step_m), 0, n - 1) + 1):
+			if ext_flag[y * n + x] == 1 or map[y * n + x] > NO_LAKE:
+				return true
+	return false
+
+
 ## Есть ли в точке вода озера li при уровне lv: по его нынешней маске (до _pack) и земле с прорезом русла.
 func _covers(li: int, p: Vector2, lv: float) -> bool:
 	var t := Vector2i(floori(p.x / TILE_M), floori(p.y / TILE_M))
@@ -520,7 +667,7 @@ func _covers(li: int, p: Vector2, lv: float) -> bool:
 		return _own[q] == li
 	var m : PackedInt32Array = (_masks[li] as Dictionary).get(q, PackedInt32Array())
 	var b := ((t.y - 8) & 15) * TILES + ((t.x - 8) & 15)
-	return not m.is_empty() and (m[b >> 5] >> (b & 31)) & 1 == 1 and _slot[q] >= 0 and _job(li, lv).wet(q, t.x, t.y, true)
+	return not m.is_empty() and (m[b >> 5] >> (b & 31)) & 1 == 1 and _slot[q] >= 0 and _script_job(li, lv).wet(q, t.x, t.y, true)
 
 
 ## Расстояние до воды: каждое озеро своей задачей, записи — по возрастанию квадрата.
@@ -553,9 +700,33 @@ func _build_near() -> void:
 				+ _full[q - n - 1] + _full[q - n + 1] + _full[q + n - 1] + _full[q + n + 1] < 8 and job_of.has(_own[q]):
 			(job_of[_own[q]] as LakeNear).full[q] = true
 	if not jobs.is_empty():
-		for s in jobs:
-			s.flag = near_flag
-		var g := WorkerThreadPool.add_group_task(func(k: int) -> void: jobs[k].run(), jobs.size(), -1, true, "озёра: расстояние")
+		# большое озеро — по частям: записи одного озера встанут по возрастанию квадрата всё равно
+		var quads : Array[PackedInt32Array] = []
+		quads.resize(jobs.size())
+		var ga := WorkerThreadPool.add_group_task(func(k: int) -> void: quads[k] = jobs[k].around(), jobs.size(), -1, true, "озёра: берега")
+		WorkerThreadPool.wait_for_group_task_completion(ga)
+		var whole := jobs
+		var of_whole := of
+		jobs = []
+		of = PackedInt32Array()
+		for k in whole.size():
+			for at in range(0, quads[k].size(), NEAR_PART):
+				var s := LakeNear.new()
+				s.n = n
+				s.wet = whole[k].wet
+				s.full = whole[k].full
+				s.flag = near_flag
+				s.todo = quads[k].slice(at, at + NEAR_PART)
+				jobs.append(s)
+				of.append(of_whole[k])
+		var g := WorkerThreadPool.add_group_task(func(k: int) -> void:
+			var s := jobs[k]
+			if _field != null:
+				var a : Array = _field.call("near_quads", n, s.wet, s.full, near_flag, s.todo)
+				s.key = a[0]
+				s.dist = a[1]
+			else:
+				s.run(), jobs.size(), -1, true, "озёра: расстояние")
 		WorkerThreadPool.wait_for_group_task_completion(g)
 	var order := PackedInt64Array()   # квадрат, задача, запись задачи
 	for k in jobs.size():
@@ -677,7 +848,7 @@ func _remove(li: int) -> void:
 ## Карта уровня: клетки озера и кольцо вокруг (не море); у двух озёр рядом — выше.
 func _fill_map() -> void:
 	map.fill(NO_LAKE)
-	for i in n * n:
+	for i in _cells:
 		var li := id[i]
 		if li < 0:
 			continue
@@ -730,6 +901,39 @@ func level_at(p: Vector2) -> float:
 		if id[c] >= 0 and (tx if (k & 1) == 1 else 1.0 - tx) * (ty if (k >> 1) == 1 else 1.0 - ty) > 0.0:
 			lv = maxf(lv, map[c])
 	return lv
+
+
+## level_at сразу для многих точек — для рабочих потоков: массивы берутся один раз. Правила те же, менять вместе.
+func levels_at(pts: PackedVector2Array) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(pts.size())
+	for i in pts.size():
+		var p := pts[i]
+		var fx := p.x / step_m - 0.5
+		var fy := p.y / step_m - 0.5
+		var x0 := floori(fx)
+		var y0 := floori(fy)
+		var q := clampi(y0, 0, n - 1) * n + clampi(x0, 0, n - 1)
+		var lv := NO_LAKE
+		if ext_flag[q] == 1:
+			var b := (floori(p.y / TILE_M - 8.0) & 15) * TILES + (floori(p.x / TILE_M - 8.0) & 15)
+			var e := ext_key.bsearch(q)
+			var best := -1
+			while e < ext_key.size() and ext_key[e] == q:
+				if (ext_mask[e * 8 + (b >> 5)] >> (b & 31)) & 1 == 1 and (best < 0 or ext_level[e] > ext_level[best]):
+					best = e
+				e += 1
+			if best >= 0:
+				lv = ext_level[best]
+		elif map[clampi(floori(p.y / step_m), 0, n - 1) * n + clampi(floori(p.x / step_m), 0, n - 1)] > NO_LAKE:
+			var tx := fx - x0
+			var ty := fy - y0
+			for k in 4:
+				var c := clampi(y0 + (k >> 1), 0, n - 1) * n + clampi(x0 + (k & 1), 0, n - 1)
+				if id[c] >= 0 and (tx if (k & 1) == 1 else 1.0 - tx) * (ty if (k >> 1) == 1 else 1.0 - ty) > 0.0:
+					lv = maxf(lv, map[c])
+		out[i] = lv
+	return out
 
 
 ## Карта для шейдеров (n × n по клеткам step_m, FORMAT_RGF): R — уровень (с кольцом, чтобы при плавной выборке

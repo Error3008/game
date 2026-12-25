@@ -84,6 +84,17 @@ var head_data := PackedFloat64Array()
 ## Наибольший врез в центре, м; время сборки, с.
 var max_cut : float = 0.0
 var build_time : float = 0.0
+## Заготовка повторной сборки (build, finish): номер объекта рек, их куски без устьев и истоков, досягаемости цепочек;
+## по участку — высоты у истока.
+var _base_net : int = 0
+var _base_piece := PackedFloat32Array()
+var _base_chain := PackedInt32Array()
+var _base_casc := PackedInt32Array()
+var _base_reach := {}
+var _heights : Array = []
+## Потоков на высоты рельефа: они идут через общий замок движка, и двенадцать считают медленнее одного.
+const HEIGHT_THREADS := 3
+const HEAD_ROW := F + HEAD_F + 1
 
 
 ## height(Vector2) -> float — высота рельефа без прореза (TerrainSampler.height_m), для продления устьев;
@@ -92,14 +103,20 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable(), lakes
 	var t0 := Time.get_ticks_usec()
 	var ne := rn.edge_count()
 	var per := RiverNet.CURVE_PARTS + 1
-	piece.clear()
-	chain.clear()
-	casc.clear()
 	cascade = RiverCascade.new()
 	cascade.build(rn, height)
-	var reach_of := {}   # цепочка → досягаемость, м
-	var add := _missing(rn, height)
-	for e in ne:
+	# сами русла от уровня озёр не зависят: при повторной сборке по тем же рекам меняются только устья и истоки
+	var again := _base_net == rn.get_instance_id()
+	if not again:
+		piece.clear()
+		chain.clear()
+		casc.clear()
+		_base_reach = {}
+		_heights.clear()
+		_heights.resize(ne)
+	var reach_of := _base_reach   # цепочка → досягаемость, м
+	var add := {} if again else _missing(rn, height)
+	for e in 0 if again else ne:
 		var s := rn.edge_src[e]
 		var d := rn.edge_dst[e]
 		var ch := rn.edge_chain[e]
@@ -126,6 +143,16 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable(), lakes
 				r += (cascade.step_max[cascade.of_edge[e] - 1] + RiverCascade.BOWL_M) / RiverCascade.WALL_K + RiverCascade.WIDEN_M
 			reach_of[ch] = maxf(float(reach_of.get(ch, 0.0)), r)
 			max_cut = maxf(max_cut, maxf(c0, c1))
+	if again:
+		piece = _base_piece.duplicate()
+		chain = _base_chain.duplicate()
+		casc = _base_casc.duplicate()
+	else:
+		_base_net = rn.get_instance_id()
+		_base_piece = piece.duplicate()
+		_base_chain = chain.duplicate()
+		_base_casc = casc.duplicate()
+	reach_of = _base_reach.duplicate()
 	tails = 0
 	tail_data.clear()
 	if height.is_valid():
@@ -134,9 +161,20 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable(), lakes
 	heads = 0
 	head_data.clear()
 	if height.is_valid() and lakes != null:
+		var from := PackedInt32Array()
 		for e in ne:
 			if rn.lake_cell.has(rn.edge_src[e]):
-				_head(rn, e, height, lakes, reach_of)
+				from.append(e)
+				if _heights[e] == null:
+					_heights[e] = {}
+		var got : Array[PackedFloat64Array] = []
+		got.resize(from.size())
+		if not from.is_empty():
+			var g := WorkerThreadPool.add_group_task(func(i: int) -> void: got[i] = _head(rn, from[i], height, lakes, _heights[from[i]]),
+					from.size(), HEIGHT_THREADS, true, "русла: истоки")
+			WorkerThreadPool.wait_for_group_task_completion(g)
+		for i in from.size():
+			_put_head(rn, from[i], got[i], reach_of)
 	count = chain.size()
 	_group_by_chain()
 	# сетка поиска: подсчёт, затем раскладка
@@ -168,6 +206,16 @@ func build(rn: RiverNet, world_size: float, height: Callable = Callable(), lakes
 	build_time = (Time.get_ticks_usec() - t0) / 1e6
 
 
+## Повторных сборок больше не будет — освободить заготовки.
+func finish() -> void:
+	_base_net = 0
+	_base_piece = PackedFloat32Array()
+	_base_chain = PackedInt32Array()
+	_base_casc = PackedInt32Array()
+	_base_reach = {}
+	_heights.clear()
+
+
 ## Водопады: врез в центре известен только в точках кривой (carve_pt), а бугор крутого склона между ними остался бы
 ## недорезан, и вода ступени ушла бы под землю; на косогоре так же остался бы сухим край широкой чаши. Рельеф меряется
 ## через метр вдоль реки и по всей ширине дна (MISS_SIDE точек в каждую сторону от оси); ответ — сколько врезу не хватает, м:
@@ -183,35 +231,59 @@ func _missing(rn: RiverNet, height: Callable) -> Dictionary:
 		if cascade.of_edge[e] > 0:
 			into[Vector2i(rn.edge_dst[e], cascade.of_edge[e])] = e
 			from[Vector2i(rn.edge_src[e], cascade.of_edge[e])] = e
+	var falls := PackedInt32Array()
 	for e in rn.edge_count():
-		if cascade.of_edge[e] == 0:
-			continue
+		if cascade.of_edge[e] > 0:
+			falls.append(e)
+	if falls.is_empty():
+		return out
+	var all : Array[PackedFloat64Array] = []
+	all.resize(falls.size())
+	var g := WorkerThreadPool.add_group_task(func(i: int) -> void: all[i] = _miss_edge(rn, falls[i], height),
+			falls.size(), HEIGHT_THREADS, true, "русла: водопады")
+	WorkerThreadPool.wait_for_group_task_completion(g)
+	for i in falls.size():
+		var e := falls[i]
+		var got := all[i]
 		var s := rn.edge_src[e]
 		var d := rn.edge_dst[e]
 		for q in RiverNet.CURVE_PARTS:
 			var j := e * per + q
-			var a := Vector2(rn.curve[j * 2], rn.curve[j * 2 + 1])
-			var b := Vector2(rn.curve[j * 2 + 2], rn.curve[j * 2 + 3])
-			var n := maxi(1, ceili(a.distance_to(b)))
-			var side := (b - a).normalized().orthogonal()
-			var miss := 0.0
-			for k in n + 1:
-				var t := float(k) / n
-				var f := lerpf(rn.curve_frac[j], rn.curve_frac[j + 1], t)
-				var bed := lerpf(rn.level[s], rn.level[d], f) \
-						- (RiverNet.BED_DEPTH_M + lerpf(rn.width[s], rn.width[d], f) * RiverNet.BED_DEPTH_K)
-				var h := -INF
-				for i in range(-MISS_SIDE, MISS_SIDE + 1):
-					h = maxf(h, float(height.call(a.lerp(b, t) + side * lerpf(rn.width[s], rn.width[d], f) * 0.5 * i / MISS_SIDE)))
-				miss = maxf(miss, h - bed - lerpf(rn.carve_pt[j], rn.carve_pt[j + 1], t))
+			var miss := got[q]
 			# конец участка — та же точка, что начало следующего участка каскада
 			var ends := PackedInt32Array([j, j + 1])
 			if q == 0 and into.has(Vector2i(s, cascade.of_edge[e])):
 				ends.append(int(into[Vector2i(s, cascade.of_edge[e])]) * per + RiverNet.CURVE_PARTS)
 			if q == RiverNet.CURVE_PARTS - 1 and from.has(Vector2i(d, cascade.of_edge[e])):
 				ends.append(int(from[Vector2i(d, cascade.of_edge[e])]) * per)
-			for i in ends:
-				out[i] = maxf(float(out.get(i, 0.0)), miss)
+			for k in ends:
+				out[k] = maxf(float(out.get(k, 0.0)), miss)
+	return out
+
+
+## Нехватка вреза по кускам участка e (см. _missing), м.
+static func _miss_edge(rn: RiverNet, e: int, height: Callable) -> PackedFloat64Array:
+	var out := PackedFloat64Array()
+	var per := RiverNet.CURVE_PARTS + 1
+	var s := rn.edge_src[e]
+	var d := rn.edge_dst[e]
+	for q in RiverNet.CURVE_PARTS:
+		var j := e * per + q
+		var a := Vector2(rn.curve[j * 2], rn.curve[j * 2 + 1])
+		var b := Vector2(rn.curve[j * 2 + 2], rn.curve[j * 2 + 3])
+		var n := maxi(1, ceili(a.distance_to(b)))
+		var side := (b - a).normalized().orthogonal()
+		var miss := 0.0
+		for k in n + 1:
+			var t := float(k) / n
+			var f := lerpf(rn.curve_frac[j], rn.curve_frac[j + 1], t)
+			var bed := lerpf(rn.level[s], rn.level[d], f) \
+					- (RiverNet.BED_DEPTH_M + lerpf(rn.width[s], rn.width[d], f) * RiverNet.BED_DEPTH_K)
+			var h := -INF
+			for i in range(-MISS_SIDE, MISS_SIDE + 1):
+				h = maxf(h, float(height.call(a.lerp(b, t) + side * lerpf(rn.width[s], rn.width[d], f) * 0.5 * i / MISS_SIDE)))
+			miss = maxf(miss, h - bed - lerpf(rn.carve_pt[j], rn.carve_pt[j + 1], t))
+		out.append(miss)
 	return out
 
 
@@ -262,13 +334,21 @@ func _tail(rn: RiverNet, e: int, height: Callable, reach_of: Dictionary) -> void
 	tail_data.append_array([e, p1.x, p1.y, p2.x, p2.y])
 
 
-## Продление истока участка e вверх до воды его озера (см. HEAD_MAX_M), если исток на суше.
-func _head(rn: RiverNet, e: int, height: Callable, lakes: RefCounted, reach_of: Dictionary) -> void:
+## Продление истока участка e вверх до воды его озера (см. HEAD_MAX_M), если исток на суше: по HEAD_ROW чисел на кусок —
+## как в piece, как в head_data, врез; пусто — не продлевается. seen — уже посчитанные высоты у этого истока. Из рабочих потоков.
+func _head(rn: RiverNet, e: int, ground: Callable, lakes: RefCounted, seen: Dictionary) -> PackedFloat64Array:
+	var none := PackedFloat64Array()
+	var height := func(p: Vector2) -> float:
+		var v : Variant = seen.get(p)
+		if v == null:
+			v = ground.call(p)
+			seen[p] = v
+		return v
 	var s := rn.edge_src[e]
 	var ids : PackedInt32Array = lakes.get("id")
 	var li := ids[int(rn.lake_cell[s])]
 	if li < 0:
-		return
+		return none
 	var top : float = (lakes.get("level") as PackedFloat32Array)[li]
 	var per := RiverNet.CURVE_PARTS + 1
 	# исток уже в воде или первый участок сам проходит через это озеро
@@ -276,13 +356,13 @@ func _head(rn: RiverNet, e: int, height: Callable, lakes: RefCounted, reach_of: 
 		var o := (e * per + q) * 2
 		var c := Vector2(rn.curve[o], rn.curve[o + 1])
 		if int(lakes.call("id_at", c)) == li and float(height.call(c)) < top - HEAD_WET_M:
-			return
+			return none
 	var w := rn.width[s]
 	var dep := RiverNet.BED_DEPTH_M + w * RiverNet.BED_DEPTH_K
 	var under := RiverCascade.FILL * dep
 	var own := maxf(rn.level[s] - dep + under, rn.floor_level[s])
 	if top < own - HEAD_UP_M:
-		return
+		return none
 	var p := Vector2(rn.curve[e * per * 2], rn.curve[e * per * 2 + 1])
 	var next := Vector2(rn.curve[e * per * 2 + 2], rn.curve[e * per * 2 + 3])
 	var back := (p - next).normalized() if p != next else Vector2.RIGHT
@@ -300,7 +380,7 @@ func _head(rn: RiverNet, e: int, height: Callable, lakes: RefCounted, reach_of: 
 		if best <= HEAD_MAX_M:
 			break
 	if best > HEAD_MAX_M:
-		return
+		return none
 	var deep := best
 	# от истока до самой воды, дальше — мель на уровне озера
 	for t in best:
@@ -336,14 +416,14 @@ func _head(rn: RiverNet, e: int, height: Callable, lakes: RefCounted, reach_of: 
 		for t in range(at[i + 1], at[i] + 1):
 			c = maxf(c, axis[t] - lerpf(lv[i + 1], lv[i], float(t - at[i + 1]) / maxi(at[i] - at[i + 1], 1)) + under)
 		if c > HEAD_CUT_M:
-			return
+			return none
 		cut.append(c)
+	var rows := PackedFloat64Array()
 	var into := p + v * (deep + TAIL_INTO_M)
 	var shoal := 0.0   # врез по мели
 	for t in range(best, deep + 1):
 		shoal = maxf(shoal, float(height.call(p + v * float(t))) - top + under)
 	var shore := p + v * float(best)
-	var ch := rn.edge_chain[e]
 	for i in range(-1, parts):
 		var a := into if i < 0 else p + v * float(at[i])
 		var b := shore if i < 0 else p + v * float(at[i + 1])
@@ -352,12 +432,24 @@ func _head(rn: RiverNet, e: int, height: Callable, lakes: RefCounted, reach_of: 
 		var c := shoal if i < 0 else cut[i]
 		# у истока дно — как у самой реки
 		var bed1 := rn.level[s] - dep if i == parts - 1 else z1 - under
-		piece.append_array([a.x, a.y, b.x, b.y, z0 - under, bed1, w * 0.5, w * 0.5, c, c])
+		rows.append_array([a.x, a.y, b.x, b.y, z0 - under, bed1, w * 0.5, w * 0.5, c, c,
+				e, a.x, a.y, b.x, b.y, z0, z1, -1.0 if i < 0 else float(best - at[i]), top - end, c])
+	return rows
+
+
+## Куски продлённого истока (_head) — в общий список.
+func _put_head(rn: RiverNet, e: int, rows: PackedFloat64Array, reach_of: Dictionary) -> void:
+	if rows.is_empty():
+		return
+	var ch := rn.edge_chain[e]
+	for o in range(0, rows.size(), HEAD_ROW):
+		piece.append_array(PackedFloat32Array(Array(rows.slice(o, o + F))))
 		chain.append(ch)
 		casc.append(0)
-		reach_of[ch] = maxf(float(reach_of.get(ch, 0.0)), w * 0.5 + c / BANK_K)
+		var c := rows[o + F + HEAD_F]
+		reach_of[ch] = maxf(float(reach_of.get(ch, 0.0)), rows[o + 6] + c / BANK_K)
 		max_cut = maxf(max_cut, c)
-		head_data.append_array([e, a.x, a.y, b.x, b.y, z0, z1, -1.0 if i < 0 else float(best - at[i]), top - end])
+		head_data.append_array(rows.slice(o + F, o + F + HEAD_F))
 	heads += 1
 
 

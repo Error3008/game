@@ -917,7 +917,7 @@ func _on_water_ready() -> void:
 	if water.carve != null:
 		var rc := water.carve
 		print("Прорез русел: кусков %d, продлено устьев %d, истоков %d, наибольший врез %.1f м, память %.2f МБ, сборка %.3f с" % [
-				rc.count, rc.tails, rc.heads, rc.max_cut, rc.memory_bytes() / 1048576.0, rc.build_time])
+				rc.count, rc.tails, rc.heads, rc.max_cut, rc.memory_bytes() / 1048576.0, t.get("прорез", 0.0)])
 	if water.lakes != null:
 		var lm := water.lakes
 		var big := 0
@@ -932,7 +932,7 @@ func _on_water_ready() -> void:
 	if water.river_water != null:
 		var rw := water.river_water
 		print("Вода рек: кусков %d, концов на уровне озера/моря %d, с пеной %d (из них пятно под водопадом/порогами %d), память %.2f МБ, сборка %.3f с" % [
-				rw.count, rw.at_floor, rw.foam_pieces, rw.foot_pieces, rw.memory_bytes() / 1048576.0, rw.build_time])
+				rw.count, rw.at_floor, rw.foam_pieces, rw.foot_pieces, rw.memory_bytes() / 1048576.0, t.get("вода рек", 0.0)])
 	# Прорез — до первого чанка (круг ждёт воду), поэтому чанки и объекты режутся с первого раза.
 	if chunk_builder != null:
 		chunk_builder.carve = water.carve

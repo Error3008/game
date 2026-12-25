@@ -62,12 +62,12 @@ const LOGIC_SOURCES := {
 	"res://scripts/world/terrain_sampler.gd": "7e340587e48d4e26baeacd4f53477158",
 	"res://scripts/world/biome_data.gd": "924ffccb70e8680b5fa0710b1bb12b3d",
 	"res://scripts/world/river_cascade.gd": "d2d7e36cc0249518302154d3195d009a",
-	"res://scripts/world/river_carve.gd": "8ac8ef97c0f31a5134ee0d79383c6ff1",
-	"res://scripts/world/river_water.gd": "ede23859d27d5d07d005416b51f47ffc",
-	"res://scripts/world/lake_map.gd": "f58e032ff81b5950c9a8b1c6ee29dd24",
-	"res://scripts/world/lake_spread.gd": "f1f5bbc8a3046320039213604b47a4ef",
+	"res://scripts/world/river_carve.gd": "74e86d7b244d09e8e65d1e9d256226a9",
+	"res://scripts/world/river_water.gd": "8f1a3b15f276cd8bb5179dd6dda9afba",
+	"res://scripts/world/lake_map.gd": "c8057405a06ecb59f0f22475133130e5",
+	"res://scripts/world/lake_spread.gd": "7ea6dbf90966f40036438a0dbcd7cebc",
 	"res://scripts/world/water_near.gd": "bdbba98e62f0c923ba9b0d698e597ea0",
-	"res://scripts/world/lake_near.gd": "da82b2d83ff59654899c89cbfd064aaa",
+	"res://scripts/world/lake_near.gd": "f3a3fc343582f254d8a107405c8af039",
 	"res://scripts/world/fresh_water_mesh.gd": "25337c3e1a14ccfa50471b80c4b3501c",
 }
 

@@ -1,7 +1,9 @@
 extends RefCounted
 ## Разлив одного озера (LakeMap.extend) плитками 4 м при уровне lv — см. там. Отдельный объект на озеро, а не функции LakeMap:
-## вызов функции меняет счётчик ссылок объекта, и на общем объекте потоки ждали бы друг друга (в 5–10 раз медленнее).
-## Массивы карты — общие, только чтение.
+## обращение к чужому объекту и вызов обычной функции (даже своей) идут через общий замок движка — из 12 потоков в 10–20 раз
+## медленнее. Поэтому в горячих местах проверки вписаны прямо в цикл, а функции зовутся только для редких случаев.
+## Массивы карты — общие, только чтение. То же самое на C++ — addons/hydro/src/lake_native.cpp (обычно считает он): правила
+## менять в обоих местах.
 
 const RiverCarve := preload("res://scripts/world/river_carve.gd")
 ## Разлив: плитка, м; плиток в стороне квадрата между центрами клеток; залив за озёрными квадратами больше стольких
@@ -48,6 +50,8 @@ var edge := PackedInt32Array()    # плитки воды у суши
 var exits := {}                   # плитки за краем озёрных квадратов
 var wait := {}                    # квадраты, чьих высот не хватило
 var leak : bool = false
+## Маску сделает вызывающий (make_mask), когда решит, что этот уровень подходит.
+var mask_later : bool = false
 var mask := {}                    # квадрат -> 8 чисел маски
 var wet_mask := {}                # то же, но без плиток берега (для расстояния до воды, LakeNear)
 
@@ -112,10 +116,11 @@ func run() -> void:
 					continue
 				var q := ((uy - 8) >> 4) * n + ((ux - 8) >> 4)
 				var own := own_of[q]
-				if own == li or (own == -2 and _has(q, li)):
+				if own == li or (own == -2 and (id[q] == li or id[q + 1] == li or id[q + n] == li or id[q + n + 1] == li)):
 					if full[q] == 1:
 						continue
-					if wet(q, ux, uy, own != -2):
+					var k := slot[q] * 256 + ((uy - 8) & 15) * TILES + ((ux - 8) & 15)
+					if ground[k] < lv if near[k] == 0 else wet(q, ux, uy, own != -2):
 						st[j] = 1
 						water.append(j)
 						if own == -2 and _in_lower(q, ux, uy):
@@ -140,12 +145,13 @@ func run() -> void:
 		for e : Vector2i in exits:
 			if seen.has(e) or st[(e.y - y0) * w + e.x - x0] == 1:
 				continue
-			var q := tile_quad(e, n)
+			var q := ((e.y - 8) >> 4) * n + ((e.x - 8) >> 4)
 			if slot[q] < 0:
 				wait[q] = true
 				again[e] = true
 				continue
-			if not wet(q, e.x, e.y, false):
+			var k := slot[q] * 256 + ((e.y - 8) & 15) * TILES + ((e.x - 8) & 15)
+			if ground[k] >= lv if near[k] == 0 else not wet(q, e.x, e.y, false):
 				continue
 			var tiles : Array[Vector2i] = [e]
 			var r := _bay(tiles)
@@ -164,8 +170,13 @@ func run() -> void:
 		exits = again
 		if next >= water.size():
 			break
-	if wait.is_empty():
-		_mask()
+	if wait.is_empty() and not mask_later:
+		make_mask()
+
+
+## Ни одной плитки воды.
+func is_dry() -> bool:
+	return water.is_empty()
 
 
 ## Начало разлива: плитки у центров клеток озера и вдоль целиком залитых квадратов.
@@ -211,7 +222,7 @@ func _bay(tiles: Array[Vector2i]) -> int:
 			seen[u] = true
 			if u.x < 24 or u.y < 24 or u.x >= (n - 2) * TILES or u.y >= (n - 2) * TILES:
 				return OPEN
-			var q := tile_quad(u, n)
+			var q := ((u.y - 8) >> 4) * n + ((u.x - 8) >> 4)
 			if own_of[q] != -1:
 				if own_of[q] != li and not _has(q, li) and _lowest(q) < lv - SAME_M:
 					return OPEN
@@ -220,9 +231,10 @@ func _bay(tiles: Array[Vector2i]) -> int:
 				wait[q] = true
 				missing = true
 				continue
-			if _raw(q, u.x, u.y) < lv - EXT_MAX_DEPTH_M:
+			var k := slot[q] * 256 + ((u.y - 8) & 15) * TILES + ((u.x - 8) & 15)
+			if ground[k] < lv - EXT_MAX_DEPTH_M:
 				return OPEN
-			if wet(q, u.x, u.y, false):
+			if ground[k] < lv if near[k] == 0 else wet(q, u.x, u.y, false):
 				tiles.append(u)
 				steps.append(steps[i] + 1)
 		i += 1
@@ -231,7 +243,7 @@ func _bay(tiles: Array[Vector2i]) -> int:
 
 ## Маска озера: плитки воды и берег — сухие плитки вокруг неё (8 соседей) и вдоль целиком залитых квадратов. Плитка ниже
 ## уровня, до которой вода не дошла (за гребнем), в маску не идёт.
-func _mask() -> void:
+func make_mask() -> void:
 	for q in quads:
 		var m := PackedInt32Array()
 		m.resize(8)
@@ -258,7 +270,8 @@ func _mask() -> void:
 		var tx := x0 + i % w
 		for uy in range(ty - 1, ty + 2):
 			for ux in range(tx - 1, tx + 2):
-				_shore(ux, uy)
+				if st[(uy - y0) * w + ux - x0] == 0:
+					_shore(ux, uy)
 	for q in quads:
 		@warning_ignore("integer_division")
 		var ay := q / n * TILES + 8
