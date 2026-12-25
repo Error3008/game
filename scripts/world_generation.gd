@@ -203,7 +203,7 @@ extends Node3D
 
 ## Загрузка чанков (потоки, очереди, порционный спавн); создаётся в _ready, настройки копирует _configure_streamer().
 var streamer : ChunkStreamer = null
-## Дальний вид до ~10 км (этап 6.2): кольца рельефа и деревья-пластинки на видеокарте (far_ring.gd),
+## Дальний вид до ~30 км (этапы 6.2 и 12): кольца рельефа и деревья-пластинки на видеокарте (far_ring.gd),
 ## без коллизии; только в игре и с окном.
 const FarRing := preload("res://scripts/world/far_ring.gd")
 @export var enable_far_terrain : bool = true
@@ -858,6 +858,8 @@ func _do_start_generation() -> void:
 		ocean = OceanSurface.new()
 		ocean.world = self
 		ocean.water_level = water_level
+		if far:
+			ocean.far_m = FarRing.reach_m()
 		ocean.setup()
 	if far:
 		far_ring.setup()   # атлас пород снимается, пока игрок ждёт ближний круг

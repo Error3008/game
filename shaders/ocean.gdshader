@@ -211,7 +211,9 @@ void vertex() {
 }
 
 void fragment() {
-	if (texture(sea_mask, (world_pos.xz - world_offset.xz) / sea_mask_span_m).r < 0.5) discard;
+	// За краем мира маски нет: там море везде, где дно ниже его уровня (иначе последняя клетка тянулась бы полосами).
+	vec2 mask_uv = (world_pos.xz - world_offset.xz) / sea_mask_span_m;
+	if (mask_uv == clamp(mask_uv, 0.0, 1.0) && texture(sea_mask, mask_uv).r < 0.5) discard;
 	// Дно за водой: точка из буфера глубины → мир.
 	float d = texture(depth_tex, SCREEN_UV).r;
 	vec4 v = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, d, 1.0);

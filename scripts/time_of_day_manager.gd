@@ -45,6 +45,11 @@ const APPLY_STEP_H := 0.0025  ## час: реже этого свет не об�
 @export_range(0.0, 180.0, 1.0, "suffix:°") var star_turn_deg: float = 60.0  ## на сколько звёзды поворачиваются за ночь
 
 @export_group("Погода")
+## Густота тумана в ясную погоду (этап 12, шаг 3): внизу и на высоте fog_high_m и выше — оттуда видно огромную даль.
+## Густота из настроек сцены — основа для дождя (rain_fog).
+@export_range(0.0, 0.001, 0.000005) var clear_fog_low: float = 0.00012
+@export_range(0.0, 0.001, 0.000005) var clear_fog_high: float = 0.00006
+@export_range(100.0, 3000.0, 10.0, "suffix:m") var fog_high_m: float = 1400.0
 @export_range(1.0, 8.0, 0.1) var rain_fog: float = 3.0      ## во сколько раз гуще туман в самый сильный дождь
 @export_range(1.0, 4.0, 0.1) var overcast_fog: float = 1.4  ## то же под сплошными тучами без дождя
 
@@ -54,7 +59,7 @@ var _pending_h: float = 0.0  ## время, накопленное с после
 
 var _since_apply: float = 0.0
 var _clouds: Clouds = null
-var _clear_fog: float = 0.0        ## густота тумана в ясную погоду — из настроек сцены
+var _rain_base: float = 0.0        ## густота тумана из настроек сцены: в сильный дождь — она же × rain_fog
 var _clear_scatter: float = 0.0
 var _night_quad: MeshInstance3D
 var _grade: NightGrade
@@ -72,7 +77,7 @@ func _ready() -> void:
 		_make_night_quad()
 		_grade = NightGrade.new(night_green_to_blue, night_snow_dim)
 		if environment != null:
-			_clear_fog = environment.fog_density
+			_rain_base = environment.fog_density
 			_clear_scatter = environment.fog_sun_scatter
 		apply()
 
@@ -206,7 +211,9 @@ func _apply_veil() -> void:
 	var v: float = map.value_now(Vector2(at.x, at.z))
 	var thick: float = lerpf(lerpf(1.0, overcast_fog, Clouds.SkyVeil.veil_of(map.clouds_of(v))), rain_fog, map.fall_of(v))
 	if environment != null:
-		environment.fog_density = _clear_fog * thick
+		var clear: float = lerpf(clear_fog_low, clear_fog_high, clampf(at.y / fog_high_m, 0.0, 1.0))
+		clear *= lerpf(1.0, overcast_fog, Clouds.SkyVeil.veil_of(map.clouds_of(v)))
+		environment.fog_density = lerpf(clear, _rain_base * rain_fog, map.fall_of(v))
 	if cloud_material != null:
 		cloud_material.set_shader_parameter(&"haze_density", CLEAR_HAZE * lerpf(1.0, thick, 0.5))
 

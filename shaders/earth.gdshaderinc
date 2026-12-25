@@ -19,4 +19,10 @@ float earth_drop(vec3 p, vec3 cam) {
 	float d = max(distance(p.xz, lod_eye(cam).xz) - EARTH_FLAT_M, 0.0);
 	return d * d * earth_curve;
 }
+
+// Край видимого мира: дальше рельеф не посчитан, и гора на краю была бы срезана стеной. Между rim.x и rim.y (м от
+// игрока; 0 — без этого) суша плавно ложится к высоте flat_y — издали гора вырастает из-за горизонта по мере подхода.
+float earth_rim(float y, float dist, vec2 rim, float flat_y) {
+	return rim.y > 0.0 ? min(y, mix(y, flat_y, smoothstep(rim.x, rim.y, dist))) : y;
+}
 #endif

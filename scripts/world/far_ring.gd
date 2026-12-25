@@ -1,13 +1,14 @@
 extends RefCounted
 ## Дальний вид (этап 6.2): кольца на видеокарте — по одной сетке на уровень — и деревья-пластинки на них.
 ## До шага 7 даль была плитками на процессоре (far_terrain.gd, удалён).
-## Уровни: 0 — клетка 2 м, ±512 м; 1 — 8 м, ±2048 м; 2 — 32 м, ±10240 м.
+## Уровни: 0 — клетка 2 м, ±512 м; 1 — 8 м, ±2048 м; 2 — 32 м, ±10240 м; 3 — 128 м, ±32768 м (этап 12, шаг 3).
+## Край уровня 3 лежит за горизонтом самого высокого пика (≈30 км при радиусе земли 300 км).
 ## Высота, полог, цвета уровня и гладь рек и озёр — в пяти текстурах (по кругу: узел сетки с глобальным номером клетки gc
 ## лежит в текселе gc mod tex_size), их заполняет видеокарта (gpu_terrain.gd, вход «сетка») на главном
 ## устройстве отрисовки; при сдвиге считаются только новые узлы (полоса на краю), остальные остаются.
 ## Сетка уровня — куски одного меша, сдвигаются вместе с центром; вершина читает свой узел из текстуры
 ## (shaders/far_ring.gdshader).
-## Центр уровня — по сетке клетки уровня покрупнее (0 — по 8 м, 1 и 2 — по 32 м): край квадрата лежит на
+## Центр уровня — по сетке клетки уровня покрупнее (0 — по 8 м, 1 — по 32 м, 2 и 3 — по 128 м): край квадрата лежит на
 ## линиях сетки уровня покрупнее, у края высота плавно переходит к его поверхности — стык без щели и без юбок.
 ## Уровень покрупнее внутри квадрата помельче не рисуется (вершины стянуты, пиксели отброшены), кроме
 ## полосы в полклетки у края — она закрывает щели в пиксель на стыке.
@@ -27,11 +28,18 @@ const TREE_SHADER := preload("res://shaders/tree_card.gdshader")
 const FarTrees := preload("res://scripts/world/far_trees.gd")
 const TreeBaker := preload("res://scripts/world/tree_impostor_baker.gd")
 
-const CELLS : Array[float] = [2.0, 8.0, 32.0]
-const SIDE : Array[int] = [512, 512, 640]        # клеток по стороне
-const BLOCKS : Array[int] = [8, 8, 10]           # кусков по стороне
-const SNAP_M : Array[float] = [8.0, 32.0, 32.0]  # центр — по этой сетке, м
-const MORPH : Array[int] = [16, 16, 0]           # полоса перехода к уровню покрупнее, клеток
+const CELLS : Array[float] = [2.0, 8.0, 32.0, 128.0]
+const SIDE : Array[int] = [512, 512, 640, 512]   # клеток по стороне
+const BLOCKS : Array[int] = [8, 8, 10, 8]        # кусков по стороне
+const SNAP_M : Array[float] = [8.0, 32.0, 128.0, 128.0]  # центр — по этой сетке, м
+const MORPH : Array[int] = [16, 16, 16, 0]       # полоса перехода к уровню покрупнее, клеток
+## Уровней, на которых стоят пластинки деревьев (far_ring_trees.gd): дальше trees_far_m их нет.
+const TREE_LEVELS := 3
+## Рамка куска по высоте, м: рельеф и спуск круглой земли (earth.gdshaderinc) — в углу уровня 3 (46 км) 3500 м.
+const BOX_FROM_M := -6000.0
+const BOX_TO_M := 6000.0
+## У края последнего уровня суша ложится к горизонту (earth.gdshaderinc, earth_rim): от и до, м от игрока.
+const RIM_M := Vector2(27000.0, 31500.0)
 ## Маска ближних чанков для дальней глади: клеток по стороне (больше круга загрузки с запасом выгрузки).
 const NEAR_MASK := 32
 
@@ -154,6 +162,7 @@ func setup() -> void:
 		if i + 1 < CELLS.size():
 			m.set_shader_parameter("outer_tex_size", SIDE[i + 1] + 3)
 			m.set_shader_parameter("outer_cell_m", CELLS[i + 1])
+		m.set_shader_parameter("rim_m", RIM_M if i == CELLS.size() - 1 else Vector2.ZERO)
 		lv.material = m
 		var wm := ShaderMaterial.new()
 		wm.shader = WATER_SHADER
@@ -169,6 +178,8 @@ func setup() -> void:
 		if i + 1 < CELLS.size():
 			wm.set_shader_parameter("outer_tex_size", SIDE[i + 1] + 3)
 			wm.set_shader_parameter("outer_cell_m", CELLS[i + 1])
+		wm.set_shader_parameter("flat_shore", CELLS[i] >= 32.0)
+		wm.set_shader_parameter("rim_m", RIM_M if i == CELLS.size() - 1 else Vector2.ZERO)
 		lv.water_material = wm
 		# Сетка — blocks × blocks одинаковых кусков (один меш): невидимые камере отсекаются, а куски
 		# целиком под уровнем помельче прячутся (_update_parts).
@@ -180,7 +191,7 @@ func setup() -> void:
 		plane.subdivide_width = bc - 1
 		plane.subdivide_depth = bc - 1
 		plane.center_offset = Vector3(side * 0.5, 0.0, side * 0.5)   # вершины от 0 до side
-		plane.custom_aabb = AABB(Vector3(0.0, -3000.0, 0.0), Vector3(side, 9000.0, side))
+		plane.custom_aabb = AABB(Vector3(0.0, BOX_FROM_M, 0.0), Vector3(side, BOX_TO_M - BOX_FROM_M, side))
 		lv.node = Node3D.new()
 		lv.node.name = "FarRing%d" % i
 		lv.node.visible = false
@@ -545,7 +556,7 @@ func _bind() -> void:
 		if i > 0:
 			_levels[i - 1].water_material.set_shader_parameter("ow_tex", wt)
 	if _cards != null:
-		_cards.bind(_levels.map(func(l: Level) -> Array: return l.tex_rids.slice(0, 3)))   # пластинкам — h, g, c
+		_cards.bind(_levels.slice(0, TREE_LEVELS).map(func(l: Level) -> Array: return l.tex_rids.slice(0, 3)))   # пластинкам — h, g, c
 	_bound = true
 	print("Дальнее кольцо: шейдер %.0f мс, уровни %s" % [_setup_ms, ", ".join(_levels.map(
 			func(l: Level) -> String: return "%d×%d по %.0f м" % [l.cells, l.cells, l.cell]))])
@@ -571,6 +582,11 @@ func near_heights() -> Array:
 		return []
 	var lv := _levels[0]
 	return [lv.textures[0], lv.tex_size, lv.cell]
+
+
+## Половина стороны самого дальнего уровня, м, с запасом на разницу его центра и игрока: до сюда — море.
+static func reach_m() -> float:
+	return SIDE[-1] * CELLS[-1] * 0.5 - SNAP_M[-1] * 0.5 - 8.0
 
 
 func is_ready() -> bool:

@@ -44,7 +44,7 @@ var _goto_mouse := Input.MOUSE_MODE_CAPTURED   # режим мыши до отк
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	far = 20000.0
+	far = 60000.0
 	add_to_group(&"origin_shift")   # перенос начала координат двигает и камеру
 	_hint_layer.layer = 100
 	_hint_layer.visible = false

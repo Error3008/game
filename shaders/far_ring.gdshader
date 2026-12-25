@@ -32,6 +32,7 @@ uniform float outer_cell_m = 32.0;
 
 uniform vec3 hole_center = vec3(0.0);   // позиция игрока, мировые координаты
 uniform float hole_radius = 0.0;        // м; 0 — без дырки
+uniform vec2 rim_m = vec2(0.0);          // край видимого мира (earth.gdshaderinc, earth_rim); 0 — не этот уровень
 uniform float sink_m = 0.0;             // насколько опустить плитку, м
 uniform float canopy_fade_start = 0.0;  // м от игрока: ближе полога нет
 uniform float canopy_fade_end = 0.0;    // м: дальше полог целиком; оба 0 — везде целиком
@@ -172,7 +173,7 @@ void vertex() {
 		v_rk.y = smoothstep(0.0, 0.4, 1.0 - float(rd) / float(morph_band));
 	}
 	NORMAL = n;
-	VERTEX.y = y;
+	VERTEX.y = earth_rim(y, distance(wp.xz, hole_center.xz), rim_m, 1.0);
 	ground = gv.rgb;
 	v_rock = cv.a;
 	canopy = vec4(cv.rgb, gv.a * (tint_full > 0.0 ? 1.0 : fade));   // с пластинками цвет ведёт tint_*

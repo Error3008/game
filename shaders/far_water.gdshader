@@ -40,6 +40,8 @@ uniform int outer_tex_size = 1;
 uniform float outer_cell_m = 32.0;
 uniform vec3 hole_center = vec3(0.0);
 uniform float hole_radius = 0.0;
+uniform bool flat_shore = false;        // крупная клетка: сухой узел у воды берёт уровень соседа, гладь не лезет на склон
+uniform vec2 rim_m = vec2(0.0);         // край видимого мира, как у земли (earth_rim)
 uniform float sink_m = 0.0;
 uniform float sink_from = 0.0;          // м от игрока: ближе — без опускания
 uniform float sink_to = 0.0;            // м: дальше — опущено на sink_m
@@ -81,6 +83,18 @@ void vertex() {
 	vec4 hv = texelFetch(h_tex, tx(gc), 0);
 	float hg = hv.r;
 	bool ok = wv.r > NO_WATER_BELOW;
+	if (flat_shore && !ok) {
+		// Гладь ровно уходит под землю, берег — по пересечению; без этого у крутого берега она поднималась зубцами.
+		vec4 best = vec4(hg);
+		for (int i = 0; i < 9; i++) {
+			vec4 nb = texelFetch(w_tex, tx(gc + ivec2(i % 3 - 1, i / 3 - 1)), 0);
+			if (nb.r > NO_WATER_BELOW && nb.r < best.r) {
+				best = nb;
+				ok = true;
+			}
+		}
+		if (ok) wv = best;
+	}
 	float lev = ok ? wv.r : hg - DRY_SINK_M;
 	float k = 0.0;
 	if (morph_band > 0) {
@@ -107,7 +121,7 @@ void vertex() {
 	if (sink_to > 0.0) {
 		sk *= smoothstep(sink_from, sink_to, distance(wp.xz, hole_center.xz));
 	}
-	VERTEX.y = lev - sk;
+	VERTEX.y = earth_rim(lev - sk, distance(wp.xz, hole_center.xz), rim_m, ok ? 0.5 : -1.0);
 	surf_sink = sk;
 	NORMAL = vec3(0.0, 1.0, 0.0);
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -135,6 +149,7 @@ void fragment() {
 			&& near_at(gen_xz + vec2(NEAR_OVERLAP_M, -NEAR_OVERLAP_M)) && near_at(gen_xz + vec2(-NEAR_OVERLAP_M, NEAR_OVERLAP_M))) {
 		discard;
 	}
+	if (gen_xz != clamp(gen_xz, vec2(0.0), vec2(sea_mask_span_m))) discard;   // за краем мира озёр нет: там тянулась бы последняя клетка
 	if (fw_is_sea(gen_xz, water_y)) discard;
 	vec3 col;
 	vec3 n;

@@ -12,13 +12,14 @@ const SHADER := preload("res://shaders/ocean.gdshader")
 ## Сторона ближней сетки, м, и шаг клетки, м (грань волны — две треугольные грани на клетку).
 var size_m : float = 512.0
 var cell_m : float = 2.0
-## Половина стороны всей воды, м: чуть меньше дальнего кольца (его край: 640 клеток × 32 м / 2,
-## центр по сетке 32 м — запас на разницу центров).
+## Половина стороны всей воды, м: чуть меньше дальнего кольца (far_ring.gd, reach_m) — задаёт мир.
 var far_m : float = 10240.0 - 48.0
 var water_level : float = 0.0
 
-## Отрезок дальней глади, м: прогиб между его концами при радиусе земли 300 км — 0,1 м.
+## Отрезок дальней глади, м: прогиб между его концами при радиусе земли 300 км — 0,1 м; дальше FAR_WIDE_FROM_M
+## отрезок вдвое длиннее (0,4 м).
 const FAR_STEP_M := 512.0
+const FAR_WIDE_FROM_M := 10240.0
 
 var world : Node3D = null
 var material : ShaderMaterial = null
@@ -103,10 +104,11 @@ func _far_mesh() -> ArrayMesh:
 	var n0 := int(round(size_m / cell_m))
 	var rings : Array = [[size_m * 0.5, n0], [512.0, 32], [1024.0, 32]]
 	# Дальше отрезки не длиннее FAR_STEP_M: край треугольника прямой, а земля и берег гнутся (earth.gdshaderinc).
-	var steps := ceili((far_m - 1024.0) / FAR_STEP_M)
-	for i in range(1, steps + 1):
-		var h := lerpf(1024.0, far_m, float(i) / float(steps))
-		rings.append([h, ceili(2.0 * h / FAR_STEP_M)])
+	var h := 1024.0
+	while h < far_m:
+		var step := FAR_STEP_M if h < FAR_WIDE_FROM_M else FAR_STEP_M * 2.0
+		h = far_m if h + step * 1.5 > far_m else h + step
+		rings.append([h, ceili(2.0 * h / step)])
 	var verts := PackedVector3Array()
 	var idx := PackedInt32Array()
 	for r in rings.size() - 1:
