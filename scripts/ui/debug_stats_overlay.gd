@@ -5,7 +5,8 @@ extends CanvasLayer
 ## F4 — замер на RUN_SECONDS секунд (например, во время бега), сводка печатается в консоль.
 ## T — телепорт в случайную точку суши не ближе TELEPORT_MIN_KM от старта, Y — назад к старту.
 ## [ и ] (держать) — мотать время суток назад и вперёд, \ — остановить или пустить время.
-## ; и ' — включить предыдущую или следующую погоду (по кругу с «по карте»), N — ускорить ход погоды, M — карта погоды.
+## ; и ' — включить предыдущую или следующую погоду (по кругу с «по карте»), N — ускорить ход погоды.
+## M — карта мира (world_map_view.gd).
 ## (Не F7/F8: в игре, запущенной из редактора, F8 — «остановить проект», F7 — «пауза».)
 
 const TOGGLE_KEY := KEY_F3
@@ -18,10 +19,10 @@ const TIME_STOP_KEY := KEY_BACKSLASH
 const WEATHER_PREV_KEY := KEY_SEMICOLON
 const WEATHER_NEXT_KEY := KEY_APOSTROPHE
 const WEATHER_SPEED_KEY := KEY_N
-const WEATHER_MAP_KEY := KEY_M
+const MAP_KEY := KEY_M
 const WEATHER_SPEEDS: Array[float] = [1.0, 20.0, 100.0]
 const WeatherMap := preload("res://scripts/world/weather_map.gd")
-const WeatherMapView := preload("res://scripts/ui/weather_map_view.gd")
+const WorldMapView := preload("res://scripts/ui/world_map_view.gd")
 const TIME_SCROLL_H := 3.0                 # часов суток за секунду удержания
 const TELEPORT_MIN_KM := 20.0
 const UPDATE_INTERVAL := 1.0
@@ -30,7 +31,7 @@ const RUN_SECONDS := 20.0
 var world : Node = null   # world_generation.gd: читаем очереди и число чанков
 
 var _label := Label.new()
-var _weather_view : WeatherMapView = null
+var _map_view : WorldMapView = null
 var _acc := 0.0
 var _frames := 0
 var _frame_sum_ms := 0.0
@@ -82,8 +83,24 @@ func _unhandled_input(event: InputEvent) -> void:
 		var day := _day()
 		if day != null:
 			day.set("running", not bool(day.get("running")))
+	elif key != null and key.pressed and not key.echo and key.physical_keycode == MAP_KEY:
+		_toggle_map()
 	elif key != null and key.pressed and not key.echo:
 		_weather_key(key.physical_keycode)
+
+
+func _toggle_map() -> void:
+	if not is_instance_valid(world):
+		return
+	if _map_view == null:
+		_map_view = WorldMapView.new()
+		_map_view.world = world as Node3D
+		_map_view.weather = _weather()
+		add_child(_map_view)
+	if _map_view.visible:
+		_map_view.close()
+	else:
+		_map_view.open()
 
 
 func _weather() -> Node:
@@ -102,14 +119,6 @@ func _weather_key(code: Key) -> void:
 		WEATHER_SPEED_KEY:
 			var i := WEATHER_SPEEDS.find(float(weather.get("speed")))
 			weather.set("speed", WEATHER_SPEEDS[(i + 1) % WEATHER_SPEEDS.size()])
-		WEATHER_MAP_KEY:
-			if _weather_view != null:
-				_weather_view.visible = not _weather_view.visible
-			elif is_instance_valid(world):
-				_weather_view = WeatherMapView.new()
-				_weather_view.weather = weather
-				_weather_view.world = world as Node3D
-				add_child(_weather_view)
 		_:
 			return
 	_acc = UPDATE_INTERVAL   # строка погоды — сразу
@@ -121,7 +130,7 @@ func _weather_line(pos: Vector3) -> String:
 		return ""
 	var s := weather.call("weather_at", pos) as WeatherMap.Sample
 	var forced := int(weather.get("forced"))
-	return "погода: %s (%.2f)   облака %d %%, осадки %d %%, ветер %.0f м/с   %s, ход ×%d   (; и ' — выбрать, N — ход, M — карта)" % [
+	return "погода: %s (%.2f)   облака %d %%, осадки %d %%, ветер %.0f м/с   %s, ход ×%d   (; и ' — выбрать, N — ход, M — карта мира)" % [
 			s.title(), s.value, roundi(s.clouds * 100.0), roundi(s.fall * 100.0), s.wind.length(),
 			"по карте" if forced < 0 else "вручную", int(weather.get("speed"))]
 

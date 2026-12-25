@@ -974,14 +974,20 @@ func terrain_sampler() -> TerrainSampler:
 func world_size_m() -> float:
 	return _cfg.world_size if _cfg != null else 64000.0
 
+## Земля в точке (м, локальные координаты мира) с прорезом русел: в реке и озере — дно.
+func bed_m(point: Vector2) -> float:
+	var h := _sampler.height_m(point)
+	if water != null and water.ready and water.carve != null:
+		h -= water.carve.cut_at(point.x, point.y, h).x
+	return h
+
 ## Верх земли или воды в точке (м, локальные координаты мира): рельеф с руслами, реки, озёра, море.
 ## Для отладочной камеры (J). Вода ещё не посчитана — рельеф без русел.
 func surface_m(point: Vector2) -> float:
 	if _sampler == null:
 		return water_level
-	var h := _sampler.height_m(point)
+	var h := bed_m(point)
 	if water != null and water.ready and water.carve != null:
-		h -= water.carve.cut_at(point.x, point.y, h).x
 		var fw := chunk_builder.fresh_water
 		if fw.enabled():
 			var lv := fw.point_level(point, h)[0]
