@@ -3,6 +3,12 @@
 [ext_resource type="Script" uid="uid://bdhpodccv0o5l" path="res://scripts/world_generation.gd" id="1_t7ybp"]
 [ext_resource type="PackedScene" uid="uid://c66uyb1iubm6b" path="res://scenes/player.tscn" id="2_player"]
 [ext_resource type="Script" uid="uid://db6tixsv0asyr" path="res://scripts/time_of_day_manager.gd" id="3_1el6v"]
+[ext_resource type="Script" path="res://scripts/weather.gd" id="3_weather"]
+[ext_resource type="Script" path="res://scripts/world/clouds.gd" id="3_clouds"]
+[ext_resource type="Script" path="res://scripts/world/weather_fx.gd" id="3_weather_fx"]
+[ext_resource type="Script" path="res://scripts/world/lightning.gd" id="3_lightning"]
+[ext_resource type="Script" path="res://scripts/world/mist.gd" id="3_mist"]
+[ext_resource type="Material" path="res://materials/clouds.tres" id="4_clouds"]
 [ext_resource type="Material" path="res://materials/day_sky.tres" id="4_sbtk6"]
 [ext_resource type="Material" path="res://materials/night_sky.tres" id="4_night"]
 [ext_resource type="Material" uid="uid://fs2nal0mivp2" path="res://materials/grass_material.tres" id="5_3sdm7"]
@@ -95,6 +101,7 @@ transform = Transform3D(1, 0, 0, 0, 0.21057785, 0.97757655, 0, -0.97757655, 0.21
 script = ExtResource("3_1el6v")
 sky_material = ExtResource("4_sbtk6")
 night_material = ExtResource("4_night")
+cloud_material = ExtResource("4_clouds")
 top_gradient = SubResource("Gradient_os1fl")
 horizon_gradient = SubResource("Gradient_1ktpx")
 curve_transition = SubResource("Curve_gqyw6")
@@ -113,6 +120,30 @@ light_color = Color(0.6, 0.74, 1, 1)
 light_specular = 0.5
 light_energy = 0.8
 shadow_enabled = true
+
+[node name="Weather" type="Node" parent="World" node_paths=PackedStringArray("world")]
+script = ExtResource("3_weather")
+world = NodePath("../../ChunkContainer")
+
+[node name="Clouds" type="Node3D" parent="World" node_paths=PackedStringArray("weather")]
+script = ExtResource("3_clouds")
+weather = NodePath("../Weather")
+material = ExtResource("4_clouds")
+
+[node name="WeatherFx" type="Node3D" parent="World" node_paths=PackedStringArray("weather", "clouds")]
+script = ExtResource("3_weather_fx")
+weather = NodePath("../Weather")
+clouds = NodePath("../Clouds")
+
+[node name="Lightning" type="Node3D" parent="World" node_paths=PackedStringArray("weather", "clouds")]
+script = ExtResource("3_lightning")
+weather = NodePath("../Weather")
+clouds = NodePath("../Clouds")
+
+[node name="Mist" type="Node3D" parent="World" node_paths=PackedStringArray("weather", "time_of_day")]
+script = ExtResource("3_mist")
+weather = NodePath("../Weather")
+time_of_day = NodePath("../TimeOfDayManager")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="World" unique_id=514966763]
 environment = SubResource("Environment_3sdm7")

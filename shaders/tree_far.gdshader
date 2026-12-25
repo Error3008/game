@@ -12,6 +12,8 @@ global uniform bool lod_override;
 global uniform vec3 lod_center;
 vec3 lod_eye(vec3 cam) { return lod_override ? lod_center : cam; }
 
+#include "res://shaders/cloud_shade.gdshaderinc"
+
 uniform sampler2D albedo_texture : source_color, filter_nearest;
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform float fade_in_start = 136.0;
@@ -21,6 +23,7 @@ uniform float fade_out_end = 500.0;
 
 void vertex() {
 	// Расстояние от камеры до самого объекта (не до вершины): объект виден или свёрнут целиком.
+	v_cloud_sun = cloud_sun_diff(MODEL_MATRIX[3].xyz, CAMERA_POSITION_WORLD);
 	float d = distance(MODEL_MATRIX[3].xyz, lod_eye(CAMERA_POSITION_WORLD));
 	if (d < fade_in_start || d > fade_out_end) {
 		VERTEX = vec3(0.0);  // свёрнут в точку — треугольники нулевые, пикселей нет
@@ -34,4 +37,5 @@ void fragment() {
 	if (!FRONT_FACING) {
 		NORMAL = -NORMAL;
 	}
+	EMISSION = cloud_sun_fix(ALBEDO, NORMAL, VIEW_MATRIX);
 }

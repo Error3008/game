@@ -17,6 +17,7 @@ uniform float fade_start = 50.0;   // м от камеры: начало пер�
 uniform float fade_end = 60.0;     // м от камеры: дальше — только цвет издали
 
 #include "res://shaders/pixel_edge.gdshaderinc"
+#include "res://shaders/cloud_shade.gdshaderinc"
 
 // Угол чанка в координатах генерации (м); задаёт chunk_streamer — шум края не зависит от переноса нуля сцены.
 instance uniform vec2 chunk_origin = vec2(0.0);
@@ -36,6 +37,7 @@ void vertex() {
 	v_edge = CUSTOM1.xy;
 	v_local = VERTEX;
 	v_gen = vec3(VERTEX.x + chunk_origin.x, VERTEX.y, VERTEX.z + chunk_origin.y);
+	v_cloud_sun = cloud_sun_diff((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz, CAMERA_POSITION_WORLD);
 	v_dist = distance((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz, lod_eye(CAMERA_POSITION_WORLD));
 }
 
@@ -53,4 +55,5 @@ void fragment() {
 		NORMAL = normalize(mix(NORMAL, facet, rk));
 	}
 	ALBEDO = srgb_to_linear(c * pe_wet(v_gen, v_local, v_edge.y));
+	EMISSION = cloud_sun_fix(ALBEDO, NORMAL, VIEW_MATRIX);
 }

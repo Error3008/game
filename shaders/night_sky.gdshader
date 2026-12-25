@@ -10,7 +10,8 @@ uniform vec3 moon_dir = vec3(0.0, 1.0, 0.0);
 uniform vec3 moon_color : source_color = vec3(0.93, 0.95, 1.0);
 uniform vec3 moon_spot_color : source_color = vec3(0.70, 0.76, 0.90);
 uniform float moon_radius_deg = 2.1;
-uniform float cloud_cover : hint_range(0.0, 1.0) = 0.0;  // задел для погоды
+
+#include "res://shaders/sky_veil.gdshaderinc"
 
 group_uniforms stars;
 uniform float star_brightness = 1.0;
@@ -97,13 +98,13 @@ vec3 star_layer(vec3 d, float cells, float chance, float size, float px, float s
 void fragment() {
 	vec3 d = normalize(ray);
 	float px = length(fwidth(d)) * 0.7;
-	float clear = 1.0 - cloud_cover;
+	float clear = pow(1.0 - sky_veil(d).x, 2.0);        // сквозь пелену туч звёзды гаснут раньше неба
 	float haze = smoothstep(-0.01, 0.30, d.y);          // у горизонта звёзды тонут в дымке
 	float moon_ang = acos(clamp(dot(d, moon_dir), -1.0, 1.0));
 	float mr = radians(moon_radius_deg);
 	vec3 col = vec3(0.0);
 
-	if (night * haze > 0.002) {
+	if (night * haze * clear > 0.002) {
 		vec3 sd = star_basis * d;
 		// координаты галактики: вдоль полосы и поперёк
 		vec3 core = normalize(galaxy_core);

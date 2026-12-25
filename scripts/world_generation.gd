@@ -966,6 +966,10 @@ func teleport_to(point: Vector2) -> void:
 		_do_clear_chunks()
 		_start_ring(point))
 
+## Рельеф мира: высота, горы, температура в точке. До начала генерации — null.
+func terrain_sampler() -> TerrainSampler:
+	return _sampler
+
 ## Сторона мира, м.
 func world_size_m() -> float:
 	return _cfg.world_size if _cfg != null else 64000.0

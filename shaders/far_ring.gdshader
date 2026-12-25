@@ -57,6 +57,7 @@ uniform float tone_m = 160.0;           // размер пятен пород (�
 // Граница в пикселе (снег, скалы, песок) и мокрая полоса у воды: g_tex.rgb — цвет без этих слоёв, слои кладёт pixel_edge_layers —
 // тем же кодом, что у ближних чанков. Параметры слоёв задаёт far_ring.gd.
 #include "res://shaders/pixel_edge.gdshaderinc"
+#include "res://shaders/cloud_shade.gdshaderinc"
 
 varying vec3 world_pos;
 varying vec3 v_gen;    // координаты генерации: x, высота земли (без полога), z
@@ -177,6 +178,7 @@ void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_gen = vec3(world_pos.x - world_offset.x, hg, world_pos.z - world_offset.z);
 	v_edge = ev.rg;
+	v_cloud_sun = cloud_sun_diff(world_pos, CAMERA_POSITION_WORLD);
 }
 
 float hashf(ivec2 c) {
@@ -268,4 +270,5 @@ void fragment() {
 	ALBEDO = c;
 	ROUGHNESS = mix(1.0, river_line_roughness, line);
 	SPECULAR = mix(0.5, river_line_specular, line);
+	EMISSION = cloud_sun_fix(ALBEDO, NORMAL, VIEW_MATRIX);
 }

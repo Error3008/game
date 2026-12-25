@@ -24,6 +24,10 @@ uniform sampler2D color_noise;
 uniform float color_noise_scale = 20.0;
 
 // --- Настройки ветра ---
+#include "res://shaders/weather_wind.gdshaderinc"
+// Прибавка в самую сильную бурю: размах (доля обычного) и наклон верхушки по ветру, м.
+uniform float storm_sway = 0.2;
+uniform float storm_lean = 0.15;
 uniform sampler2D wind_noise;
 uniform float noise_scale = 0.01;
 uniform vec2 wind_wave_vec = vec2(-0.1, 0.0);
@@ -90,13 +94,13 @@ void vertex() {
 	// 5. Покачивание от ветра (верхушка колышется, корень неподвижен)
 	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	world_xz = world_pos.xz + scene_to_start;
-	vec2 noise_uv = world_xz * noise_scale + (TIME * wind_wave_vec);
+	vec2 noise_uv = world_xz * noise_scale + ((TIME + weather_wind.z) * wind_wave_vec);
 	float noise_value = texture(wind_noise, noise_uv).r;
 	
 	float sway_mask = 1.0 - UV.y;
-	float sway = noise_value * wind_strength;
+	float sway = noise_value * wind_strength * (1.0 + storm_sway * weather_wind.w);
 	vec3 wind_dir = length(wind_direction) > 0.001 ? normalize(wind_direction) : vec3(1.0, 0.0, 0.0);
-	vec3 global_sway = wind_dir * sway * sway_mask;
+	vec3 global_sway = (wind_dir * sway + vec3(weather_wind.x, 0.0, weather_wind.y) * storm_lean * (0.5 + noise_value)) * sway_mask;
 	
 	// Перевод мирового смещения ветра в локальные координаты вершины:
 	// mat3(inverse(MODEL_MATRIX)) компенсирует случайный масштаб и поворот

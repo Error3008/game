@@ -1,13 +1,16 @@
 @tool
 extends Node3D
 ## Время суток: часы, путь солнца и луны, цвет неба. Единственное место, которое управляет этим светом
-## (погода позже подключается сюда же). Дети — Sun и Moon; их поворот, сила и видимость выставляются здесь.
+## Погода приходит сюда же: пелена туч, тень под ними, густота тумана (узел облаков — clouds.gd). Дети — Sun и Moon; их поворот, сила и видимость выставляются здесь.
 ## Светит всегда только одно светило: солнце гаснет у горизонта раньше, чем загорается луна, — тени считаются один раз.
 ## В редакторе вид меняется, только когда двигаешь «hour» в инспекторе.
 
 const GROUP := &"day_time"
 const HOURS := 24.0
 const NightGrade := preload("res://scripts/world/night_grade.gd")
+const Clouds := preload("res://scripts/world/clouds.gd")
+const CLEAR_HAZE := 0.00011  ## дымка облаков в ясную погоду (haze_density в clouds.gdshader)
+const REFRESH_S := 0.25  ## как часто небо и туман следуют за погодой
 const APPLY_STEP_H := 0.0025  ## час: реже этого свет не обновляем (0,25 с при сутках 40 мин) — перекраска неба стоит кадра
 
 @export_range(0.0, 24.0, 0.01, "suffix:ч") var hour: float = 9.0:
@@ -29,6 +32,7 @@ const APPLY_STEP_H := 0.0025  ## час: реже этого свет не об�
 @export_group("Небо")
 @export var sky_material: ShaderMaterial    ## day_sky.gdshader: цвет неба и солнце
 @export var night_material: ShaderMaterial  ## night_sky.gdshader: звёзды, галактика, луна
+@export var cloud_material: ShaderMaterial  ## clouds.gdshader: облака вдали растворяются в том же цвете неба
 @export var top_gradient: Gradient      ## 0 — полночь, 0.25 — восход, 0.5 — полдень, 0.75 — закат
 @export var horizon_gradient: Gradient
 @export var curve_transition: Curve     ## ширина светлой полосы у горизонта
@@ -39,10 +43,19 @@ const APPLY_STEP_H := 0.0025  ## час: реже этого свет не об�
 @export_range(0.0, 1.0, 0.05) var night_green_to_blue: float = 0.6  ## насколько зелень ночью уходит в синеву
 @export_range(0.0, 0.5, 0.05) var night_snow_dim: float = 0.2       ## насколько ночью темнее снег и пена
 @export_range(0.0, 180.0, 1.0, "suffix:°") var star_turn_deg: float = 60.0  ## на сколько звёзды поворачиваются за ночь
-@export_range(0.0, 1.0, 0.05) var cloud_cover: float = 0.0  ## сколько облаков: задел для погоды, пока лишь прячет светила и звёзды
 
+@export_group("Погода")
+@export_range(1.0, 8.0, 0.1) var rain_fog: float = 3.0      ## во сколько раз гуще туман в самый сильный дождь
+@export_range(1.0, 4.0, 0.1) var overcast_fog: float = 1.4  ## то же под сплошными тучами без дождя
+
+var _sun_full: float = 0.0   ## сила солнца и луны без туч
+var _moon_full: float = 0.0
 var _pending_h: float = 0.0  ## время, накопленное с последнего обновления света
 
+var _since_apply: float = 0.0
+var _clouds: Clouds = null
+var _clear_fog: float = 0.0        ## густота тумана в ясную погоду — из настроек сцены
+var _clear_scatter: float = 0.0
 var _night_quad: MeshInstance3D
 var _grade: NightGrade
 
@@ -58,6 +71,9 @@ func _ready() -> void:
 	if not Engine.is_editor_hint():
 		_make_night_quad()
 		_grade = NightGrade.new(night_green_to_blue, night_snow_dim)
+		if environment != null:
+			_clear_fog = environment.fog_density
+			_clear_scatter = environment.fog_sun_scatter
 		apply()
 
 
@@ -67,13 +83,23 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
-	if Engine.is_editor_hint() or not running:
+	if Engine.is_editor_hint():
 		return
-	_pending_h += delta * HOURS / (day_length_min * 60.0)
+	if _clouds == null:
+		_clouds = get_tree().get_first_node_in_group(Clouds.GROUP) as Clouds
+		if _clouds != null:
+			_clouds.sky_changed.connect(apply)
+	_since_apply += delta
+	if running:
+		_pending_h += delta * HOURS / (day_length_min * 60.0)
 	if _pending_h >= APPLY_STEP_H:
 		var step: float = _pending_h
 		_pending_h = 0.0
 		hour += step
+	elif _since_apply >= REFRESH_S and _has_weather():
+		apply()
+	else:
+		_apply_shade()
 	_update_night(_pending_h)
 
 
@@ -105,9 +131,12 @@ func is_night() -> bool:
 
 ## Выставить свет и небо по текущему часу.
 func apply() -> void:
+	_since_apply = 0.0
 	var dir: Vector3 = sun_direction()
-	_place(_sun, dir, sun_energy, smoothstep(-0.02, 0.15, dir.y))
-	_place(_moon, -dir, moon_energy, smoothstep(0.03, 0.2, -dir.y))
+	_sun_full = sun_energy * smoothstep(-0.02, 0.15, dir.y)
+	_moon_full = moon_energy * smoothstep(0.03, 0.2, -dir.y)
+	_place(_sun, dir, _sun_full)
+	_place(_moon, -dir, _moon_full)
 	var t: float = fposmod(sun_angle() / 360.0 + 0.25, 1.0)
 	if sun_gradient != null:
 		_sun.light_color = sun_gradient.sample(t)
@@ -117,32 +146,96 @@ func apply() -> void:
 		if _grade != null:
 			_grade.apply(environment, smoothstep(0.0, -0.25, dir.y))
 	_apply_sky(t, dir)
+	_apply_veil()
+	_apply_shade()
 	_update_night(0.0)
 
 
-## [param rise] — насколько светило поднялось: 0 — у горизонта, не светит, 1 — светит в полную силу.
-func _place(light: DirectionalLight3D, to_light: Vector3, full_energy: float, rise: float) -> void:
-	light.light_energy = full_energy * rise
+func _place(light: DirectionalLight3D, to_light: Vector3, energy: float) -> void:
+	light.light_energy = energy
 	light.visible = light.light_energy > 0.001
 	light.global_basis = Basis.looking_at(-to_light)
 
 
 func _apply_sky(t: float, dir: Vector3) -> void:
-	if sky_material == null:
-		return
-	if top_gradient != null:
-		sky_material.set_shader_parameter(&"top_color", top_gradient.sample(t))
-	if horizon_gradient != null:
-		sky_material.set_shader_parameter(&"horizon_color", horizon_gradient.sample(t))
-	if curve_transition != null:
-		sky_material.set_shader_parameter(&"curve", curve_transition.sample(t))
 	var low: float = 1.0 - smoothstep(0.0, 0.35, dir.y)  # 1 — солнце у горизонта
-	sky_material.set_shader_parameter(&"sun_dir", dir)
-	sky_material.set_shader_parameter(&"sun_color", _sun.light_color.lerp(Color(1.0, 0.42, 0.2), low * 0.7))
-	sky_material.set_shader_parameter(&"disc_color", Color(1.0, 0.98, 0.9).lerp(Color(1.0, 0.85, 0.56), low))
-	sky_material.set_shader_parameter(&"sun_radius_deg", lerpf(1.5, 2.8, low))
-	sky_material.set_shader_parameter(&"dusk", low * smoothstep(-0.3, -0.03, dir.y))
-	sky_material.set_shader_parameter(&"cloud_cover", cloud_cover)
+	for mat: ShaderMaterial in [sky_material, cloud_material]:
+		if mat == null:
+			continue
+		if top_gradient != null:
+			mat.set_shader_parameter(&"top_color", top_gradient.sample(t))
+		if horizon_gradient != null:
+			mat.set_shader_parameter(&"horizon_color", horizon_gradient.sample(t))
+		if curve_transition != null:
+			mat.set_shader_parameter(&"curve", curve_transition.sample(t))
+		mat.set_shader_parameter(&"sun_dir", dir)
+		mat.set_shader_parameter(&"sun_color", _sun.light_color.lerp(Color(1.0, 0.42, 0.2), low * 0.7))
+		mat.set_shader_parameter(&"dusk", low * smoothstep(-0.3, -0.03, dir.y))
+	if sky_material != null:
+		sky_material.set_shader_parameter(&"disc_color", Color(1.0, 0.98, 0.9).lerp(Color(1.0, 0.85, 0.56), low))
+		sky_material.set_shader_parameter(&"sun_radius_deg", lerpf(1.5, 2.8, low))
+
+
+## Цвет дымки у земли в этот час (линейный) и её подсветка в сторону солнца — для утреннего тумана (mist.gd).
+func haze_colors() -> Array[Color]:
+	var dir: Vector3 = sun_direction()
+	var t: float = fposmod(sun_angle() / 360.0 + 0.25, 1.0)
+	var low: float = 1.0 - smoothstep(0.0, 0.35, dir.y)
+	var base: Color = horizon_gradient.sample(t).srgb_to_linear() if horizon_gradient != null else Color.WHITE
+	var warm: Color = _sun.light_color.lerp(Color(1.0, 0.52, 0.2), low * 0.7).srgb_to_linear()
+	return [base * 0.92, warm * (0.55 * smoothstep(-0.12, 0.05, dir.y))]
+
+
+func _has_weather() -> bool:
+	return _clouds != null and _clouds.is_shown()
+
+
+## Пелена туч на небе и густота тумана у камеры.
+func _apply_veil() -> void:
+	if not _has_weather():
+		return
+	for mat: ShaderMaterial in [sky_material, cloud_material, night_material]:
+		if mat != null:
+			mat.set_shader_parameter(&"veil_tex", _clouds.veil_texture)
+			mat.set_shader_parameter(&"veil_blend", _clouds.blend())
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var at: Vector3 = _clouds.weather.world.to_local(cam.global_position)
+	var map: Clouds.WeatherMap = _clouds.weather.map
+	var v: float = map.value_now(Vector2(at.x, at.z))
+	var thick: float = lerpf(lerpf(1.0, overcast_fog, Clouds.SkyVeil.veil_of(map.clouds_of(v))), rain_fog, map.fall_of(v))
+	if environment != null:
+		environment.fog_density = _clear_fog * thick
+	if cloud_material != null:
+		cloud_material.set_shader_parameter(&"haze_density", CLEAR_HAZE * lerpf(1.0, thick, 0.5))
+
+
+## Тень туч: солнце или луна гаснут так, как у камеры, остальной земле шейдеры добавляют разницу (cloud_shade.gdshaderinc).
+func _apply_shade() -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d() if _has_weather() else null
+	if cam == null:
+		return
+	var sun_dir: Vector3 = sun_direction()
+	var by_sun: bool = sun_dir.y > 0.0
+	var light: DirectionalLight3D = _sun if by_sun else _moon
+	var full: float = _sun_full if by_sun else _moon_full
+	var dir: Vector3 = sun_dir if by_sun else -sun_dir
+	var ray: Vector2 = Vector2(dir.x, dir.z) / maxf(dir.y, 0.2)
+	var here: float = _clouds.sun_share(cam.global_position, ray)
+	light.light_energy = full * here
+	var color: Color = light.light_color.srgb_to_linear() * full
+	var corner: Vector2 = _clouds.shade_corner()
+	RenderingServer.global_shader_parameter_set(&"cloud_shade_tex", _clouds.shade_texture)
+	RenderingServer.global_shader_parameter_set(&"cloud_shade_frame", Vector4(corner.x, corner.y,
+			1.0 / (Clouds.SkyVeil.SHADE * Clouds.SkyVeil.SHADE_M), _clouds.blend()))
+	RenderingServer.global_shader_parameter_set(&"cloud_shade_ray", Vector4(ray.x, ray.y, _clouds.base_height(), here))
+	RenderingServer.global_shader_parameter_set(&"cloud_sun_light", Vector3(color.r, color.g, color.b))
+	RenderingServer.global_shader_parameter_set(&"cloud_sun_dir", dir)
+	if environment != null:
+		environment.fog_sun_scatter = _clear_scatter * here
+	if cloud_material != null:
+		cloud_material.set_shader_parameter(&"sun_here", here)
 
 
 ## Прямоугольник на весь экран: положение не важно, шейдер ставит его на самую дальнюю глубину.
@@ -175,4 +268,3 @@ func _update_night(ahead_h: float) -> void:
 	night_material.set_shader_parameter(&"star_basis", Basis(pole, turn))
 	night_material.set_shader_parameter(&"moon_dir", -dir)
 	night_material.set_shader_parameter(&"night", smoothstep(-0.03, -0.24, dir.y))
-	night_material.set_shader_parameter(&"cloud_cover", cloud_cover)

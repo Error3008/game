@@ -1,9 +1,14 @@
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque;
 
+#include "res://shaders/weather_wind.gdshaderinc"
+
 uniform sampler2D albedo_texture : source_color, filter_nearest; 
 
 // --- Настройки ветра ---
+// Прибавка в самую сильную бурю: размах качания и наклон по ветру, доли обычного размаха.
+uniform float storm_sway = 0.7;
+uniform float storm_lean = 0.8;
 uniform float wind_strength = 0.005;
 uniform float wind_speed = 1.5;
 uniform vec2 wind_direction = vec2(1.0, 0.5);
@@ -36,7 +41,7 @@ void vertex() {
     // так же, как её корень (высота корня, а не своя), а своё качание добавляется ниже.
     float drop = UV2.x;
     float height_factor = max(0.0, VERTEX.y + drop);
-    float wind_time = TIME * wind_speed;
+    float wind_time = (TIME + weather_wind.z) * wind_speed;
     
     // Доля кроны по цвету вершины: белый — крона (1), красный — ствол (0). У новых моделей между ними
     // переход (1, w, w) у места, где крона сидит на стволе (build_world_meshes.gd), — крона не отрывается.
@@ -59,8 +64,10 @@ void vertex() {
     sway *= mix(trunk_flexibility, 1.0, crown_w);
     
     vec2 wind_dir_norm = normalize(wind_direction);
-    VERTEX.x += wind_dir_norm.x * wind_wave * sway;
-    VERTEX.z += wind_dir_norm.y * wind_wave * sway;
+    float gale = weather_wind.w;
+    // Наклон — в сторону ветра мира: направление переводим в оси модели (у каждого дерева свой поворот).
+    vec2 lean = (vec4(weather_wind.x, 0.0, weather_wind.y, 0.0) * MODEL_MATRIX).xz / length(MODEL_MATRIX[0].xyz);
+    VERTEX.xz += (wind_dir_norm * wind_wave * (1.0 + storm_sway * gale) + lean * storm_lean) * sway;
 
     if (drop > 0.0) {
         // Маятник: волна идёт от корня к концу с запаздыванием, у каждой пряди свой сдвиг по времени.
@@ -68,7 +75,7 @@ void vertex() {
                 + COLOR.a * 6.2832 - drop * strand_lag;
         float along = sin(t) * 0.8 + sin(t * 2.3 + COLOR.a * 17.0) * 0.2;
         float across = 0.35 * sin(t * 0.77 + COLOR.a * 11.0);
-        vec2 off = (wind_dir_norm * along + vec2(-wind_dir_norm.y, wind_dir_norm.x) * across) * UV2.y * strand_swing;
+        vec2 off = (wind_dir_norm * along + vec2(-wind_dir_norm.y, wind_dir_norm.x) * across) * UV2.y * strand_swing * (1.0 + storm_sway * gale);
         VERTEX.xz += off;
         VERTEX.y += dot(off, off) / (2.0 * drop);  // конец чуть приподнимается: длина пряди та же
     }

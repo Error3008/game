@@ -19,6 +19,8 @@ global uniform bool lod_override;
 global uniform vec3 lod_center;
 vec3 lod_eye(vec3 cam) { return lod_override ? lod_center : cam; }
 
+#include "res://shaders/cloud_shade.gdshaderinc"
+
 uniform float near_start = 470.0;
 uniform float near_end = 500.0;
 uniform float far_start = 1350.0;
@@ -102,6 +104,7 @@ void vertex() {
 		NORMAL = normalize(fwd * 0.8 + right * UV.x * 1.6 + vec3(0.0, 0.6 + (UV.y - 0.6) * 0.8, 0.0));
 	}
 	col = COLOR.rgb;
+	v_cloud_sun = cloud_sun_diff(o, CAMERA_POSITION_WORLD);
 	yl = UV.y;
 	v_right = right;
 	v_fwd = fwd;
@@ -123,4 +126,5 @@ void fragment() {
 		ALBEDO = to_linear(col * mix(0.55, 0.95, yl));   // верх светлее, в целом темнее полога (тень внутри кроны)
 	}
 	SPECULAR = 0.2;
+	EMISSION = cloud_sun_fix(ALBEDO, NORMAL, VIEW_MATRIX);
 }

@@ -476,3 +476,59 @@ lod_center={
 "type": "vec3",
 "value": Vector3(0, 0, 0)
 }
+cloud_shade_tex={
+"type": "sampler2D",
+"value": ""
+}
+cloud_shade_frame={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+cloud_shade_ray={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 1)
+}
+cloud_sun_light={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
+cloud_sun_dir={
+"type": "vec3",
+"value": Vector3(0, 1, 0)
+}
+weather_wind={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+rain_rings={
+"type": "float",
+"value": 0.0
+}
+mist_tex={
+"type": "sampler2D",
+"value": ""
+}
+mist_noise_tex={
+"type": "sampler2D",
+"value": ""
+}
+mist_frame={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+mist_shape={
+"type": "vec4",
+"value": Vector4(0, 0, 0, 0)
+}
+mist_color={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
+mist_glow={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
+mist_sun_dir={
+"type": "vec3",
+"value": Vector3(0, 1, 0)
+}

@@ -8,6 +8,8 @@ shader_type spatial;
 render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx, shadows_disabled;
 
 #include "res://shaders/fresh_water.gdshaderinc"
+#include "res://shaders/rain_rings.gdshaderinc"
+#include "res://shaders/mist.gdshaderinc"
 
 // Угол чанка в координатах генерации (тот же параметр, что у рельефа чанка).
 instance uniform vec2 chunk_origin;
@@ -34,9 +36,17 @@ void fragment() {
 	float fk;
 	fw_shade(gen_xz, flow, look, foam, VERTEX, SCREEN_UV, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, VIEW_MATRIX, TIME, 0.0,
 			col, a, n, fk);
-	ALBEDO = col;
+	float ring = rain_rings_at(VERTEX, INV_VIEW_MATRIX, TIME) * 0.6 * (1.0 - fk);
+	ALBEDO = mix(col, RR_COLOR, ring);
 	NORMAL = n;
 	ROUGHNESS = mix(roughness, foam_roughness, fk);
 	SPECULAR = mix(specular, foam_specular, fk);
-	ALPHA = a;
+	ALPHA = mix(a, max(a, 0.85), ring);
+	float mist = mist_cover(CAMERA_POSITION_WORLD, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, FRAGCOORD.xy);
+	if (mist > 0.0) {
+		ALBEDO *= 1.0 - mist;
+		SPECULAR *= 1.0 - mist;
+		EMISSION = EMISSION * (1.0 - mist) + mist_tone(CAMERA_POSITION_WORLD, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz) * mist;
+		ALPHA = mix(ALPHA, 1.0, mist);
+	}
 }

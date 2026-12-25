@@ -5,6 +5,7 @@ extends CanvasLayer
 ## F4 — замер на RUN_SECONDS секунд (например, во время бега), сводка печатается в консоль.
 ## T — телепорт в случайную точку суши не ближе TELEPORT_MIN_KM от старта, Y — назад к старту.
 ## [ и ] (держать) — мотать время суток назад и вперёд, \ — остановить или пустить время.
+## ; и ' — включить предыдущую или следующую погоду (по кругу с «по карте»), N — ускорить ход погоды, M — карта погоды.
 ## (Не F7/F8: в игре, запущенной из редактора, F8 — «остановить проект», F7 — «пауза».)
 
 const TOGGLE_KEY := KEY_F3
@@ -14,6 +15,13 @@ const HOME_KEY := KEY_Y
 const TIME_BACK_KEY := KEY_BRACKETLEFT     # по месту на клавиатуре: работает в любой раскладке
 const TIME_FORWARD_KEY := KEY_BRACKETRIGHT
 const TIME_STOP_KEY := KEY_BACKSLASH
+const WEATHER_PREV_KEY := KEY_SEMICOLON
+const WEATHER_NEXT_KEY := KEY_APOSTROPHE
+const WEATHER_SPEED_KEY := KEY_N
+const WEATHER_MAP_KEY := KEY_M
+const WEATHER_SPEEDS: Array[float] = [1.0, 20.0, 100.0]
+const WeatherMap := preload("res://scripts/world/weather_map.gd")
+const WeatherMapView := preload("res://scripts/ui/weather_map_view.gd")
 const TIME_SCROLL_H := 3.0                 # часов суток за секунду удержания
 const TELEPORT_MIN_KM := 20.0
 const UPDATE_INTERVAL := 1.0
@@ -22,6 +30,7 @@ const RUN_SECONDS := 20.0
 var world : Node = null   # world_generation.gd: читаем очереди и число чанков
 
 var _label := Label.new()
+var _weather_view : WeatherMapView = null
 var _acc := 0.0
 var _frames := 0
 var _frame_sum_ms := 0.0
@@ -73,6 +82,48 @@ func _unhandled_input(event: InputEvent) -> void:
 		var day := _day()
 		if day != null:
 			day.set("running", not bool(day.get("running")))
+	elif key != null and key.pressed and not key.echo:
+		_weather_key(key.physical_keycode)
+
+
+func _weather() -> Node:
+	return get_tree().get_first_node_in_group(&"weather")
+
+
+func _weather_key(code: Key) -> void:
+	var weather := _weather()
+	if weather == null:
+		return
+	match code:
+		WEATHER_PREV_KEY, WEATHER_NEXT_KEY:
+			# −1 — «по карте», дальше погоды по порядку
+			var step := 1 if code == WEATHER_NEXT_KEY else -1
+			weather.set("forced", wrapi(int(weather.get("forced")) + step, -1, WeatherMap.NAMES.size()))
+		WEATHER_SPEED_KEY:
+			var i := WEATHER_SPEEDS.find(float(weather.get("speed")))
+			weather.set("speed", WEATHER_SPEEDS[(i + 1) % WEATHER_SPEEDS.size()])
+		WEATHER_MAP_KEY:
+			if _weather_view != null:
+				_weather_view.visible = not _weather_view.visible
+			elif is_instance_valid(world):
+				_weather_view = WeatherMapView.new()
+				_weather_view.weather = weather
+				_weather_view.world = world as Node3D
+				add_child(_weather_view)
+		_:
+			return
+	_acc = UPDATE_INTERVAL   # строка погоды — сразу
+
+
+func _weather_line(pos: Vector3) -> String:
+	var weather := _weather()
+	if weather == null:
+		return ""
+	var s := weather.call("weather_at", pos) as WeatherMap.Sample
+	var forced := int(weather.get("forced"))
+	return "погода: %s (%.2f)   облака %d %%, осадки %d %%, ветер %.0f м/с   %s, ход ×%d   (; и ' — выбрать, N — ход, M — карта)" % [
+			s.title(), s.value, roundi(s.clouds * 100.0), roundi(s.fall * 100.0), s.wind.length(),
+			"по карте" if forced < 0 else "вручную", int(weather.get("speed"))]
 
 
 func _day() -> Node:
@@ -129,6 +180,7 @@ func _process(delta: float) -> void:
 				(world.get("streamer") as ChunkStreamer).grass_queue_size()])
 		var player := get_tree().get_first_node_in_group("player") as Node3D
 		if player != null:
+			lines.append(_weather_line(player.global_position))
 			var local := (world as Node3D).to_local(player.global_position)
 			lines.append("игрок: мир (%.0f, %.0f) м, высота %.0f м   от нуля сцены %.2f км   переносов нуля %d" % [
 					local.x, local.z, local.y, player.global_position.length() / 1000.0,

@@ -19,6 +19,10 @@ shader_type spatial;
 // Тени на воду не падают (shadows_disabled): разницы на глаз нет, экономия ~0,6 мс (решение владельца 2026-12-18).
 render_mode blend_mix, cull_back, depth_draw_opaque, specular_schlick_ggx, shadows_disabled;
 
+#include "res://shaders/mist.gdshaderinc"
+#include "res://shaders/cloud_shade.gdshaderinc"
+#include "res://shaders/rain_rings.gdshaderinc"
+
 // --- как у владельца ---
 uniform float wave_size = 0.35;      // высота волны, м (общий множитель)
 uniform float wave_speed = 1.0;      // скорость волн (множитель времени)
@@ -200,6 +204,7 @@ void vertex() {
 	}
 	VERTEX += o;   // узел без поворота и масштаба — сдвиг в мировых осях
 	world_pos = g + o;
+	v_cloud_sun = cloud_sun_diff(world_pos, CAMERA_POSITION_WORLD);
 }
 
 void fragment() {
@@ -346,7 +351,10 @@ void fragment() {
 
 	float deep = 1.0 - exp(-mix(depth_c, depth_v, facet) / color_depth_m);
 	ALBEDO = mix(mix(shallow_color, color, deep), foam_color, foam);
+	float ring = rain_rings_at(VERTEX, INV_VIEW_MATRIX, TIME) * 0.6 * (1.0 - foam) * smoothstep(0.0, 0.05, depth_c);
+	ALBEDO = mix(ALBEDO, RR_COLOR, ring);
 	METALLIC = metalic;
+	EMISSION = cloud_sun_fix(ALBEDO, NORMAL, VIEW_MATRIX) * (1.0 - metalic);
 	ROUGHNESS = mix(mix(calm_roughness, roughness, facet), 0.9, foam);
 	SPECULAR = 0.3 * mix(calm_specular, 1.0, facet);
 	// У берега толща — от спокойного уровня, а не от гранёной поверхности (без прямых краёв).
@@ -355,4 +363,12 @@ void fragment() {
 	float a = mix(shallow_alpha, alpha, 1.0 - exp(-thick / clarity_m));
 	a = mix(a, 0.95, foam);
 	ALPHA = max(a * smoothstep(0.0, edge_soft_m, thick), lace * 0.95);   // кружево отката лежит и на сухом песке
+	float mist = mist_cover(CAMERA_POSITION_WORLD, world_pos, FRAGCOORD.xy);
+	if (mist > 0.0) {
+		ALBEDO *= 1.0 - mist;
+		SPECULAR *= 1.0 - mist;
+		METALLIC *= 1.0 - mist;
+		EMISSION = EMISSION * (1.0 - mist) + mist_tone(CAMERA_POSITION_WORLD, world_pos) * mist;
+		ALPHA = mix(ALPHA, 1.0, mist);
+	}
 }
